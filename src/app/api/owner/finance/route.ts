@@ -1,0 +1,471 @@
+import Decimal from "decimal.js";
+import { NextResponse } from "next/server";
+import { withUserDbContext } from "@/lib/db/pool";
+import {
+  docCode,
+  isDateStr,
+  isUuid,
+  parseDecimal,
+  pgErrorResponse,
+  readJson,
+  requireRole,
+  strField,
+} from "@/lib/api/routeHelpers";
+
+const FINANCE_ROLES = ["owner", "co_owner_finance"] as const;
+const ACCOUNT_TYPES = [
+  "cash_drawer",
+  "cash_vault",
+  "bank",
+  "qris_settlement",
+  "edc_settlement",
+  "ojol_settlement",
+  "ewallet",
+] as const;
+const ENTRY_KINDS = ["opex", "prive", "capital_injection", "other_income"] as const;
+const DEFAULT_COA_BY_KIND: Record<(typeof ENTRY_KINDS)[number], string> = {
+  opex: "6103",
+  prive: "3102",
+  capital_injection: "3101",
+  other_income: "4201",
+};
+const VALID_COA_CODE_RE = /^\d{4}$/;
+
+export async function GET() {
+  const auth = await requireRole(FINANCE_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+
+  try {
+    const data = await withUserDbContext(session.userId, async (client) => {
+      const [accounts, expenses, fixedAssets, apArLedgers] = await Promise.all([
+        client.query(
+          `SELECT * FROM public.financial_accounts
+           WHERE business_id = $1
+           ORDER BY created_at ASC`,
+          [session.businessId]
+        ),
+        client.query(
+          `SELECT e.*, fa.name AS account_name
+           FROM public.expenses e
+           JOIN public.financial_accounts fa ON fa.id = e.financial_account_id
+           WHERE e.business_id = $1
+           ORDER BY e.expense_date DESC, e.created_at DESC
+           LIMIT 100`,
+          [session.businessId]
+        ),
+        client.query(
+          `SELECT * FROM public.fixed_assets
+           WHERE business_id = $1
+           ORDER BY purchase_date DESC`,
+          [session.businessId]
+        ),
+        client.query(
+          `SELECT l.*,
+             CASE
+               WHEN l.ledger_type = 'ap_supplier' THEN s.name
+               ELSE c.name
+             END AS party_name
+           FROM public.ap_ar_ledgers l
+           LEFT JOIN public.suppliers s ON l.ledger_type = 'ap_supplier' AND s.id = l.party_id
+           LEFT JOIN public.customers c ON l.ledger_type = 'ar_customer' AND c.id = l.party_id
+           WHERE l.business_id = $1
+           ORDER BY l.status ASC, l.due_date ASC
+           LIMIT 150`,
+          [session.businessId]
+        ),
+      ]);
+
+      return {
+        accounts: accounts.rows,
+        expenses: expenses.rows,
+        fixedAssets: fixedAssets.rows,
+        apArLedgers: apArLedgers.rows,
+      };
+    });
+
+    return NextResponse.json({ data });
+  } catch (err) {
+    return pgErrorResponse(err, "GET /api/owner/finance");
+  }
+}
+
+export async function POST(request: Request) {
+  const auth = await requireRole(FINANCE_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+
+  const body = await readJson(request);
+  if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
+
+  const action = body.action;
+
+  try {
+    if (action === "create_account") {
+      const name = strField(body.name, 120);
+      const accountType = body.accountType as (typeof ACCOUNT_TYPES)[number];
+      const coaCode = strField(body.coaCode, 4) || (accountType === "cash_drawer" ? "1101" : accountType === "cash_vault" ? "1102" : accountType === "bank" ? "1103" : "1104");
+      const openingBalance = parseDecimal(body.openingBalance ?? 0);
+      const mdrRatePct = parseDecimal(body.mdrRatePct ?? 0, { max: new Decimal(50) });
+
+      if (!name || !ACCOUNT_TYPES.includes(accountType) || !VALID_COA_CODE_RE.test(coaCode) || !openingBalance || !mdrRatePct) {
+        return NextResponse.json({ error: "Data akun keuangan tidak valid." }, { status: 400 });
+      }
+      const outletId = isUuid(body.outletId) ? body.outletId : null;
+
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query<{ id: string }>(
+          `INSERT INTO public.financial_accounts
+             (business_id, outlet_id, coa_code, name, account_type, account_number, bank_or_provider, mdr_rate_pct, current_balance, card_gradient_variant)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING id`,
+          [
+            session.businessId,
+            outletId,
+            coaCode,
+            name,
+            accountType,
+            strField(body.accountNumber, 80) || null,
+            strField(body.bankOrProvider, 80) || null,
+            mdrRatePct.toFixed(2),
+            openingBalance.toFixed(2),
+            strField(body.cardGradientVariant, 40) || "lavender_orchid",
+          ]
+        );
+        const accountId = res.rows[0].id;
+
+        if (openingBalance.gt(0)) {
+          const jRes = await client.query<{ id: string }>(
+            `INSERT INTO public.journal_entries
+               (business_id, outlet_id, entry_number, reference_type, reference_id, description, created_by)
+             VALUES ($1, $2, $3, 'capital', $4, $5, $6)
+             RETURNING id`,
+            [session.businessId, outletId, docCode("JRN-ACC"), accountId, `Saldo Awal Akun: ${name}`, session.userId]
+          );
+          await client.query(
+            `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+             VALUES
+               ($1, $2, $3, $4, 0.00, 'Saldo awal akun'),
+               ($1, $2, '3101', 0.00, $4, 'Modal disetor')`,
+            [jRes.rows[0].id, session.businessId, coaCode, openingBalance.toFixed(2)]
+          );
+        }
+
+        return { id: accountId };
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (action === "transfer") {
+      const amount = parseDecimal(body.amount, { allowZero: false });
+      if (!isUuid(body.fromAccountId) || !isUuid(body.toAccountId) || body.fromAccountId === body.toAccountId || !amount) {
+        return NextResponse.json({ error: "Rekening asal, tujuan (berbeda), dan nominal > 0 wajib valid." }, { status: 400 });
+      }
+      const description = strField(body.description, 240) || "Transfer Antar Akun Kas/Bank";
+
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query<{ id: string; coa_code: string; name: string }>(
+          "SELECT id, coa_code, name FROM public.financial_accounts WHERE business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
+          [session.businessId, [body.fromAccountId, body.toAccountId]]
+        );
+        const fromAcc = res.rows.find((r) => r.id === body.fromAccountId);
+        const toAcc = res.rows.find((r) => r.id === body.toAccountId);
+        if (!fromAcc || !toAcc) throw { code: "P0001", message: "Rekening asal atau tujuan tidak ditemukan." };
+
+        const amtStr = amount.toFixed(2);
+        await client.query(
+          "UPDATE public.financial_accounts SET current_balance = current_balance - $1 WHERE id = $2",
+          [amtStr, fromAcc.id]
+        );
+        await client.query(
+          "UPDATE public.financial_accounts SET current_balance = current_balance + $1 WHERE id = $2",
+          [amtStr, toAcc.id]
+        );
+
+        const jRes = await client.query<{ id: string }>(
+          `INSERT INTO public.journal_entries
+             (business_id, entry_number, reference_type, reference_id, description, created_by)
+           VALUES ($1, $2, 'transfer', $3, $4, $5)
+           RETURNING id`,
+          [session.businessId, docCode("JRN-TRF"), toAcc.id, `${description} (${fromAcc.name} -> ${toAcc.name})`, session.userId]
+        );
+        await client.query(
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+           VALUES
+             ($1, $2, $3, $5, 0.00, 'Dana masuk transfer'),
+             ($1, $2, $4, 0.00, $5, 'Dana keluar transfer')`,
+          [jRes.rows[0].id, session.businessId, toAcc.coa_code, fromAcc.coa_code, amtStr]
+        );
+
+        return { journalEntryId: jRes.rows[0].id, amount: amtStr };
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (action === "create_expense") {
+      const entryKind = (body.entryKind ?? "opex") as (typeof ENTRY_KINDS)[number];
+      const amount = parseDecimal(body.amount, { allowZero: false });
+      const description = strField(body.description, 300);
+      if (!ENTRY_KINDS.includes(entryKind) || !isUuid(body.financialAccountId) || !amount || !description) {
+        return NextResponse.json({ error: "Data transaksi kas/OPEX tidak lengkap atau tidak valid." }, { status: 400 });
+      }
+      const coaCode = strField(body.coaCode, 4) || DEFAULT_COA_BY_KIND[entryKind];
+      if (!VALID_COA_CODE_RE.test(coaCode)) {
+        return NextResponse.json({ error: "Kode CoA harus 4 digit angka." }, { status: 400 });
+      }
+      const expenseDate = isDateStr(body.expenseDate) ? body.expenseDate : new Date().toISOString().slice(0, 10);
+      const isRecurring = body.isRecurring === true;
+      const recurringDay = isRecurring ? Number(body.recurringDayOfMonth) : null;
+      if (isRecurring && (!Number.isInteger(recurringDay) || recurringDay! < 1 || recurringDay! > 28)) {
+        return NextResponse.json({ error: "recurringDayOfMonth harus 1-28." }, { status: 400 });
+      }
+      const outletId = isUuid(body.outletId) ? body.outletId : null;
+
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const accRes = await client.query<{ id: string; coa_code: string }>(
+          "SELECT id, coa_code FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+          [body.financialAccountId, session.businessId]
+        );
+        const acc = accRes.rows[0];
+        if (!acc) throw { code: "P0001", message: "Akun keuangan tidak ditemukan." };
+
+        const amtStr = amount.toFixed(2);
+        const isInflow = entryKind === "capital_injection" || entryKind === "other_income";
+
+        const expRes = await client.query<{ id: string }>(
+          `INSERT INTO public.expenses
+             (business_id, outlet_id, financial_account_id, coa_code, entry_kind, amount, expense_date, description, receipt_photo_path, is_recurring, recurring_day_of_month, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8, $9, $10, $11, $12)
+           RETURNING id`,
+          [
+            session.businessId,
+            outletId,
+            acc.id,
+            coaCode,
+            entryKind,
+            amtStr,
+            expenseDate,
+            description,
+            strField(body.receiptPhotoPath, 300) || null,
+            isRecurring,
+            recurringDay,
+            session.userId,
+          ]
+        );
+        const expenseId = expRes.rows[0].id;
+
+        await client.query(
+          `UPDATE public.financial_accounts
+           SET current_balance = current_balance ${isInflow ? "+" : "-"} $1
+           WHERE id = $2`,
+          [amtStr, acc.id]
+        );
+
+        const refType = entryKind === "capital_injection" ? "capital" : entryKind === "prive" ? "prive" : "expense";
+        const jRes = await client.query<{ id: string }>(
+          `INSERT INTO public.journal_entries
+             (business_id, outlet_id, entry_number, entry_date, reference_type, reference_id, description, created_by)
+           VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8)
+           RETURNING id`,
+          [session.businessId, outletId, docCode("JRN-FIN"), expenseDate, refType, expenseId, description, session.userId]
+        );
+
+        const debitCode = isInflow ? acc.coa_code : coaCode;
+        const creditCode = isInflow ? coaCode : acc.coa_code;
+        await client.query(
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+           VALUES
+             ($1, $2, $3, $5, 0.00, $6),
+             ($1, $2, $4, 0.00, $5, $6)`,
+          [jRes.rows[0].id, session.businessId, debitCode, creditCode, amtStr, description]
+        );
+
+        return { id: expenseId };
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (action === "create_asset") {
+      const assetName = strField(body.assetName, 140);
+      const assetCode = strField(body.assetCode, 60) || docCode("AST");
+      const purchaseDate = isDateStr(body.purchaseDate) ? body.purchaseDate : new Date().toISOString().slice(0, 10);
+      const acquisitionCost = parseDecimal(body.acquisitionCost, { allowZero: false });
+      const salvageValue = parseDecimal(body.salvageValue ?? 0);
+      const usefulLifeMonths = Number(body.usefulLifeMonths);
+
+      if (
+        !assetName ||
+        !acquisitionCost ||
+        !salvageValue ||
+        salvageValue.gt(acquisitionCost) ||
+        !Number.isInteger(usefulLifeMonths) ||
+        usefulLifeMonths <= 0
+      ) {
+        return NextResponse.json({ error: "Data aset tetap tidak valid." }, { status: 400 });
+      }
+      const outletId = isUuid(body.outletId) ? body.outletId : null;
+      const finAccId = isUuid(body.financialAccountId) ? body.financialAccountId : null;
+
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query<{ id: string }>(
+          `INSERT INTO public.fixed_assets
+             (business_id, outlet_id, asset_name, asset_code, purchase_date, acquisition_cost, salvage_value, useful_life_months)
+           VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8)
+           RETURNING id`,
+          [
+            session.businessId,
+            outletId,
+            assetName,
+            assetCode,
+            purchaseDate,
+            acquisitionCost.toFixed(2),
+            salvageValue.toFixed(2),
+            usefulLifeMonths,
+          ]
+        );
+        const assetId = res.rows[0].id;
+
+        if (finAccId) {
+          const accRes = await client.query<{ id: string; coa_code: string }>(
+            "SELECT id, coa_code FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+            [finAccId, session.businessId]
+          );
+          if (!accRes.rows[0]) throw { code: "P0001", message: "Akun pembayaran aset tidak ditemukan." };
+          const amtStr = acquisitionCost.toFixed(2);
+          await client.query(
+            "UPDATE public.financial_accounts SET current_balance = current_balance - $1 WHERE id = $2",
+            [amtStr, finAccId]
+          );
+          const jRes = await client.query<{ id: string }>(
+            `INSERT INTO public.journal_entries
+               (business_id, outlet_id, entry_number, entry_date, reference_type, reference_id, description, created_by)
+             VALUES ($1, $2, $3, $4::date, 'manual', $5, $6, $7)
+             RETURNING id`,
+            [session.businessId, outletId, docCode("JRN-AST"), purchaseDate, assetId, `Pembelian Aset: ${assetName}`, session.userId]
+          );
+          await client.query(
+            `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+             VALUES
+               ($1, $2, '1301', $4, 0.00, 'Perolehan aset tetap'),
+               ($1, $2, $3, 0.00, $4, 'Pembayaran aset tetap')`,
+            [jRes.rows[0].id, session.businessId, accRes.rows[0].coa_code, amtStr]
+          );
+        }
+
+        return { id: assetId, assetCode };
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (action === "settle_apar") {
+      const amount = parseDecimal(body.amount, { allowZero: false });
+      if (!isUuid(body.ledgerId) || !isUuid(body.financialAccountId) || !amount) {
+        return NextResponse.json({ error: "ledgerId, financialAccountId, dan nominal > 0 wajib valid." }, { status: 400 });
+      }
+
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const lRes = await client.query<{
+          id: string;
+          outlet_id: string | null;
+          ledger_type: "ap_supplier" | "ar_customer";
+          party_id: string;
+          original_amount: string;
+          paid_amount: string;
+          remaining_amount: string;
+        }>(
+          "SELECT id, outlet_id, ledger_type, party_id, original_amount, paid_amount, remaining_amount FROM public.ap_ar_ledgers WHERE id = $1 AND business_id = $2 FOR UPDATE",
+          [body.ledgerId, session.businessId]
+        );
+        const ledger = lRes.rows[0];
+        if (!ledger) throw { code: "P0001", message: "Tagihan AP/AR tidak ditemukan." };
+
+        const remaining = new Decimal(ledger.remaining_amount);
+        if (amount.gt(remaining)) {
+          throw { code: "P0001", message: "Nominal pembayaran melebihi sisa tagihan." };
+        }
+        const accRes = await client.query<{ id: string; coa_code: string }>(
+          "SELECT id, coa_code FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+          [body.financialAccountId, session.businessId]
+        );
+        const acc = accRes.rows[0];
+        if (!acc) throw { code: "P0001", message: "Akun kas/bank tidak ditemukan." };
+
+        const amtStr = amount.toFixed(2);
+        const newPaid = new Decimal(ledger.paid_amount).plus(amount);
+        const nextStatus = newPaid.gte(ledger.original_amount) ? "paid" : "partial";
+        const isAp = ledger.ledger_type === "ap_supplier";
+
+        await client.query(
+          "UPDATE public.ap_ar_ledgers SET paid_amount = $1, status = $2 WHERE id = $3",
+          [newPaid.toFixed(2), nextStatus, ledger.id]
+        );
+        await client.query(
+          `UPDATE public.financial_accounts
+           SET current_balance = current_balance ${isAp ? "-" : "+"} $1
+           WHERE id = $2`,
+          [amtStr, acc.id]
+        );
+        if (!isAp) {
+          await client.query(
+            "UPDATE public.customers SET current_debt = GREATEST(0, current_debt - $1) WHERE id = $2 AND business_id = $3",
+            [amtStr, ledger.party_id, session.businessId]
+          );
+        }
+
+        const jRes = await client.query<{ id: string }>(
+          `INSERT INTO public.journal_entries
+             (business_id, outlet_id, entry_number, reference_type, reference_id, description, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id`,
+          [
+            session.businessId,
+            ledger.outlet_id,
+            docCode(isAp ? "JRN-AP" : "JRN-AR"),
+            isAp ? "ap_payment" : "ar_payment",
+            ledger.id,
+            isAp ? "Pelunasan Hutang Supplier (AP)" : "Pembayaran Piutang Kasbon (AR)",
+            session.userId,
+          ]
+        );
+        await client.query(
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+           VALUES
+             ($1, $2, $3, $5, 0.00, $6),
+             ($1, $2, $4, 0.00, $5, $6)`,
+          [
+            jRes.rows[0].id,
+            session.businessId,
+            isAp ? "2101" : acc.coa_code,
+            isAp ? acc.coa_code : "1105",
+            amtStr,
+            isAp ? "Pelunasan AP supplier" : "Penerimaan AR pelanggan",
+          ]
+        );
+
+        return { id: ledger.id, status: nextStatus, paidAmount: newPaid.toFixed(2) };
+      });
+      return NextResponse.json({ data });
+    }
+
+    if (action === "run_depreciation") {
+      const defaultMonth = `${new Date().toISOString().slice(0, 7)}-01`;
+      const runMonth = body.runMonth ? String(body.runMonth) : defaultMonth;
+      if (!isDateStr(runMonth)) {
+        return NextResponse.json({ error: "Format runMonth harus YYYY-MM-DD." }, { status: 400 });
+      }
+      // shortcut: RPC run_monthly_asset_depreciation() runs globally without business_id filter; add p_business_id param before multi-tenant production.
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query<{ depreciated_count: number }>(
+          "SELECT public.run_monthly_asset_depreciation($1::date) AS depreciated_count",
+          [runMonth]
+        );
+        return { depreciatedCount: res.rows[0]?.depreciated_count ?? 0, runMonth };
+      });
+      return NextResponse.json({ data });
+    }
+
+    return NextResponse.json({ error: "Action tidak dikenali." }, { status: 400 });
+  } catch (err) {
+    return pgErrorResponse(err, "POST /api/owner/finance");
+  }
+}

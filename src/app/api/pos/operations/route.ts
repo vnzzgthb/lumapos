@@ -1,0 +1,796 @@
+import Decimal from "decimal.js";
+import { NextResponse } from "next/server";
+import { withUserDbContext } from "@/lib/db/pool";
+import {
+  docCode,
+  isUuid,
+  parseDecimal,
+  pgErrorResponse,
+  readJson,
+  requireRole,
+  strField,
+} from "@/lib/api/routeHelpers";
+
+const POS_ROLES = ["owner", "co_owner_finance", "outlet_manager", "cashier"] as const;
+const FINANCE_ROLES = ["owner", "co_owner_finance"] as const;
+const TABLE_STATUSES = ["available", "occupied", "awaiting_payment"] as const;
+const JOB_STATUSES = ["queued", "in_progress", "completed", "picked_up", "cancelled"] as const;
+const KDS_STATUSES = ["queued", "preparing", "ready", "served"] as const;
+const CASH_LOG_TYPES = ["cash_in", "petty_cash_out", "cash_drop"] as const;
+const CANCEL_TYPES = ["item_removed", "qty_decreased", "cart_cleared"] as const;
+const ORDER_TYPES = ["retail", "wholesale", "dine_in", "takeaway", "delivery", "ojol", "service"] as const;
+
+export async function GET(request: Request) {
+  const auth = await requireRole(POS_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+
+  const { searchParams } = new URL(request.url);
+  const outletParam = searchParams.get("outletId");
+  const shiftParam = searchParams.get("shiftId");
+
+  try {
+    const data = await withUserDbContext(session.userId, async (client) => {
+      // Resolve active outlet (param -> session.outletId -> first active outlet of business)
+      let outletId = isUuid(outletParam) ? outletParam : isUuid(session.outletId) ? session.outletId : null;
+      const outletRes = await client.query<{
+        id: string;
+        name: string;
+        code: string;
+        tax_rate: string;
+        tax_inclusive: boolean;
+        service_charge_rate: string;
+        geofence_enabled: boolean;
+        rounding_unit: string;
+      }>(
+        `SELECT o.id, o.name, o.code, o.tax_rate, o.tax_inclusive,
+                o.service_charge_rate, o.geofence_enabled, b.rounding_unit
+         FROM public.outlets o
+         JOIN public.businesses b ON b.id = o.business_id
+         WHERE o.business_id = $1 AND o.is_active = TRUE
+           AND ($2::uuid IS NULL OR o.id = $2::uuid)
+         ORDER BY o.created_at ASC
+         LIMIT 1`,
+        [session.businessId, outletId]
+      );
+      const outlet = outletRes.rows[0] ?? null;
+      if (!outletId && outlet) outletId = outlet.id;
+
+      // Active open shift for current cashier (explicitly excludes expected_cash for Blind Closing)
+      const shiftRes = await client.query<{
+        id: string;
+        outlet_id: string;
+        status: "open" | "closed";
+        opening_cash: string;
+        checkin_selfie_path: string | null;
+        checkin_lat: number | null;
+        checkin_lng: number | null;
+        opened_at: string;
+      }>(
+        `SELECT id, outlet_id, status, opening_cash, checkin_selfie_path,
+                checkin_lat, checkin_lng, opened_at
+         FROM public.cashier_shifts
+         WHERE business_id = $1 AND cashier_id = $2 AND status = 'open'
+         ORDER BY opened_at DESC
+         LIMIT 1`,
+        [session.businessId, session.userId]
+      );
+      const activeShift = shiftRes.rows[0] ?? null;
+      const shiftId = isUuid(shiftParam) ? shiftParam : activeShift?.id ?? null;
+
+      const [tables, jobs, heldOrders, shiftCashLogs, orders, receivables, categories, financialAccounts, customers] =
+        await Promise.all([
+          client.query(
+            `SELECT ot.*,
+                    ho.label AS order_label,
+                    ho.estimated_total,
+                    ho.cart_snapshot AS held_snapshot,
+                    ho.created_at AS occupied_since
+             FROM public.outlet_tables ot
+             LEFT JOIN public.held_orders ho ON ho.id = ot.active_held_order_id
+             WHERE ot.business_id = $1 AND ($2::uuid IS NULL OR ot.outlet_id = $2::uuid)
+             ORDER BY ot.zone_name ASC, ot.table_number ASC`,
+            [session.businessId, outletId]
+          ),
+          client.query(
+            `SELECT * FROM public.service_job_orders
+             WHERE business_id = $1 AND ($2::uuid IS NULL OR outlet_id = $2::uuid)
+             ORDER BY created_at DESC
+             LIMIT 100`,
+            [session.businessId, outletId]
+          ),
+          client.query(
+            `SELECT * FROM public.held_orders
+             WHERE business_id = $1 AND ($2::uuid IS NULL OR outlet_id = $2::uuid)
+             ORDER BY updated_at DESC`,
+            [session.businessId, outletId]
+          ),
+          client.query(
+            `SELECT * FROM public.shift_cash_logs
+             WHERE business_id = $1
+               AND ($2::uuid IS NULL OR outlet_id = $2::uuid)
+               AND ($3::uuid IS NULL OR shift_id = $3::uuid)
+             ORDER BY created_at DESC
+             LIMIT 100`,
+            [session.businessId, outletId, shiftId]
+          ),
+          // Intentionally omits order_financial_metrics so COGS/HPP never leaks to cashiers.
+          client.query(
+            `SELECT o.id, o.outlet_id, o.shift_id, o.cashier_id, o.customer_id, o.invoice_number,
+                    o.public_receipt_token, o.order_type, o.table_number, o.gross_amount,
+                    o.discount_amount, o.tax_amount, o.service_charge_amount, o.rounding_amount,
+                    o.net_amount, o.paid_amount, o.change_amount, o.voucher_code, o.reprint_count,
+                    o.status, o.kds_status, o.notes, o.created_at,
+                    COALESCE((
+                      SELECT op.method::text
+                      FROM public.order_payments op
+                      WHERE op.order_id = o.id
+                      ORDER BY op.amount DESC
+                      LIMIT 1
+                    ), 'cash') AS payment_method,
+                    COALESCE((
+                      SELECT jsonb_agg(jsonb_build_object(
+                        'id', oi.id,
+                        'product_id', oi.product_id,
+                        'name', oi.product_name_snapshot,
+                        'variant', oi.variant_name_snapshot,
+                        'qty', oi.qty,
+                        'unit_price', oi.unit_price,
+                        'line_total', oi.line_total,
+                        'kitchen_notes', oi.kitchen_notes,
+                        'kitchen_station', COALESCE(c.kitchen_station, 'kitchen')
+                      ))
+                      FROM public.order_items oi
+                      LEFT JOIN public.products p ON p.id = oi.product_id
+                      LEFT JOIN public.categories c ON c.id = p.category_id
+                      WHERE oi.order_id = o.id
+                    ), '[]'::jsonb) AS items,
+                    (
+                      SELECT jsonb_build_object(
+                        'id', ar.id,
+                        'reason', ar.reason,
+                        'disposition', COALESCE(ar.payload->>'stock_disposition', 'restock')
+                      )
+                      FROM public.approval_requests ar
+                      WHERE ar.business_id = o.business_id
+                        AND ar.reference_id = o.id
+                        AND ar.request_type = 'void_order'
+                        AND ar.status = 'pending'
+                      ORDER BY ar.created_at DESC
+                      LIMIT 1
+                    ) AS pending_void
+             FROM public.orders o
+             WHERE o.business_id = $1
+               AND ($2::uuid IS NULL OR o.outlet_id = $2::uuid)
+               AND ($3::uuid IS NULL OR o.shift_id = $3::uuid)
+             ORDER BY o.created_at DESC
+             LIMIT 100`,
+            [session.businessId, outletId, shiftId]
+          ),
+          client.query(
+            `SELECT l.id, l.outlet_id, l.party_id AS customer_id,
+                    COALESCE(c.name, 'Pelanggan') AS customer_name,
+                    COALESCE(c.phone_wa, '') AS phone_wa,
+                    COALESCE(c.credit_limit, 0) AS credit_limit,
+                    COALESCE(ord.invoice_number, 'AR-' || SUBSTRING(l.id::text FROM 1 FOR 6)) AS invoice_number,
+                    l.reference_id, l.original_amount, l.paid_amount,
+                    l.remaining_amount, l.due_date, l.status, l.created_at
+             FROM public.ap_ar_ledgers l
+             LEFT JOIN public.customers c ON c.id = l.party_id
+             LEFT JOIN public.orders ord ON l.reference_type = 'pos_order' AND ord.id = l.reference_id
+             WHERE l.business_id = $1
+               AND l.ledger_type = 'ar_customer'
+               AND ($2::uuid IS NULL OR l.outlet_id = $2::uuid)
+             ORDER BY l.status ASC, l.due_date ASC
+             LIMIT 100`,
+            [session.businessId, outletId]
+          ),
+          client.query(
+            `SELECT id, name, color_token, kitchen_station
+             FROM public.categories
+             WHERE business_id = $1 AND is_active = TRUE
+             ORDER BY sort_order ASC, name ASC`,
+            [session.businessId]
+          ),
+          client.query(
+            `SELECT id, name, account_type, coa_code
+             FROM public.financial_accounts
+             WHERE business_id = $1 AND is_active = TRUE
+               AND ($2::uuid IS NULL OR outlet_id IS NULL OR outlet_id = $2::uuid)
+             ORDER BY created_at ASC`,
+            [session.businessId, outletId]
+          ),
+          client.query(
+            `SELECT id, name, phone_wa, points_balance, credit_enabled, credit_limit, current_debt
+             FROM public.customers
+             WHERE business_id = $1 AND is_anonymized = FALSE
+             ORDER BY name ASC
+             LIMIT 200`,
+            [session.businessId]
+          ),
+        ]);
+
+      return {
+        outlet,
+        activeShift,
+        tables: tables.rows,
+        jobs: jobs.rows,
+        heldOrders: heldOrders.rows,
+        shiftCashLogs: shiftCashLogs.rows,
+        orders: orders.rows,
+        receivables: receivables.rows,
+        categories: categories.rows,
+        financialAccounts: financialAccounts.rows,
+        customers: customers.rows,
+      };
+    });
+
+    return NextResponse.json({ data });
+  } catch (err) {
+    return pgErrorResponse(err, "GET /api/pos/operations");
+  }
+}
+
+export async function POST(request: Request) {
+  const auth = await requireRole(POS_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+
+  const body = await readJson(request);
+  if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
+
+  const outletId = isUuid(body.outletId) ? body.outletId : session.outletId ?? null;
+
+  try {
+    if (body.action === "create_table") {
+      const tableNumber = strField(body.tableNumber, 20);
+      const capacity = Number(body.capacity ?? 4);
+      if (!isUuid(outletId) || !tableNumber || !Number.isInteger(capacity) || capacity <= 0) {
+        return NextResponse.json({ error: "outletId, tableNumber, dan capacity > 0 wajib valid." }, { status: 400 });
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `INSERT INTO public.outlet_tables (business_id, outlet_id, table_number, zone_name, capacity, pos_x, pos_y)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING *`,
+          [
+            session.businessId,
+            outletId,
+            tableNumber,
+            strField(body.zoneName, 60) || "Indoor",
+            capacity,
+            Number.isInteger(body.posX) ? body.posX : 0,
+            Number.isInteger(body.posY) ? body.posY : 0,
+          ]
+        );
+        return res.rows[0];
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (body.action === "create_job") {
+      const objectLabel = strField(body.objectLabel, 140);
+      if (!isUuid(outletId) || !objectLabel) {
+        return NextResponse.json({ error: "outletId dan objectLabel wajib diisi." }, { status: 400 });
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `INSERT INTO public.service_job_orders
+             (business_id, outlet_id, order_id, customer_id, job_number, object_label, object_details, assigned_staff_id, estimated_done_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
+           RETURNING *`,
+          [
+            session.businessId,
+            outletId,
+            isUuid(body.orderId) ? body.orderId : null,
+            isUuid(body.customerId) ? body.customerId : null,
+            strField(body.jobNumber, 60) || docCode("JOB"),
+            objectLabel,
+            JSON.stringify(body.objectDetails && typeof body.objectDetails === "object" ? body.objectDetails : {}),
+            isUuid(body.assignedStaffId) ? body.assignedStaffId : null,
+            typeof body.estimatedDoneAt === "string" && !Number.isNaN(Date.parse(body.estimatedDoneAt))
+              ? new Date(body.estimatedDoneAt).toISOString()
+              : null,
+          ]
+        );
+        return res.rows[0];
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (body.action === "hold_order") {
+      const label = strField(body.label, 120);
+      const orderType = (body.orderType ?? "retail") as (typeof ORDER_TYPES)[number];
+      const estimatedTotal = parseDecimal(body.estimatedTotal ?? 0);
+      if (!isUuid(outletId) || !isUuid(body.shiftId) || !label || !ORDER_TYPES.includes(orderType) || !estimatedTotal) {
+        return NextResponse.json({ error: "Data hold order tidak lengkap atau tidak valid." }, { status: 400 });
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `INSERT INTO public.held_orders
+             (business_id, outlet_id, shift_id, cashier_id, label, table_id, order_type, cart_snapshot, estimated_total)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::public.order_type, $8::jsonb, $9)
+           RETURNING *`,
+          [
+            session.businessId,
+            outletId,
+            body.shiftId,
+            session.userId,
+            label,
+            isUuid(body.tableId) ? body.tableId : null,
+            orderType,
+            JSON.stringify(body.cartSnapshot ?? []),
+            estimatedTotal.toFixed(2),
+          ]
+        );
+        return res.rows[0];
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (body.action === "log_shift_cash") {
+      const logType = body.logType as (typeof CASH_LOG_TYPES)[number];
+      const amount = parseDecimal(body.amount, { allowZero: false });
+      const notes = strField(body.notes, 300);
+      if (!isUuid(outletId) || !isUuid(body.shiftId) || !CASH_LOG_TYPES.includes(logType) || !amount || !notes) {
+        return NextResponse.json({ error: "Data mutasi kas shift tidak valid." }, { status: 400 });
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `INSERT INTO public.shift_cash_logs
+             (business_id, outlet_id, shift_id, log_type, category_coa_code, amount, notes, receipt_photo_path, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           RETURNING *`,
+          [
+            session.businessId,
+            outletId,
+            body.shiftId,
+            logType,
+            strField(body.categoryCoaCode, 4) || "6103",
+            amount.toFixed(2),
+            notes,
+            strField(body.receiptPhotoPath, 300) || null,
+            session.userId,
+          ]
+        );
+        return res.rows[0];
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (body.action === "log_cart_cancel") {
+      const cancelType = body.cancelType as (typeof CANCEL_TYPES)[number];
+      const cancelledQty = parseDecimal(body.cancelledQty ?? 1, { maxDecimals: 4, allowZero: false });
+      const cancelledValue = parseDecimal(body.cancelledValue ?? 0);
+      if (!isUuid(outletId) || !CANCEL_TYPES.includes(cancelType) || !cancelledQty || !cancelledValue) {
+        return NextResponse.json({ error: "Data audit pembatalan keranjang tidak valid." }, { status: 400 });
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
+        await client.query(
+          `INSERT INTO public.cart_cancellation_logs
+             (business_id, outlet_id, shift_id, cashier_id, cancel_type, product_id, product_name_snapshot, cancelled_qty, cancelled_value, cart_snapshot)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
+          [
+            session.businessId,
+            outletId,
+            isUuid(body.shiftId) ? body.shiftId : null,
+            session.userId,
+            cancelType,
+            isUuid(body.productId) ? body.productId : null,
+            strField(body.productNameSnapshot, 160) || null,
+            cancelledQty.toFixed(4),
+            cancelledValue.toFixed(2),
+            body.cartSnapshot ? JSON.stringify(body.cartSnapshot) : null,
+          ]
+        );
+        return { ok: true };
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (body.action === "request_void") {
+      const reason = strField(body.reason, 300);
+      const disposition = body.stockDisposition === "write_off" ? "write_off" : "restock";
+      if (!isUuid(body.orderId) || !reason) {
+        return NextResponse.json({ error: "orderId dan alasan void wajib diisi." }, { status: 400 });
+      }
+
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const ordRes = await client.query<{
+          id: string;
+          outlet_id: string;
+          invoice_number: string;
+          net_amount: string;
+          status: string;
+        }>(
+          "SELECT id, outlet_id, invoice_number, net_amount, status FROM public.orders WHERE id = $1 AND business_id = $2",
+          [body.orderId, session.businessId]
+        );
+        const ord = ordRes.rows[0];
+        if (!ord) throw { code: "P0001", message: "Transaksi tidak ditemukan." };
+        if (ord.status !== "completed") {
+          throw { code: "P0001", message: "Hanya transaksi selesai yang dapat diajukan void." };
+        }
+
+        const dup = await client.query(
+          `SELECT 1 FROM public.approval_requests
+           WHERE business_id = $1 AND reference_id = $2 AND request_type = 'void_order' AND status = 'pending'`,
+          [session.businessId, ord.id]
+        );
+        if ((dup.rowCount ?? 0) > 0) {
+          throw { code: "P0001", message: "Permintaan void untuk faktur ini sudah menunggu persetujuan." };
+        }
+
+        const payRes = await client.query<{ method: string }>(
+          "SELECT method::text FROM public.order_payments WHERE order_id = $1 ORDER BY amount DESC LIMIT 1",
+          [ord.id]
+        );
+
+        const ins = await client.query(
+          `INSERT INTO public.approval_requests
+             (business_id, outlet_id, request_type, reference_id, payload, reason, requested_by)
+           VALUES ($1, $2, 'void_order', $3, $4::jsonb, $5, $6)
+           RETURNING id, status, created_at`,
+          [
+            session.businessId,
+            ord.outlet_id,
+            ord.id,
+            JSON.stringify({
+              stock_disposition: disposition,
+              refund_method: payRes.rows[0]?.method ?? "cash",
+              invoice_number: ord.invoice_number,
+              net_amount: ord.net_amount,
+            }),
+            reason,
+            session.userId,
+          ]
+        );
+        return ins.rows[0];
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (body.action === "settle_ar") {
+      // shortcut: RLS restricts ap_ar_ledgers/journal_entries writes to owner/co_owner_finance; add SECURITY DEFINER RPC pay_ar_installment before enabling cashier AR settlement.
+      if (!FINANCE_ROLES.includes(session.role as (typeof FINANCE_ROLES)[number])) {
+        return NextResponse.json(
+          { error: "Pelunasan cicilan kasbon berjurnal otomatis saat ini memerlukan akses Owner/Finance." },
+          { status: 403 }
+        );
+      }
+      const amount = parseDecimal(body.amount, { allowZero: false });
+      if (!isUuid(body.ledgerId) || !isUuid(body.financialAccountId) || !amount) {
+        return NextResponse.json({ error: "ledgerId, financialAccountId, dan nominal > 0 wajib valid." }, { status: 400 });
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const lRes = await client.query<{
+          id: string;
+          outlet_id: string | null;
+          party_id: string;
+          original_amount: string;
+          paid_amount: string;
+          remaining_amount: string;
+        }>(
+          `SELECT id, outlet_id, party_id, original_amount, paid_amount, remaining_amount
+           FROM public.ap_ar_ledgers
+           WHERE id = $1 AND business_id = $2 AND ledger_type = 'ar_customer'
+           FOR UPDATE`,
+          [body.ledgerId, session.businessId]
+        );
+        const ledger = lRes.rows[0];
+        if (!ledger) throw { code: "P0001", message: "Piutang kasbon tidak ditemukan." };
+        if (amount.gt(new Decimal(ledger.remaining_amount))) {
+          throw { code: "P0001", message: "Nominal cicilan melebihi sisa kasbon." };
+        }
+        const accRes = await client.query<{ id: string; coa_code: string }>(
+          "SELECT id, coa_code FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+          [body.financialAccountId, session.businessId]
+        );
+        const acc = accRes.rows[0];
+        if (!acc) throw { code: "P0001", message: "Akun kas/bank penerima tidak ditemukan." };
+
+        const amtStr = amount.toFixed(2);
+        const newPaid = new Decimal(ledger.paid_amount).plus(amount);
+        const status = newPaid.gte(ledger.original_amount) ? "paid" : "partial";
+
+        await client.query(
+          "UPDATE public.ap_ar_ledgers SET paid_amount = $1, status = $2 WHERE id = $3",
+          [newPaid.toFixed(2), status, ledger.id]
+        );
+        await client.query(
+          "UPDATE public.financial_accounts SET current_balance = current_balance + $1 WHERE id = $2",
+          [amtStr, acc.id]
+        );
+        await client.query(
+          "UPDATE public.customers SET current_debt = GREATEST(0, current_debt - $1) WHERE id = $2 AND business_id = $3",
+          [amtStr, ledger.party_id, session.businessId]
+        );
+        const jRes = await client.query<{ id: string }>(
+          `INSERT INTO public.journal_entries
+             (business_id, outlet_id, entry_number, reference_type, reference_id, description, created_by)
+           VALUES ($1, $2, $3, 'ar_payment', $4, 'Pembayaran Cicilan Kasbon POS', $5)
+           RETURNING id`,
+          [session.businessId, ledger.outlet_id, docCode("JRN-AR"), ledger.id, session.userId]
+        );
+        await client.query(
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+           VALUES
+             ($1, $2, $3, $4, 0.00, 'Penerimaan cicilan kasbon'),
+             ($1, $2, '1105', 0.00, $4, 'Pengurangan piutang kasbon')`,
+          [jRes.rows[0].id, session.businessId, acc.coa_code, amtStr]
+        );
+
+        return { id: ledger.id, status, paidAmount: newPaid.toFixed(2) };
+      });
+      return NextResponse.json({ data });
+    }
+
+    return NextResponse.json({ error: "Action tidak dikenali." }, { status: 400 });
+  } catch (err) {
+    return pgErrorResponse(err, "POST /api/pos/operations");
+  }
+}
+
+export async function PATCH(request: Request) {
+  const auth = await requireRole(POS_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+
+  const body = await readJson(request);
+  if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
+
+  try {
+    if (body.action === "update_table") {
+      if (!isUuid(body.tableId) || !TABLE_STATUSES.includes(body.status as (typeof TABLE_STATUSES)[number])) {
+        return NextResponse.json({ error: "tableId dan status meja valid wajib diisi." }, { status: 400 });
+      }
+      const nextStatus = body.status as (typeof TABLE_STATUSES)[number];
+
+      const updated = await withUserDbContext(session.userId, async (client) => {
+        const tblRes = await client.query<{
+          id: string;
+          outlet_id: string;
+          table_number: string;
+          active_held_order_id: string | null;
+        }>(
+          "SELECT id, outlet_id, table_number, active_held_order_id FROM public.outlet_tables WHERE id = $1 AND business_id = $2 FOR UPDATE",
+          [body.tableId, session.businessId]
+        );
+        const tbl = tblRes.rows[0];
+        if (!tbl) return null;
+
+        let activeHeldId: string | null = isUuid(body.activeHeldOrderId)
+          ? body.activeHeldOrderId
+          : tbl.active_held_order_id;
+
+        if (nextStatus === "available") {
+          if (tbl.active_held_order_id) {
+            await client.query(
+              "DELETE FROM public.held_orders WHERE id = $1 AND business_id = $2",
+              [tbl.active_held_order_id, session.businessId]
+            );
+          }
+          activeHeldId = null;
+        } else if (!activeHeldId && (body.orderLabel || body.guestCount)) {
+          const openShift = await client.query<{ id: string }>(
+            "SELECT id FROM public.cashier_shifts WHERE business_id = $1 AND outlet_id = $2 AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+            [session.businessId, tbl.outlet_id]
+          );
+          if (openShift.rows[0]) {
+            const hRes = await client.query<{ id: string }>(
+              `INSERT INTO public.held_orders
+                 (business_id, outlet_id, shift_id, cashier_id, label, table_id, order_type, cart_snapshot, estimated_total)
+               VALUES ($1, $2, $3, $4, $5, $6, 'dine_in', $7::jsonb, 0.00)
+               RETURNING id`,
+              [
+                session.businessId,
+                tbl.outlet_id,
+                openShift.rows[0].id,
+                session.userId,
+                strField(body.orderLabel, 120) || `Meja ${tbl.table_number}`,
+                tbl.id,
+                JSON.stringify({ guestCount: Math.max(1, Number(body.guestCount) || 2), items: [] }),
+              ]
+            );
+            activeHeldId = hRes.rows[0].id;
+          }
+        }
+
+        const res = await client.query(
+          `UPDATE public.outlet_tables
+           SET status = $1, active_held_order_id = $2
+           WHERE id = $3 AND business_id = $4
+           RETURNING *`,
+          [nextStatus, activeHeldId, tbl.id, session.businessId]
+        );
+        return res.rows[0];
+      });
+      if (!updated) return NextResponse.json({ error: "Meja tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data: updated });
+    }
+
+    if (body.action === "move_table") {
+      if (!isUuid(body.fromTableId) || !isUuid(body.toTableId) || body.fromTableId === body.toTableId) {
+        return NextResponse.json({ error: "Meja asal dan tujuan harus valid dan berbeda." }, { status: 400 });
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query<{
+          id: string;
+          status: string;
+          active_held_order_id: string | null;
+        }>(
+          "SELECT id, status, active_held_order_id FROM public.outlet_tables WHERE business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
+          [session.businessId, [body.fromTableId, body.toTableId]]
+        );
+        const fromTbl = res.rows.find((r) => r.id === body.fromTableId);
+        const toTbl = res.rows.find((r) => r.id === body.toTableId);
+        if (!fromTbl || !toTbl) throw { code: "P0001", message: "Meja tidak ditemukan." };
+        if (toTbl.status !== "available") throw { code: "P0001", message: "Meja tujuan harus dalam keadaan kosong." };
+
+        if (fromTbl.active_held_order_id) {
+          await client.query(
+            "UPDATE public.held_orders SET table_id = $1 WHERE id = $2 AND business_id = $3",
+            [toTbl.id, fromTbl.active_held_order_id, session.businessId]
+          );
+        }
+        await client.query(
+          "UPDATE public.outlet_tables SET status = $1, active_held_order_id = $2 WHERE id = $3",
+          [fromTbl.status, fromTbl.active_held_order_id, toTbl.id]
+        );
+        await client.query(
+          "UPDATE public.outlet_tables SET status = 'available', active_held_order_id = NULL WHERE id = $1",
+          [fromTbl.id]
+        );
+        return { fromTableId: fromTbl.id, toTableId: toTbl.id };
+      });
+      return NextResponse.json({ data });
+    }
+
+    if (body.action === "merge_tables") {
+      if (!isUuid(body.sourceTableId) || !isUuid(body.targetTableId) || body.sourceTableId === body.targetTableId) {
+        return NextResponse.json({ error: "Meja sumber dan tujuan harus valid dan berbeda." }, { status: 400 });
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query<{
+          id: string;
+          table_number: string;
+          active_held_order_id: string | null;
+        }>(
+          "SELECT id, table_number, active_held_order_id FROM public.outlet_tables WHERE business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
+          [session.businessId, [body.sourceTableId, body.targetTableId]]
+        );
+        const src = res.rows.find((r) => r.id === body.sourceTableId);
+        const tgt = res.rows.find((r) => r.id === body.targetTableId);
+        if (!src || !tgt) throw { code: "P0001", message: "Meja tidak ditemukan." };
+
+        if (src.active_held_order_id && tgt.active_held_order_id) {
+          await client.query(
+            `UPDATE public.held_orders t
+             SET estimated_total = t.estimated_total + s.estimated_total,
+                 label = t.label || ' + ' || $3
+             FROM public.held_orders s
+             WHERE t.id = $1 AND s.id = $2 AND t.business_id = $4`,
+            [tgt.active_held_order_id, src.active_held_order_id, src.table_number, session.businessId]
+          );
+          await client.query(
+            "DELETE FROM public.held_orders WHERE id = $1 AND business_id = $2",
+            [src.active_held_order_id, session.businessId]
+          );
+        } else if (src.active_held_order_id && !tgt.active_held_order_id) {
+          await client.query(
+            "UPDATE public.held_orders SET table_id = $1 WHERE id = $2 AND business_id = $3",
+            [tgt.id, src.active_held_order_id, session.businessId]
+          );
+          await client.query(
+            "UPDATE public.outlet_tables SET active_held_order_id = $1 WHERE id = $2",
+            [src.active_held_order_id, tgt.id]
+          );
+        }
+
+        await client.query("UPDATE public.outlet_tables SET status = 'occupied' WHERE id = $1", [tgt.id]);
+        await client.query(
+          "UPDATE public.outlet_tables SET status = 'available', active_held_order_id = NULL WHERE id = $1",
+          [src.id]
+        );
+        return { sourceTableId: src.id, targetTableId: tgt.id };
+      });
+      return NextResponse.json({ data });
+    }
+
+    if (body.action === "update_job") {
+      if (!isUuid(body.jobId) || !JOB_STATUSES.includes(body.status as (typeof JOB_STATUSES)[number])) {
+        return NextResponse.json({ error: "jobId dan status job valid wajib diisi." }, { status: 400 });
+      }
+      const status = body.status as (typeof JOB_STATUSES)[number];
+      const updated = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `UPDATE public.service_job_orders
+           SET status = $1,
+               assigned_staff_id = COALESCE($2, assigned_staff_id),
+               completed_at = CASE WHEN $1 IN ('completed', 'picked_up') THEN COALESCE(completed_at, NOW()) ELSE completed_at END,
+               wa_notified_at = CASE WHEN $3 = TRUE THEN NOW() ELSE wa_notified_at END
+           WHERE id = $4 AND business_id = $5
+           RETURNING *`,
+          [
+            status,
+            isUuid(body.assignedStaffId) ? body.assignedStaffId : null,
+            body.markWaNotified === true,
+            body.jobId,
+            session.businessId,
+          ]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (!updated) return NextResponse.json({ error: "Job jasa tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data: updated });
+    }
+
+    if (body.action === "delete_held_order") {
+      if (!isUuid(body.heldOrderId)) {
+        return NextResponse.json({ error: "heldOrderId valid wajib diisi." }, { status: 400 });
+      }
+      const deleted = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          "DELETE FROM public.held_orders WHERE id = $1 AND business_id = $2 RETURNING id",
+          [body.heldOrderId, session.businessId]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (!deleted) return NextResponse.json({ error: "Held order tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data: deleted });
+    }
+
+    if (body.action === "increment_reprint") {
+      if (!isUuid(body.orderId)) {
+        return NextResponse.json({ error: "orderId valid wajib diisi." }, { status: 400 });
+      }
+      const updated = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query<{ id: string; invoice_number: string; reprint_count: number }>(
+          `UPDATE public.orders
+           SET reprint_count = reprint_count + 1
+           WHERE id = $1 AND business_id = $2
+           RETURNING id, invoice_number, reprint_count`,
+          [body.orderId, session.businessId]
+        );
+        const ord = res.rows[0];
+        if (!ord) return null;
+        await client.query(
+          `INSERT INTO public.audit_logs (business_id, actor_id, actor_role, action, entity_name, entity_id, new_data)
+           VALUES ($1, $2, $3, 'RECEIPT_REPRINTED', 'orders', $4, $5::jsonb)`,
+          [
+            session.businessId,
+            session.userId,
+            session.role,
+            ord.id,
+            JSON.stringify({ invoice_number: ord.invoice_number, reprint_count: ord.reprint_count }),
+          ]
+        );
+        return ord;
+      });
+      if (!updated) return NextResponse.json({ error: "Order tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data: updated });
+    }
+
+    if (body.action === "update_kds_status") {
+      if (!isUuid(body.orderId) || !KDS_STATUSES.includes(body.kdsStatus as (typeof KDS_STATUSES)[number])) {
+        return NextResponse.json({ error: "orderId dan kdsStatus valid wajib diisi." }, { status: 400 });
+      }
+      const updated = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `UPDATE public.orders
+           SET kds_status = $1
+           WHERE id = $2 AND business_id = $3
+           RETURNING id, kds_status`,
+          [body.kdsStatus, body.orderId, session.businessId]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (!updated) return NextResponse.json({ error: "Tiket KDS tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data: updated });
+    }
+
+    return NextResponse.json({ error: "Action tidak dikenali." }, { status: 400 });
+  } catch (err) {
+    return pgErrorResponse(err, "PATCH /api/pos/operations");
+  }
+}

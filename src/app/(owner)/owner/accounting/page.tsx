@@ -1,0 +1,644 @@
+'use client';
+
+import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  BookOpenCheck,
+  Scale,
+  Plus,
+  CheckCircle2,
+  AlertTriangle,
+  Percent,
+  X,
+} from "lucide-react";
+import {
+  SAK_EMKM_COA,
+  computeSakEmkmStatements,
+  useFinanceStore,
+  type JournalEntry,
+  type JournalLine,
+} from "@/stores/useFinanceStore";
+import { lumaposApi } from "@/lib/api/client";
+import {
+  computeLiveSakEmkmStatements,
+  useOwnerFilterStore,
+  useOwnerSession,
+  type LiveAccountingResponse,
+} from "@/hooks/useOwnerLiveData";
+import { formatIDR } from "@/lib/utils";
+import { bentoCardVariants, bentoContainerVariants, modalVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
+
+type AccTab = "pnl" | "balance" | "cashflow" | "trial" | "journals" | "tax";
+
+export default function OwnerAccountingPage() {
+  const {
+    journals: demoJournals,
+    taxEntityType: demoTaxEntityType,
+    priorYtdGrossRevenue,
+    setTaxEntityType,
+    setPriorYtdGrossRevenue,
+    addManualJournal,
+  } = useFinanceStore();
+
+  const { demoMode, me } = useOwnerSession();
+  const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
+  const queryClient = useQueryClient();
+
+  const [liveTaxOverride, setLiveTaxOverride] = useState<"individual" | "corporate" | undefined>(
+    undefined
+  );
+  const [livePriorYtdExtra, setLivePriorYtdExtra] = useState<number>(0);
+
+  const accountingQuery = useQuery({
+    queryKey: ["owner-accounting", startDate, endDate],
+    queryFn: () => lumaposApi.getFinancialStatements(startDate, endDate) as Promise<LiveAccountingResponse>,
+    enabled: !demoMode && Boolean(me?.businessId),
+  });
+
+  const [tab, setTab] = useState<AccTab>("pnl");
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualDesc, setManualDesc] = useState("");
+  const [manualLines, setManualLines] = useState<JournalLine[]>([
+    { accountCode: "6104", debit: 500000, credit: 0 },
+    { accountCode: "1103", debit: 0, credit: 500000 },
+  ]);
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [savingJournal, setSavingJournal] = useState(false);
+
+  const journals: JournalEntry[] = useMemo(() => {
+    if (demoMode) return demoJournals;
+    return (accountingQuery.data?.journals ?? []).map((je) => ({
+      id: je.id,
+      entryNumber: je.entry_number,
+      entryDate: String(je.entry_date ?? "").slice(0, 10),
+      referenceType: je.reference_type,
+      description: je.description,
+      lines: (je.lines ?? []).map((ln) => ({
+        accountCode: ln.accountCode,
+        debit: Number(ln.debit ?? 0),
+        credit: Number(ln.credit ?? 0),
+        memo: ln.memo ?? undefined,
+      })),
+    }));
+  }, [demoMode, demoJournals, accountingQuery.data?.journals]);
+
+  const st = useMemo(
+    () =>
+      demoMode
+        ? computeSakEmkmStatements(demoJournals, demoTaxEntityType, priorYtdGrossRevenue)
+        : computeLiveSakEmkmStatements(accountingQuery.data, liveTaxOverride, livePriorYtdExtra),
+    [
+      demoMode,
+      demoJournals,
+      demoTaxEntityType,
+      priorYtdGrossRevenue,
+      accountingQuery.data,
+      liveTaxOverride,
+      livePriorYtdExtra,
+    ]
+  );
+
+  const effectiveTaxType = demoMode ? demoTaxEntityType : st.taxEstimate.taxEntityType;
+  const effectivePriorYtd = demoMode ? priorYtdGrossRevenue : livePriorYtdExtra;
+
+  const handleSaveManualJournal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setManualError(null);
+    if (demoMode) {
+      const res = addManualJournal(
+        new Date().toISOString().slice(0, 10),
+        manualDesc.trim() || "Jurnal Penyesuaian Manual",
+        manualLines
+      );
+      if (!res.ok) {
+        setManualError(res.error ?? "Jurnal tidak valid.");
+        return;
+      }
+      setManualOpen(false);
+      setManualDesc("");
+      return;
+    }
+
+    try {
+      setSavingJournal(true);
+      await lumaposApi.createManualJournal({
+        entryDate: new Date().toISOString().slice(0, 10),
+        description: manualDesc.trim() || "Jurnal Penyesuaian Manual",
+        outletId: selectedOutletId || undefined,
+        lines: manualLines,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["owner-accounting"] });
+      setManualOpen(false);
+      setManualDesc("");
+    } catch (err) {
+      setManualError((err as Error).message);
+    } finally {
+      setSavingJournal(false);
+    }
+  };
+
+  return (
+    <motion.div
+      variants={bentoContainerVariants}
+      initial="hidden"
+      animate="visible"
+      className="flex flex-col gap-5"
+    >
+      {/* Integrity Banner + Action */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold ${
+              st.isJournalBalanced && st.balanceSheet.isBalanced
+                ? "bg-semantic-upBg text-semantic-up"
+                : "bg-semantic-downBg text-semantic-down"
+            }`}
+          >
+            {st.isJournalBalanced && st.balanceSheet.isBalanced ? (
+              <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
+            ) : (
+              <AlertTriangle className="h-4 w-4" strokeWidth={2} />
+            )}
+            <span>
+              {st.isJournalBalanced && st.balanceSheet.isBalanced
+                ? "Double-Entry SAK EMKM Seimbang 100% (Dr = Cr | Aset = Kewajiban + Ekuitas)"
+                : "Peringatan: Perlu Rekonsiliasi Jurnal"}
+            </span>
+          </span>
+        </div>
+
+        <button
+          onClick={() => {
+            setManualError(null);
+            setManualOpen(true);
+          }}
+          className="cta-pastel-gradient inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-xs font-bold shadow-bento"
+        >
+          <Plus className="h-4 w-4" strokeWidth={2} />
+          <span>Input Jurnal Penyesuaian</span>
+        </button>
+      </div>
+
+      {/* Tab Navigation */}
+      <div className="flex flex-wrap gap-1 rounded-full border border-pastel-lilac bg-white/80 p-1 w-fit">
+        {[
+          { id: "pnl" as const, label: "Laba Rugi (P&L)" },
+          { id: "balance" as const, label: "Neraca & Modal" },
+          { id: "cashflow" as const, label: "Arus Kas" },
+          { id: "trial" as const, label: "Neraca Saldo (29 CoA)" },
+          { id: "journals" as const, label: `Jurnal Umum (${journals.length})` },
+          { id: "tax" as const, label: "PPh Final 0,5%" },
+        ].map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={`relative rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+              tab === t.id ? "text-accent-violet" : "text-ink-secondary"
+            }`}
+          >
+            {tab === t.id && (
+              <motion.span
+                layoutId="accountingTabPill"
+                transition={MOTION_SPRINGS.navPill}
+                className="absolute inset-0 rounded-full bg-pastel-lilac"
+              />
+            )}
+            <span className="relative z-10">{t.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: LAPORAN LABA RUGI (SAK EMKM) */}
+      {tab === "pnl" && (
+        <motion.div variants={bentoCardVariants} className="bento-card p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between border-b border-pastel-lilac pb-4">
+            <div>
+              <h2 className="text-base font-bold text-ink-primary">
+                Laporan Laba Rugi Komprehensif (Standar SAK EMKM)
+              </h2>
+              <p className="text-xs text-ink-secondary">
+                {demoMode
+                  ? "Periode Desember 2026 • Seluruh Cabang"
+                  : `Periode ${startDate} s/d ${endDate} • Seluruh Cabang`}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <span className="rounded-full bg-pastel-lilac px-3 py-1 text-xs font-bold text-accent-violet tabular-nums">
+                GPM: {st.pnl.gpmPct}%
+              </span>
+              <span className="rounded-full bg-semantic-upBg px-3 py-1 text-xs font-bold text-semantic-up tabular-nums">
+                NPM: {st.pnl.npmPct}%
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2 text-xs">
+            <p className="font-bold uppercase tracking-wider text-accent-violet">Pendapatan Usaha</p>
+            <div className="flex justify-between py-1">
+              <span>[4101] Pendapatan Penjualan Bruto</span>
+              <span className="font-semibold tabular-nums">{formatIDR(st.pnl.grossSales)}</span>
+            </div>
+            <div className="flex justify-between py-1 text-semantic-down">
+              <span>[4102] Diskon &amp; Potongan Penjualan</span>
+              <span className="tabular-nums">({formatIDR(st.pnl.salesDiscounts)})</span>
+            </div>
+            <div className="flex justify-between border-t border-pastel-lilac pt-2 font-bold text-ink-primary">
+              <span>Penjualan Bersih (Net Sales)</span>
+              <span className="tabular-nums">{formatIDR(st.pnl.netSales)}</span>
+            </div>
+
+            <div className="flex justify-between py-1.5 text-semantic-down">
+              <span>[5101] Harga Pokok Penjualan (HPP / COGS)</span>
+              <span className="tabular-nums">({formatIDR(st.pnl.cogs)})</span>
+            </div>
+
+            <div className="flex justify-between rounded-xl bg-pastel-lilac/55 px-3.5 py-2.5 text-sm font-bold text-ink-primary">
+              <span>Laba Kotor (Gross Profit)</span>
+              <span className="tabular-nums">{formatIDR(st.pnl.grossProfit)}</span>
+            </div>
+
+            <p className="pt-3 font-bold uppercase tracking-wider text-accent-violet">
+              Beban Operasional (OPEX, MDR &amp; Penyusutan)
+            </p>
+            {st.pnl.opexAccounts.map((ex) => (
+              <div key={ex.code} className="flex justify-between py-1 text-ink-secondary">
+                <span>
+                  [{ex.code}] {ex.name}
+                </span>
+                <span className="tabular-nums">({formatIDR(ex.endingBalance)})</span>
+              </div>
+            ))}
+            <div className="flex justify-between border-t border-pastel-lilac pt-2 font-semibold text-semantic-down">
+              <span>Total Beban Operasional</span>
+              <span className="tabular-nums">({formatIDR(st.pnl.totalOpex)})</span>
+            </div>
+
+            <div className="mt-3 flex justify-between rounded-2xl bg-semantic-upBg px-4 py-3.5 text-base font-bold text-semantic-up">
+              <span>Laba Bersih Usaha (Net Profit)</span>
+              <span className="tabular-nums">{formatIDR(st.pnl.netProfit)}</span>
+            </div>
+          </div>
+        </motion.div>
+      )}
+
+      {/* TAB 2: NERACA (BALANCE SHEET) & PERUBAHAN MODAL */}
+      {tab === "balance" && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <motion.section variants={bentoCardVariants} className="bento-card p-6 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-pastel-lilac pb-3">
+              <h2 className="text-sm font-bold text-ink-primary">ASET (ASSETS)</h2>
+              <Scale className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
+            </div>
+            <p className="font-bold text-accent-violet">Aset Lancar</p>
+            <div className="flex justify-between"><span>Kas &amp; Bank (1101–1103)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.cashAndBank)}</span></div>
+            <div className="flex justify-between"><span>Piutang Settlement QRIS/Ojol (1104)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.settlementReceivable)}</span></div>
+            <div className="flex justify-between"><span>Piutang Kasbon Pelanggan (1105)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.customerReceivable)}</span></div>
+            <div className="flex justify-between"><span>Persediaan Barang &amp; Bahan (1201)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.inventory)}</span></div>
+            <div className="flex justify-between border-t border-pastel-lilac pt-2 font-bold">
+              <span>Total Aset Lancar</span>
+              <span className="tabular-nums">{formatIDR(st.balanceSheet.currentAssets)}</span>
+            </div>
+
+            <p className="pt-2 font-bold text-accent-violet">Aset Tetap</p>
+            <div className="flex justify-between"><span>Harga Perolehan Aset Tetap (1301)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.fixedAssetsGross)}</span></div>
+            <div className="flex justify-between text-semantic-down"><span>Akumulasi Penyusutan (1309)</span><span className="tabular-nums">({formatIDR(st.balanceSheet.accumDep)})</span></div>
+            <div className="flex justify-between border-t border-pastel-lilac pt-2 font-bold">
+              <span>Total Aset Tetap Bersih</span>
+              <span className="tabular-nums">{formatIDR(st.balanceSheet.fixedAssetsNet)}</span>
+            </div>
+
+            <div className="mt-3 flex justify-between rounded-xl bg-pastel-lilac px-4 py-3 text-sm font-bold text-ink-primary">
+              <span>TOTAL ASET</span>
+              <span className="tabular-nums">{formatIDR(st.balanceSheet.totalAssets)}</span>
+            </div>
+          </motion.section>
+
+          <motion.section variants={bentoCardVariants} className="bento-card p-6 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-pastel-lilac pb-3">
+              <h2 className="text-sm font-bold text-ink-primary">KEWAJIBAN &amp; EKUITAS (PERUBAHAN MODAL)</h2>
+              <span className="rounded-full bg-semantic-upBg px-2.5 py-0.5 text-[10px] font-bold text-semantic-up">
+                Selisih: {formatIDR(st.balanceSheet.diff)}
+              </span>
+            </div>
+            <p className="font-bold text-accent-violet">Kewajiban Lancar</p>
+            <div className="flex justify-between"><span>Hutang Usaha Supplier (2101)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.apSupplier)}</span></div>
+            <div className="flex justify-between"><span>Hutang Pajak PPN/PB1 &amp; PPh (2102/2104)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.taxPayable)}</span></div>
+            <div className="flex justify-between border-t border-pastel-lilac pt-2 font-bold">
+              <span>Total Kewajiban</span>
+              <span className="tabular-nums">{formatIDR(st.balanceSheet.totalLiabilities)}</span>
+            </div>
+
+            <p className="pt-2 font-bold text-accent-violet">Ekuitas &amp; Laporan Perubahan Modal</p>
+            <div className="flex justify-between"><span>Modal Disetor Pemilik (3101)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.paidInCapital)}</span></div>
+            <div className="flex justify-between"><span>Laba Ditahan Awal (3103)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.retainedEarnings)}</span></div>
+            <div className="flex justify-between text-semantic-up"><span>Laba Bersih Periode Berjalan</span><span className="tabular-nums">+{formatIDR(st.balanceSheet.currentNetProfit)}</span></div>
+            <div className="flex justify-between text-semantic-down"><span>Prive / Pengambilan Pemilik (3102)</span><span className="tabular-nums">({formatIDR(st.balanceSheet.prive)})</span></div>
+            <div className="flex justify-between border-t border-pastel-lilac pt-2 font-bold">
+              <span>Modal Akhir (Ekuitas)</span>
+              <span className="tabular-nums">{formatIDR(st.balanceSheet.endingEquity)}</span>
+            </div>
+
+            <div className="mt-3 flex justify-between rounded-xl bg-pastel-lilac px-4 py-3 text-sm font-bold text-ink-primary">
+              <span>TOTAL KEWAJIBAN + EKUITAS</span>
+              <span className="tabular-nums">{formatIDR(st.balanceSheet.totalLiabilitiesAndEquity)}</span>
+            </div>
+          </motion.section>
+        </div>
+      )}
+
+      {/* TAB 3: ARUS KAS (CASH FLOW) */}
+      {tab === "cashflow" && (
+        <motion.div variants={bentoCardVariants} className="bento-card p-6 space-y-4 text-xs">
+          <h2 className="text-base font-bold text-ink-primary">
+            Laporan Arus Kas (3 Aktivitas — Standar SAK EMKM)
+          </h2>
+          <div className="space-y-2.5">
+            <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-4">
+              <p className="font-bold text-accent-violet">1. Arus Kas dari Aktivitas Operasional</p>
+              <div className="mt-2 flex justify-between"><span>Penerimaan Kas dari Pelanggan (Tunai, Bank &amp; Settlement)</span><span className="font-semibold text-semantic-up tabular-nums">+{formatIDR(st.cashFlow.operatingIn)}</span></div>
+              <div className="mt-1 flex justify-between"><span>Pengeluaran Beban Operasional &amp; MDR (Non-Penyusutan)</span><span className="font-semibold text-semantic-down tabular-nums">({formatIDR(st.cashFlow.operatingOut)})</span></div>
+              <div className="mt-2 flex justify-between border-t border-pastel-lilac pt-2 font-bold"><span>Arus Kas Bersih Operasional</span><span className="tabular-nums">{formatIDR(st.cashFlow.netOperating)}</span></div>
+            </div>
+
+            <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-4">
+              <p className="font-bold text-accent-violet">2. Arus Kas dari Aktivitas Investasi</p>
+              <div className="mt-2 flex justify-between"><span>Pembelian / Penjualan Aset Tetap Periode Berjalan</span><span className="tabular-nums">{formatIDR(st.cashFlow.netInvesting)}</span></div>
+            </div>
+
+            <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-4">
+              <p className="font-bold text-accent-violet">3. Arus Kas dari Aktivitas Pendanaan</p>
+              <div className="mt-2 flex justify-between text-semantic-down"><span>Pengambilan Prive Pemilik</span><span className="tabular-nums">{formatIDR(st.cashFlow.netFinancing)}</span></div>
+            </div>
+
+            <div className="flex justify-between rounded-2xl bg-semantic-upBg px-4 py-3.5 text-sm font-bold text-semantic-up">
+              <span>Kenaikan / (Penurunan) Bersih Kas Periode Berjalan</span>
+              <span className="tabular-nums">{formatIDR(st.cashFlow.netChange)}</span>
+            </div>
+          </div>
+        </motion.div>
+      )}
+
+      {/* TAB 4: NERACA SALDO (29 COA) */}
+      {tab === "trial" && (
+        <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-pastel-lilac bg-pastel-lilac/35 text-[11px] font-bold uppercase text-ink-secondary">
+                <tr>
+                  <th className="px-5 py-3.5">Kode</th>
+                  <th className="px-4 py-3.5">Nama Akun (SAK EMKM)</th>
+                  <th className="px-4 py-3.5 text-right">Total Debit</th>
+                  <th className="px-4 py-3.5 text-right">Total Kredit</th>
+                  <th className="px-5 py-3.5 text-right">Saldo Akhir</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-pastel-lilac/70">
+                {st.trialBalance.map((row) => (
+                  <tr key={row.code} className="hover:bg-pastel-lilac/25">
+                    <td className="px-5 py-3 font-mono font-bold text-accent-violet">{row.code}</td>
+                    <td className="px-4 py-3 font-medium text-ink-primary">{row.name}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-ink-secondary">{formatIDR(row.totalDebit)}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-ink-secondary">{formatIDR(row.totalCredit)}</td>
+                    <td className="px-5 py-3 text-right font-bold tabular-nums text-ink-primary">{formatIDR(row.endingBalance)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="border-t-2 border-pastel-lavender bg-pastel-lilac/50 font-bold">
+                <tr>
+                  <td colSpan={2} className="px-5 py-3.5">TOTAL NERACA SALDO</td>
+                  <td className="px-4 py-3.5 text-right tabular-nums">{formatIDR(st.tbTotalDebit)}</td>
+                  <td className="px-4 py-3.5 text-right tabular-nums">{formatIDR(st.tbTotalCredit)}</td>
+                  <td className="px-5 py-3.5 text-right text-semantic-up">SEIMBANG</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </motion.div>
+      )}
+
+      {/* TAB 5: JURNAL UMUM */}
+      {tab === "journals" && (
+        <div className="space-y-3.5">
+          {journals.length === 0 && (
+            <div className="bento-card p-6 text-center text-xs text-ink-muted">
+              Belum ada entri jurnal pada rentang tanggal ini.
+            </div>
+          )}
+          {journals.map((je) => (
+            <motion.div key={je.id} variants={bentoCardVariants} className="bento-card p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-pastel-lilac pb-2.5">
+                <div className="flex items-center gap-2">
+                  <BookOpenCheck className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
+                  <span className="font-mono text-xs font-bold text-accent-violet">{je.entryNumber}</span>
+                  <span className="text-xs font-bold text-ink-primary">{je.description}</span>
+                </div>
+                <span className="rounded-full bg-pastel-lilac px-2.5 py-0.5 text-[10px] font-semibold text-ink-secondary">
+                  {je.entryDate} • {je.referenceType}
+                </span>
+              </div>
+              <div className="space-y-1.5 text-xs">
+                {je.lines.map((ln, idx) => {
+                  const coaName = SAK_EMKM_COA.find((c) => c.code === ln.accountCode)?.name ?? ln.accountCode;
+                  return (
+                    <div key={idx} className="grid grid-cols-12 items-center">
+                      <span className={`col-span-6 ${ln.credit > 0 ? "pl-5 text-ink-secondary" : "font-semibold text-ink-primary"}`}>
+                        [{ln.accountCode}] {coaName}
+                      </span>
+                      <span className="col-span-3 text-right font-semibold tabular-nums text-ink-primary">
+                        {ln.debit > 0 ? formatIDR(ln.debit) : "—"}
+                      </span>
+                      <span className="col-span-3 text-right font-semibold tabular-nums text-ink-secondary">
+                        {ln.credit > 0 ? formatIDR(ln.credit) : "—"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </motion.div>
+          ))}
+        </div>
+      )}
+
+      {/* TAB 6: KALKULATOR PPH FINAL UMKM 0,5% (PP 55/2022) */}
+      {tab === "tax" && (
+        <motion.div variants={bentoCardVariants} className="bento-card p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-pastel-lilac pb-4">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
+                <Percent className="h-5 w-5" strokeWidth={1.75} />
+              </span>
+              <div>
+                <h2 className="text-base font-bold text-ink-primary">
+                  Kartu Hitung PPh Final UMKM 0,5% (PP No. 55 Tahun 2022)
+                </h2>
+                <p className="text-xs text-ink-secondary">
+                  Otomatis memperhitungkan batas bebas pajak Rp500.000.000/tahun untuk Wajib Pajak Orang Pribadi
+                </p>
+              </div>
+            </div>
+
+            <div className="flex rounded-full border border-pastel-lilac bg-pastel-lilac/40 p-1 text-xs font-semibold">
+              <button
+                onClick={() =>
+                  demoMode ? setTaxEntityType("individual") : setLiveTaxOverride("individual")
+                }
+                className={`rounded-full px-3.5 py-1.5 transition ${
+                  effectiveTaxType === "individual"
+                    ? "bg-white text-accent-violet shadow-sm"
+                    : "text-ink-secondary"
+                }`}
+              >
+                Orang Pribadi (Threshold 500jt)
+              </button>
+              <button
+                onClick={() =>
+                  demoMode ? setTaxEntityType("corporate") : setLiveTaxOverride("corporate")
+                }
+                className={`rounded-full px-3.5 py-1.5 transition ${
+                  effectiveTaxType === "corporate"
+                    ? "bg-white text-accent-violet shadow-sm"
+                    : "text-ink-secondary"
+                }`}
+              >
+                Badan (CV / PT Perorangan)
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-2xl border border-pastel-lilac bg-white p-4">
+              <label className="text-[11px] font-semibold text-ink-secondary">
+                {demoMode ? "Omzet Kumulatif Jan–Nov (Rp)" : "Tambahan Omzet Sebelumnya YTD (Rp)"}
+              </label>
+              <input
+                type="number"
+                value={effectivePriorYtd}
+                onChange={(e) =>
+                  demoMode
+                    ? setPriorYtdGrossRevenue(Number(e.target.value))
+                    : setLivePriorYtdExtra(Number(e.target.value))
+                }
+                className="mt-1.5 h-9 w-full rounded-lg border border-pastel-lavender px-2.5 text-sm font-bold tabular-nums"
+              />
+            </div>
+            <div className="rounded-2xl border border-pastel-lilac bg-pastel-lilac/35 p-4">
+              <p className="text-[11px] text-ink-secondary">Total Omzet Bruto YTD</p>
+              <p className="mt-1.5 text-lg font-bold text-ink-primary tabular-nums">
+                {formatIDR(st.taxEstimate.ytdGrossRevenue)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-pastel-lilac bg-pastel-periwinkle/25 p-4">
+              <p className="text-[11px] text-ink-secondary">Omzet Kena Pajak Bulan Ini</p>
+              <p className="mt-1.5 text-lg font-bold text-accent-periwinkle tabular-nums">
+                {formatIDR(st.taxEstimate.taxablePeriodRevenue)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-accent-violet/30 bg-pastel-lilac p-4">
+              <p className="text-[11px] font-semibold text-accent-violet">Estimasi PPh Final 0,5% Terutang</p>
+              <p className="mt-1.5 text-xl font-bold text-ink-primary tabular-nums">
+                {formatIDR(st.taxEstimate.estimatedPphFinal)}
+              </p>
+            </div>
+          </div>
+        </motion.div>
+      )}
+
+      {/* Modal Input Jurnal Manual (Validasi Dr = Cr) */}
+      <AnimatePresence>
+        {manualOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              onSubmit={handleSaveManualJournal}
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-xl space-y-4 p-6"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-ink-primary">Input Jurnal Manual (Double-Entry)</h3>
+                <button type="button" onClick={() => setManualOpen(false)} className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary">
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+
+              {manualError && (
+                <div className="rounded-xl bg-semantic-downBg px-3.5 py-2.5 text-xs font-semibold text-semantic-down">
+                  {manualError}
+                </div>
+              )}
+
+              <input
+                required
+                value={manualDesc}
+                onChange={(e) => setManualDesc(e.target.value)}
+                placeholder="Keterangan jurnal penyesuaian..."
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs"
+              />
+
+              <div className="space-y-2">
+                {manualLines.map((ln, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-2">
+                    <select
+                      value={ln.accountCode}
+                      onChange={(e) => {
+                        const next = [...manualLines];
+                        next[idx] = { ...ln, accountCode: e.target.value };
+                        setManualLines(next);
+                      }}
+                      className="col-span-6 h-10 rounded-control border border-pastel-lilac bg-white px-2 text-xs"
+                    >
+                      {SAK_EMKM_COA.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          [{c.code}] {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder="Debit"
+                      value={ln.debit || ""}
+                      onChange={(e) => {
+                        const next = [...manualLines];
+                        next[idx] = { ...ln, debit: Number(e.target.value), credit: 0 };
+                        setManualLines(next);
+                      }}
+                      className="col-span-3 h-10 rounded-control border border-pastel-lilac bg-white px-2.5 text-right text-xs font-bold tabular-nums"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder="Kredit"
+                      value={ln.credit || ""}
+                      onChange={(e) => {
+                        const next = [...manualLines];
+                        next[idx] = { ...ln, credit: Number(e.target.value), debit: 0 };
+                        setManualLines(next);
+                      }}
+                      className="col-span-3 h-10 rounded-control border border-pastel-lilac bg-white px-2.5 text-right text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingJournal}
+                className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-60"
+              >
+                {savingJournal ? "Menyimpan Jurnal..." : "Validasi & Posting Jurnal Seimbang"}
+              </button>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
+  );
+}

@@ -1,0 +1,566 @@
+import Decimal from "decimal.js";
+import { NextResponse } from "next/server";
+import type { PoolClient } from "pg";
+import { withUserDbContext } from "@/lib/db/pool";
+import {
+  isUuid,
+  parseDecimal,
+  pgErrorResponse,
+  readJson,
+  requireRole,
+  strField,
+} from "@/lib/api/routeHelpers";
+
+const GET_ROLES = ["owner", "co_owner_finance", "outlet_manager"] as const;
+const WRITE_ROLES = ["owner", "outlet_manager"] as const;
+const PRODUCT_TYPES = [
+  "single",
+  "variant",
+  "bundle",
+  "service",
+  "raw_material",
+  "semi_finished",
+] as const;
+
+type ProductType = (typeof PRODUCT_TYPES)[number];
+
+const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+
+async function resolveCategoryId(
+  client: PoolClient,
+  businessId: string,
+  categoryId: unknown,
+  categoryName: unknown
+): Promise<string | null> {
+  if (isUuid(categoryId)) return categoryId;
+  const name = strField(categoryName, 80);
+  if (!name) return null;
+  const found = await client.query<{ id: string }>(
+    "SELECT id FROM public.categories WHERE business_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1",
+    [businessId, name]
+  );
+  if (found.rows[0]) return found.rows[0].id;
+  const created = await client.query<{ id: string }>(
+    "INSERT INTO public.categories (business_id, name) VALUES ($1, $2) RETURNING id",
+    [businessId, name]
+  );
+  return created.rows[0].id;
+}
+
+async function resolveUnitId(
+  client: PoolClient,
+  businessId: string,
+  unitId: unknown,
+  unitName: unknown
+): Promise<string | null> {
+  if (isUuid(unitId)) return unitId;
+  const label = strField(unitName, 40);
+  if (!label) return null;
+  const short = label.split(/\s|\(/)[0].toLowerCase().slice(0, 12) || "unit";
+  const upserted = await client.query<{ id: string }>(
+    `INSERT INTO public.units (business_id, name, short_name)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (business_id, short_name) DO UPDATE SET name = public.units.name
+     RETURNING id`,
+    [businessId, label, short]
+  );
+  return upserted.rows[0]?.id ?? null;
+}
+
+async function syncDirectHpp(
+  client: PoolClient,
+  businessId: string,
+  productId: string,
+  body: Record<string, unknown>,
+  fallbackOutletId?: string | null
+) {
+  if (body.directHpp === undefined || body.directHpp === null || body.directHpp === "") return;
+  const avgCost = parseDecimal(body.directHpp, { maxDecimals: 4 });
+  if (!avgCost) return;
+
+  let outletId = isUuid(body.outletId) ? body.outletId : isUuid(fallbackOutletId) ? fallbackOutletId : null;
+  if (!outletId) {
+    const outRes = await client.query<{ id: string }>(
+      "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1",
+      [businessId]
+    );
+    outletId = outRes.rows[0]?.id ?? null;
+  }
+  if (!outletId) return;
+
+  const bal = await client.query<{ id: string }>(
+    `SELECT id FROM public.inventory_balances
+     WHERE business_id = $1 AND outlet_id = $2 AND product_id = $3
+       AND COALESCE(variant_id, $4::uuid) = $4::uuid`,
+    [businessId, outletId, productId, NIL_UUID]
+  );
+  if (bal.rows[0]) {
+    await client.query(
+      "UPDATE public.inventory_balances SET avg_cost = $1 WHERE id = $2",
+      [avgCost.toFixed(4), bal.rows[0].id]
+    );
+  } else {
+    const initQty = parseDecimal(body.stockQty ?? 0, { maxDecimals: 4 }) ?? new Decimal(0);
+    await client.query(
+      `INSERT INTO public.inventory_balances
+         (business_id, outlet_id, product_id, qty_on_hand, avg_cost, last_purchase_cost)
+       VALUES ($1, $2, $3, $4, $5, $5)`,
+      [businessId, outletId, productId, initQty.toFixed(4), avgCost.toFixed(4)]
+    );
+  }
+}
+
+async function syncProductRelations(
+  client: PoolClient,
+  businessId: string,
+  productId: string,
+  body: Record<string, unknown>
+): Promise<string | null> {
+  if (Array.isArray(body.variants)) {
+    for (const raw of body.variants) {
+      if (!raw || typeof raw !== "object") return "Format varian tidak valid.";
+      const v = raw as Record<string, unknown>;
+      const sku = strField(v.sku, 80);
+      const variantName = strField(v.variantName, 120);
+      const sellPrice = parseDecimal(v.sellPrice ?? 0);
+      const ojolPrice =
+        v.ojolPrice !== undefined && v.ojolPrice !== null && v.ojolPrice !== ""
+          ? parseDecimal(v.ojolPrice)
+          : null;
+      if (!sku || !variantName || !sellPrice || (v.ojolPrice && !ojolPrice)) {
+        return "Data varian wajib berisi sku, variantName, dan sellPrice valid.";
+      }
+      if (isUuid(v.id)) {
+        await client.query(
+          `UPDATE public.product_variants
+           SET sku = $1, barcode = $2, variant_name = $3, attributes = $4::jsonb,
+               sell_price = $5, ojol_price = $6, is_active = $7
+           WHERE id = $8 AND business_id = $9 AND product_id = $10`,
+          [
+            sku,
+            strField(v.barcode, 80) || null,
+            variantName,
+            JSON.stringify(v.attributes && typeof v.attributes === "object" ? v.attributes : {}),
+            sellPrice.toFixed(2),
+            ojolPrice ? ojolPrice.toFixed(2) : null,
+            v.isActive !== false,
+            v.id,
+            businessId,
+            productId,
+          ]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO public.product_variants
+             (business_id, product_id, sku, barcode, variant_name, attributes, sell_price, ojol_price, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+           ON CONFLICT (business_id, sku) DO UPDATE
+           SET barcode = EXCLUDED.barcode,
+               variant_name = EXCLUDED.variant_name,
+               attributes = EXCLUDED.attributes,
+               sell_price = EXCLUDED.sell_price,
+               ojol_price = EXCLUDED.ojol_price,
+               is_active = EXCLUDED.is_active`,
+          [
+            businessId,
+            productId,
+            sku,
+            strField(v.barcode, 80) || null,
+            variantName,
+            JSON.stringify(v.attributes && typeof v.attributes === "object" ? v.attributes : {}),
+            sellPrice.toFixed(2),
+            ojolPrice ? ojolPrice.toFixed(2) : null,
+            v.isActive !== false,
+          ]
+        );
+      }
+    }
+  }
+
+  if (Array.isArray(body.recipesBom)) {
+    await client.query(
+      "DELETE FROM public.recipes_bom WHERE business_id = $1 AND parent_product_id = $2",
+      [businessId, productId]
+    );
+    for (const raw of body.recipesBom) {
+      if (!raw || typeof raw !== "object") return "Format recipesBom tidak valid.";
+      const r = raw as Record<string, unknown>;
+      const qtyRequired = parseDecimal(r.qtyRequired, { maxDecimals: 4, allowZero: false });
+      const yieldFactor = parseDecimal(r.yieldFactor ?? 1, {
+        maxDecimals: 4,
+        max: new Decimal(1),
+        allowZero: false,
+      });
+      if (!isUuid(r.componentProductId) || !qtyRequired || !yieldFactor) {
+        return "Item recipesBom wajib berisi componentProductId, qtyRequired > 0, yieldFactor (0..1].";
+      }
+      await client.query(
+        `INSERT INTO public.recipes_bom
+           (business_id, parent_product_id, parent_variant_id, component_product_id, component_variant_id, qty_required, yield_factor, is_packaging)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          businessId,
+          productId,
+          isUuid(r.parentVariantId) ? r.parentVariantId : null,
+          r.componentProductId,
+          isUuid(r.componentVariantId) ? r.componentVariantId : null,
+          qtyRequired.toFixed(4),
+          yieldFactor.toFixed(4),
+          r.isPackaging === true,
+        ]
+      );
+    }
+    await client.query(
+      "UPDATE public.products SET has_bom_recipe = $1 WHERE id = $2 AND business_id = $3",
+      [body.recipesBom.length > 0, productId, businessId]
+    );
+  }
+
+  if (Array.isArray(body.priceTiers)) {
+    await client.query(
+      "DELETE FROM public.product_price_tiers WHERE business_id = $1 AND product_id = $2",
+      [businessId, productId]
+    );
+    for (const raw of body.priceTiers) {
+      if (!raw || typeof raw !== "object") return "Format priceTiers tidak valid.";
+      const t = raw as Record<string, unknown>;
+      const minQty = parseDecimal(t.minQty, { maxDecimals: 4, allowZero: false });
+      const maxQty =
+        t.maxQty !== undefined && t.maxQty !== null && t.maxQty !== ""
+          ? parseDecimal(t.maxQty, { maxDecimals: 4, allowZero: false })
+          : null;
+      const tierPrice = parseDecimal(t.tierPrice);
+      if (!minQty || !tierPrice || (t.maxQty && !maxQty) || (maxQty && maxQty.lt(minQty))) {
+        return "Item priceTiers tidak valid.";
+      }
+      await client.query(
+        `INSERT INTO public.product_price_tiers
+           (business_id, product_id, variant_id, min_qty, max_qty, tier_price)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          businessId,
+          productId,
+          isUuid(t.variantId) ? t.variantId : null,
+          minQty.toFixed(4),
+          maxQty ? maxQty.toFixed(4) : null,
+          tierPrice.toFixed(2),
+        ]
+      );
+    }
+  }
+
+  if (Array.isArray(body.uomConversions)) {
+    await client.query(
+      "DELETE FROM public.product_uom_conversions WHERE business_id = $1 AND product_id = $2",
+      [businessId, productId]
+    );
+    for (const raw of body.uomConversions) {
+      if (!raw || typeof raw !== "object") return "Format uomConversions tidak valid.";
+      const u = raw as Record<string, unknown>;
+      const conversionFactor = parseDecimal(u.conversionFactor, { maxDecimals: 4, allowZero: false });
+      const sellPrice =
+        u.sellPrice !== undefined && u.sellPrice !== null && u.sellPrice !== ""
+          ? parseDecimal(u.sellPrice)
+          : null;
+      const resolvedUnitId = await resolveUnitId(client, businessId, u.unitId, u.unitName);
+      if (!resolvedUnitId || !conversionFactor || (u.sellPrice && !sellPrice)) {
+        return "Item uomConversions wajib berisi unitId/unitName dan conversionFactor > 0.";
+      }
+      await client.query(
+        `INSERT INTO public.product_uom_conversions
+           (business_id, product_id, unit_id, conversion_factor, barcode, sell_price, is_default_purchase, is_default_sale)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          businessId,
+          productId,
+          resolvedUnitId,
+          conversionFactor.toFixed(4),
+          strField(u.barcode, 80) || null,
+          sellPrice ? sellPrice.toFixed(2) : null,
+          u.isDefaultPurchase === true,
+          u.isDefaultSale === true,
+        ]
+      );
+    }
+  }
+
+  return null;
+}
+
+export async function GET(request: Request) {
+  const auth = await requireRole(GET_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+  const outletId = new URL(request.url).searchParams.get("outletId");
+  const filterOutletId = isUuid(outletId) ? outletId : null;
+
+  try {
+    const data = await withUserDbContext(session.userId, async (client) => {
+      const [products, categories, units] = await Promise.all([
+        client.query(
+          `SELECT
+             p.id, p.category_id, c.name AS category_name, p.base_unit_id, u.short_name AS base_unit_short,
+             p.sku, p.barcode, p.name, p.description, p.image_url, p.product_type,
+             p.sell_price, p.ojol_price, p.track_inventory, p.has_bom_recipe,
+             p.is_sellable, p.is_favorite, p.outlet_overrides, p.is_active,
+             p.created_at, p.updated_at,
+             COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                 'id', pv.id, 'sku', pv.sku, 'barcode', pv.barcode,
+                 'variant_name', pv.variant_name, 'attributes', pv.attributes,
+                 'sell_price', pv.sell_price, 'ojol_price', pv.ojol_price, 'is_active', pv.is_active
+               ) ORDER BY pv.created_at ASC)
+               FROM public.product_variants pv
+               WHERE pv.business_id = p.business_id AND pv.product_id = p.id
+             ), '[]'::jsonb) AS variants,
+             COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                 'id', ib.id, 'outlet_id', ib.outlet_id, 'variant_id', ib.variant_id,
+                 'qty_on_hand', ib.qty_on_hand, 'reorder_point', ib.reorder_point,
+                 'avg_cost', ib.avg_cost, 'last_purchase_cost', ib.last_purchase_cost
+               ))
+               FROM public.inventory_balances ib
+               WHERE ib.business_id = p.business_id AND ib.product_id = p.id
+                 AND ($2::uuid IS NULL OR ib.outlet_id = $2::uuid)
+             ), '[]'::jsonb) AS inventory_balances,
+             COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                 'id', rb.id, 'parent_variant_id', rb.parent_variant_id,
+                 'component_product_id', rb.component_product_id,
+                 'component_variant_id', rb.component_variant_id,
+                 'component_name', cp.name,
+                 'qty_required', rb.qty_required, 'yield_factor', rb.yield_factor,
+                 'is_packaging', rb.is_packaging
+               ))
+               FROM public.recipes_bom rb
+               JOIN public.products cp ON cp.id = rb.component_product_id
+               WHERE rb.business_id = p.business_id AND rb.parent_product_id = p.id
+             ), '[]'::jsonb) AS recipes_bom,
+             COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                 'id', pt.id, 'variant_id', pt.variant_id,
+                 'min_qty', pt.min_qty, 'max_qty', pt.max_qty, 'tier_price', pt.tier_price
+               ) ORDER BY pt.min_qty ASC)
+               FROM public.product_price_tiers pt
+               WHERE pt.business_id = p.business_id AND pt.product_id = p.id
+             ), '[]'::jsonb) AS price_tiers,
+             COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                 'id', uc.id, 'unit_id', uc.unit_id, 'unit_short', u2.short_name,
+                 'conversion_factor', uc.conversion_factor, 'barcode', uc.barcode,
+                 'sell_price', uc.sell_price, 'is_default_purchase', uc.is_default_purchase,
+                 'is_default_sale', uc.is_default_sale
+               ))
+               FROM public.product_uom_conversions uc
+               JOIN public.units u2 ON u2.id = uc.unit_id
+               WHERE uc.business_id = p.business_id AND uc.product_id = p.id
+             ), '[]'::jsonb) AS uom_conversions
+           FROM public.products p
+           LEFT JOIN public.categories c ON c.id = p.category_id
+           LEFT JOIN public.units u ON u.id = p.base_unit_id
+           WHERE p.business_id = $1
+           ORDER BY p.created_at DESC`,
+          [session.businessId, filterOutletId]
+        ),
+        client.query(
+          "SELECT id, parent_id, name, color_token, sort_order, kitchen_station, is_active FROM public.categories WHERE business_id = $1 ORDER BY sort_order ASC, name ASC",
+          [session.businessId]
+        ),
+        client.query(
+          "SELECT id, name, short_name, allow_decimal FROM public.units WHERE business_id = $1 ORDER BY name ASC",
+          [session.businessId]
+        ),
+      ]);
+
+      return {
+        products: products.rows,
+        categories: categories.rows,
+        units: units.rows,
+      };
+    });
+
+    return NextResponse.json({ data });
+  } catch (err) {
+    return pgErrorResponse(err, "GET /api/owner/products");
+  }
+}
+
+export async function POST(request: Request) {
+  const auth = await requireRole(WRITE_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+
+  const body = await readJson(request);
+  if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
+
+  const sku = strField(body.sku, 80);
+  const name = strField(body.name, 160);
+  const productType = (body.productType ?? "single") as ProductType;
+  const sellPrice = parseDecimal(body.sellPrice ?? 0);
+  const ojolPrice =
+    body.ojolPrice !== undefined && body.ojolPrice !== null && body.ojolPrice !== ""
+      ? parseDecimal(body.ojolPrice)
+      : null;
+
+  if (!sku || !name) {
+    return NextResponse.json({ error: "SKU dan nama produk wajib diisi." }, { status: 400 });
+  }
+  if (!PRODUCT_TYPES.includes(productType)) {
+    return NextResponse.json({ error: "Tipe produk tidak valid." }, { status: 400 });
+  }
+  if (!sellPrice || (body.ojolPrice && !ojolPrice)) {
+    return NextResponse.json({ error: "Harga jual tidak valid." }, { status: 400 });
+  }
+
+  try {
+    const result = await withUserDbContext(session.userId, async (client) => {
+      const resolvedCategoryId = await resolveCategoryId(
+        client,
+        session.businessId,
+        body.categoryId,
+        body.categoryName
+      );
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO public.products
+           (business_id, category_id, base_unit_id, sku, barcode, name, description, image_url,
+            product_type, sell_price, ojol_price, track_inventory, has_bom_recipe, is_sellable,
+            is_favorite, outlet_overrides, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::public.product_type, $10, $11, $12, $13, $14, $15, $16::jsonb, $17)
+         RETURNING id`,
+        [
+          session.businessId,
+          resolvedCategoryId,
+          isUuid(body.baseUnitId) ? body.baseUnitId : null,
+          sku,
+          strField(body.barcode, 80) || null,
+          name,
+          strField(body.description, 500) || null,
+          strField(body.imageUrl, 500) || null,
+          productType,
+          sellPrice.toFixed(2),
+          ojolPrice ? ojolPrice.toFixed(2) : null,
+          body.trackInventory !== false,
+          Array.isArray(body.recipesBom) ? body.recipesBom.length > 0 : body.hasBomRecipe === true,
+          body.isSellable !== false,
+          body.isFavorite === true,
+          JSON.stringify(
+            body.outletOverrides && typeof body.outletOverrides === "object"
+              ? body.outletOverrides
+              : {}
+          ),
+          body.isActive !== false,
+        ]
+      );
+      const productId = inserted.rows[0].id;
+      const syncErr = await syncProductRelations(client, session.businessId, productId, body);
+      if (syncErr) throw { code: "P0001", message: syncErr };
+      await syncDirectHpp(client, session.businessId, productId, body, session.outletId);
+      return { id: productId };
+    });
+
+    return NextResponse.json({ data: result }, { status: 201 });
+  } catch (err) {
+    return pgErrorResponse(err, "POST /api/owner/products");
+  }
+}
+
+export async function PATCH(request: Request) {
+  const auth = await requireRole(WRITE_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+
+  const body = await readJson(request);
+  if (!body || !isUuid(body.id)) {
+    return NextResponse.json({ error: "ID produk valid wajib dikirim." }, { status: 400 });
+  }
+  const productId = body.id;
+
+  if (body.productType !== undefined && !PRODUCT_TYPES.includes(body.productType as ProductType)) {
+    return NextResponse.json({ error: "Tipe produk tidak valid." }, { status: 400 });
+  }
+  const sellPrice = body.sellPrice !== undefined ? parseDecimal(body.sellPrice) : null;
+  if (body.sellPrice !== undefined && !sellPrice) {
+    return NextResponse.json({ error: "Harga jual tidak valid." }, { status: 400 });
+  }
+  const hasOjolInput = body.ojolPrice !== undefined;
+  const ojolPrice =
+    hasOjolInput && body.ojolPrice !== null && body.ojolPrice !== ""
+      ? parseDecimal(body.ojolPrice)
+      : null;
+  if (hasOjolInput && body.ojolPrice !== null && body.ojolPrice !== "" && !ojolPrice) {
+    return NextResponse.json({ error: "Harga ojol tidak valid." }, { status: 400 });
+  }
+
+  try {
+    const updated = await withUserDbContext(session.userId, async (client) => {
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      const push = (col: string, val: unknown, cast = "") => {
+        params.push(val);
+        sets.push(`${col} = $${params.length}${cast}`);
+      };
+
+      if (body.categoryId !== undefined || body.categoryName !== undefined) {
+        const resolvedCategoryId = await resolveCategoryId(
+          client,
+          session.businessId,
+          body.categoryId,
+          body.categoryName
+        );
+        push("category_id", resolvedCategoryId);
+      }
+      if (body.baseUnitId !== undefined) push("base_unit_id", isUuid(body.baseUnitId) ? body.baseUnitId : null);
+      if (body.sku !== undefined) {
+        const sku = strField(body.sku, 80);
+        if (!sku) throw { code: "P0001", message: "SKU tidak boleh kosong." };
+        push("sku", sku);
+      }
+      if (body.barcode !== undefined) push("barcode", strField(body.barcode, 80) || null);
+      if (body.name !== undefined) {
+        const name = strField(body.name, 160);
+        if (!name) throw { code: "P0001", message: "Nama produk tidak boleh kosong." };
+        push("name", name);
+      }
+      if (body.description !== undefined) push("description", strField(body.description, 500) || null);
+      if (body.imageUrl !== undefined) push("image_url", strField(body.imageUrl, 500) || null);
+      if (body.productType !== undefined) push("product_type", body.productType, "::public.product_type");
+      if (sellPrice) push("sell_price", sellPrice.toFixed(2));
+      if (hasOjolInput) push("ojol_price", ojolPrice ? ojolPrice.toFixed(2) : null);
+      if (body.trackInventory !== undefined) push("track_inventory", Boolean(body.trackInventory));
+      if (body.hasBomRecipe !== undefined) push("has_bom_recipe", Boolean(body.hasBomRecipe));
+      if (body.isSellable !== undefined) push("is_sellable", Boolean(body.isSellable));
+      if (body.isFavorite !== undefined) push("is_favorite", Boolean(body.isFavorite));
+      if (body.isActive !== undefined) push("is_active", Boolean(body.isActive));
+      if (body.outletOverrides && typeof body.outletOverrides === "object") {
+        push("outlet_overrides", JSON.stringify(body.outletOverrides), "::jsonb");
+      }
+
+      if (sets.length > 0) {
+        params.push(productId, session.businessId);
+        const res = await client.query(
+          `UPDATE public.products SET ${sets.join(", ")} WHERE id = $${params.length - 1} AND business_id = $${params.length} RETURNING id`,
+          params
+        );
+        if (res.rowCount === 0) return null;
+      } else {
+        const exists = await client.query(
+          "SELECT id FROM public.products WHERE id = $1 AND business_id = $2",
+          [productId, session.businessId]
+        );
+        if (exists.rowCount === 0) return null;
+      }
+
+      const syncErr = await syncProductRelations(client, session.businessId, productId, body);
+      if (syncErr) throw { code: "P0001", message: syncErr };
+      await syncDirectHpp(client, session.businessId, productId, body, session.outletId);
+      return { id: productId };
+    });
+
+    if (!updated) {
+      return NextResponse.json({ error: "Produk tidak ditemukan." }, { status: 404 });
+    }
+    return NextResponse.json({ data: updated });
+  } catch (err) {
+    return pgErrorResponse(err, "PATCH /api/owner/products");
+  }
+}

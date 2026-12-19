@@ -1,0 +1,614 @@
+'use client';
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { motion } from "framer-motion";
+import {
+  Wallet,
+  TrendingUp,
+  ArrowDownCircle,
+  LineChart,
+  Activity,
+  ArrowUpRight,
+  ArrowDownRight,
+  Plus,
+  CreditCard,
+  AlertTriangle,
+  PackageCheck,
+} from "lucide-react";
+import { DEMO_OWNER_OVERVIEW } from "@/lib/demoData";
+import { lumaposApi } from "@/lib/api/client";
+import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
+import { formatIDR } from "@/lib/utils";
+import { bentoCardVariants, bentoContainerVariants } from "@/lib/motion/presets";
+import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
+import {
+  PastelSplineChart,
+  PastelDonutChart,
+  PastelCashFlowBars,
+} from "@/components/charts/OwnerCharts";
+
+const DONUT_SWATCHES = ["#7C5CBF", "#C8A8E9", "#C3C7F4", "#E3AADD", "#F6BCBA"];
+const WATCHLIST_SWATCHES = ["#C8A8E9", "#E3AADD", "#C3C7F4", "#F6BCBA", "#F2DDDC"];
+
+interface RawOverviewResponse {
+  kpis?: {
+    total_balance?: number | string;
+    net_sales?: number | string;
+    net_sales_delta_pct?: number | string;
+    total_cost_opex?: number | string;
+    opex_delta_pct?: number | string;
+    net_profit?: number | string;
+    net_cash_flow?: number | string;
+  };
+  balance_series?: { date: string; revenue: number | string; gross_profit: number | string }[];
+  category_breakdown?: {
+    category_name: string;
+    color_token?: string | null;
+    amount: number | string;
+  }[];
+  recent_transactions?: {
+    id: string;
+    title: string;
+    amount: number | string;
+    direction: "in" | "out";
+    order_type?: string;
+    created_at?: string;
+  }[];
+  financial_accounts?: {
+    id: string;
+    name: string;
+    account_type: string;
+    account_number?: string | null;
+    current_balance: number | string;
+  }[];
+  watchlist_products?: {
+    top_selling?: { id: string; name: string; qty_sold: number | string; revenue: number | string }[];
+    low_stock?: {
+      id: string;
+      name: string;
+      qty_on_hand: number | string;
+      reorder_point: number | string;
+    }[];
+  };
+  cash_flow_bars?: { date: string; inflow: number | string; outflow: number | string }[];
+}
+
+function shortDateLabel(dateStr: string): string {
+  const parsed = new Date(`${String(dateStr).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return String(dateStr);
+  return parsed.toLocaleDateString("id-ID", { day: "2-digit", month: "short" });
+}
+
+export default function OwnerOverviewPage() {
+  const [chartMetric, setChartMetric] = useState<"revenue" | "gross_profit">("revenue");
+  const [watchlistTab, setWatchlistTab] = useState<"top" | "low">("top");
+  const [activeCardIdx, setActiveCardIdx] = useState(0);
+
+  const { demoMode, me } = useOwnerSession();
+  const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
+
+  const overviewQuery = useQuery({
+    queryKey: ["owner-overview", me?.businessId, selectedOutletId, startDate, endDate],
+    queryFn: () =>
+      lumaposApi.getOwnerOverview({
+        outletId: selectedOutletId || undefined,
+        startDate,
+        endDate,
+      }) as Promise<RawOverviewResponse>,
+    enabled: !demoMode && Boolean(me?.businessId),
+  });
+
+  const data = useMemo(() => {
+    if (demoMode) return DEMO_OWNER_OVERVIEW;
+    const raw = overviewQuery.data;
+    if (!raw) {
+      return {
+        kpis: {
+          total_balance: 0,
+          total_balance_delta: 0,
+          net_sales: 0,
+          net_sales_delta: 0,
+          total_cost_opex: 0,
+          opex_delta: 0,
+          net_profit: 0,
+          net_profit_delta: 0,
+          net_cash_flow: 0,
+          cash_flow_delta: 0,
+        },
+        balance_series: [],
+        category_breakdown: [],
+        recent_transactions: [],
+        financial_accounts: [],
+        top_products: [],
+        low_stock: [],
+        cash_flow_bars: [],
+      };
+    }
+
+    const catRows = raw.category_breakdown ?? [];
+    const catTotal = catRows.reduce((s, c) => s + Number(c.amount ?? 0), 0);
+    const salesDelta = Number(raw.kpis?.net_sales_delta_pct ?? 0);
+    const opexDelta = Number(raw.kpis?.opex_delta_pct ?? 0);
+
+    return {
+      kpis: {
+        total_balance: Number(raw.kpis?.total_balance ?? 0),
+        total_balance_delta: salesDelta,
+        net_sales: Number(raw.kpis?.net_sales ?? 0),
+        net_sales_delta: salesDelta,
+        total_cost_opex: Number(raw.kpis?.total_cost_opex ?? 0),
+        opex_delta: opexDelta,
+        net_profit: Number(raw.kpis?.net_profit ?? 0),
+        net_profit_delta: salesDelta,
+        net_cash_flow: Number(raw.kpis?.net_cash_flow ?? 0),
+        cash_flow_delta: salesDelta,
+      },
+      balance_series: (raw.balance_series ?? []).map((b) => ({
+        label: shortDateLabel(b.date),
+        revenue: Number(b.revenue ?? 0),
+        gross_profit: Number(b.gross_profit ?? 0),
+      })),
+      category_breakdown: catRows.map((c, idx) => {
+        const amt = Number(c.amount ?? 0);
+        return {
+          name: c.category_name,
+          amount: amt,
+          pct: catTotal > 0 ? Number(((amt / catTotal) * 100).toFixed(1)) : 0,
+          color: c.color_token || DONUT_SWATCHES[idx % DONUT_SWATCHES.length],
+        };
+      }),
+      recent_transactions: (raw.recent_transactions ?? []).map((tx) => ({
+        id: tx.id,
+        title: tx.title,
+        date: tx.created_at
+          ? `${new Date(tx.created_at).toLocaleTimeString("id-ID", {
+              hour: "2-digit",
+              minute: "2-digit",
+            })} • ${(tx.order_type ?? "POS").toUpperCase()}`
+          : (tx.order_type ?? "POS").toUpperCase(),
+        amount: Number(tx.amount ?? 0),
+        direction: tx.direction,
+        tag: tx.order_type ?? "POS",
+      })),
+      financial_accounts: (raw.financial_accounts ?? []).map((acc) => ({
+        id: acc.id,
+        name: acc.name,
+        type: acc.account_type.replace(/_/g, " ").toUpperCase(),
+        number: acc.account_number || "Rekening Terhubung",
+        balance: Number(acc.current_balance ?? 0),
+        holder: me?.fullName ?? "Pemilik Usaha",
+        exp: "Aktif",
+      })),
+      top_products: (raw.watchlist_products?.top_selling ?? []).map((p, idx) => ({
+        id: p.id,
+        name: p.name,
+        sub: `${Number(p.qty_sold)} terjual`,
+        value: Number(p.revenue ?? 0),
+        delta: 0,
+        badgeColor: WATCHLIST_SWATCHES[idx % WATCHLIST_SWATCHES.length],
+      })),
+      low_stock: (raw.watchlist_products?.low_stock ?? []).map((s, idx) => ({
+        id: s.id,
+        name: s.name,
+        sub: `Sisa ${Number(s.qty_on_hand)} (Min: ${Number(s.reorder_point)})`,
+        value: Number(s.qty_on_hand),
+        delta: 0,
+        badgeColor: WATCHLIST_SWATCHES[idx % WATCHLIST_SWATCHES.length],
+      })),
+      cash_flow_bars: (raw.cash_flow_bars ?? []).map((bar) => ({
+        day: shortDateLabel(bar.date),
+        inflow: Number(bar.inflow ?? 0),
+        outflow: -Math.abs(Number(bar.outflow ?? 0)),
+      })),
+    };
+  }, [demoMode, overviewQuery.data, me?.fullName]);
+
+  const safeCardIdx =
+    data.financial_accounts.length > 0
+      ? Math.min(activeCardIdx, data.financial_accounts.length - 1)
+      : 0;
+  const activeAccount = data.financial_accounts[safeCardIdx] ?? {
+    id: "empty",
+    name: "Belum Ada Akun Kas",
+    type: "KAS/BANK",
+    number: "Tambahkan di Kas & Keuangan",
+    balance: 0,
+    holder: me?.fullName ?? "Pemilik Usaha",
+    exp: "Baru",
+  };
+
+  const kpiCards = [
+    {
+      label: "Total Saldo Kas & Bank",
+      value: data.kpis.total_balance,
+      delta: data.kpis.total_balance_delta,
+      icon: Wallet,
+      iconBg: "#C3C7F4",
+      iconInk: "#5B6AD0",
+    },
+    {
+      label: "Total Omzet Bersih",
+      value: data.kpis.net_sales,
+      delta: data.kpis.net_sales_delta,
+      icon: TrendingUp,
+      iconBg: "#F4E7F8",
+      iconInk: "#7C5CBF",
+    },
+    {
+      label: "Total HPP & OPEX",
+      value: data.kpis.total_cost_opex,
+      delta: data.kpis.opex_delta,
+      icon: ArrowDownCircle,
+      iconBg: "#E3AADD",
+      iconInk: "#7C5CBF",
+    },
+    {
+      label: "Laba Bersih (Net)",
+      value: data.kpis.net_profit,
+      delta: data.kpis.net_profit_delta,
+      icon: LineChart,
+      iconBg: "#C8A8E9",
+      iconInk: "#5B4099",
+    },
+    {
+      label: "Arus Kas Bersih",
+      value: data.kpis.net_cash_flow,
+      delta: data.kpis.cash_flow_delta,
+      icon: Activity,
+      iconBg: "#F2DDDC",
+      iconInk: "#A65D2E",
+    },
+  ];
+
+  const donutTotal = demoMode
+    ? data.kpis.total_cost_opex
+    : data.category_breakdown.reduce((s, c) => s + c.amount, 0);
+
+  if (!demoMode && overviewQuery.isLoading) {
+    return (
+      <div className="flex flex-col gap-5">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className="pastel-skeleton h-28 rounded-card" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+          <div className="pastel-skeleton h-72 rounded-card xl:col-span-5" />
+          <div className="pastel-skeleton h-72 rounded-card xl:col-span-4" />
+          <div className="pastel-skeleton h-72 rounded-card xl:col-span-3" />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <motion.div
+      variants={bentoContainerVariants}
+      initial="hidden"
+      animate="visible"
+      className="flex flex-col gap-5"
+    >
+      {/* ROW 1: 5 KPI Summary Cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        {kpiCards.map((kpi) => {
+          const Icon = kpi.icon;
+          const isPositive = kpi.delta >= 0;
+          return (
+            <motion.div
+              key={kpi.label}
+              variants={bentoCardVariants}
+              className="bento-card bento-card-interactive p-5"
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl"
+                  style={{ backgroundColor: `${kpi.iconBg}66`, color: kpi.iconInk }}
+                >
+                  <Icon className="h-5 w-5" strokeWidth={1.75} />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium text-ink-secondary">{kpi.label}</p>
+                  <p className="mt-1 text-lg font-bold tracking-tight text-ink-primary">
+                    <AnimatedNumber value={kpi.value} />
+                  </p>
+                </div>
+              </div>
+              <div className="mt-3.5 flex items-center gap-1.5 text-[11px] font-semibold">
+                <span
+                  className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 tabular-nums ${
+                    isPositive
+                      ? "bg-semantic-upBg text-semantic-up"
+                      : "bg-semantic-downBg text-semantic-down"
+                  }`}
+                >
+                  {isPositive ? (
+                    <ArrowUpRight className="h-3 w-3" strokeWidth={2} />
+                  ) : (
+                    <ArrowDownRight className="h-3 w-3" strokeWidth={2} />
+                  )}
+                  {Math.abs(kpi.delta)}%
+                </span>
+                <span className="font-normal text-ink-muted">vs periode sebelumnya</span>
+              </div>
+            </motion.div>
+          );
+        })}
+      </div>
+
+      {/* ROW 2: Spline Area Chart (5) + Pastel Donut Chart (4) + Live Transactions (3) */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+        {/* Spline Area Chart */}
+        <motion.section variants={bentoCardVariants} className="bento-card p-5 xl:col-span-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-ink-primary">Omzet &amp; Laba Overview</h2>
+              <div className="mt-1 flex items-center gap-2">
+                <span className="text-xl font-bold tracking-tight text-ink-primary tabular-nums">
+                  {formatIDR(demoMode ? data.kpis.total_balance : data.kpis.net_sales)}
+                </span>
+                <span className="rounded-full bg-semantic-upBg px-2 py-0.5 text-[11px] font-semibold text-semantic-up tabular-nums">
+                  {data.kpis.net_sales_delta >= 0 ? "+" : ""}
+                  {data.kpis.net_sales_delta}%
+                </span>
+              </div>
+            </div>
+            <div className="flex rounded-full border border-pastel-lilac bg-pastel-lilac/40 p-0.5 text-[11px] font-semibold">
+              <button
+                onClick={() => setChartMetric("revenue")}
+                className={`rounded-full px-3 py-1 transition ${
+                  chartMetric === "revenue"
+                    ? "bg-white text-accent-violet shadow-sm"
+                    : "text-ink-secondary"
+                }`}
+              >
+                Omzet
+              </button>
+              <button
+                onClick={() => setChartMetric("gross_profit")}
+                className={`rounded-full px-3 py-1 transition ${
+                  chartMetric === "gross_profit"
+                    ? "bg-white text-accent-violet shadow-sm"
+                    : "text-ink-secondary"
+                }`}
+              >
+                Laba Kotor
+              </button>
+            </div>
+          </div>
+          <PastelSplineChart data={data.balance_series} metric={chartMetric} />
+        </motion.section>
+
+        {/* Donut Chart */}
+        <motion.section variants={bentoCardVariants} className="bento-card p-5 xl:col-span-4">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-ink-primary">Komposisi Biaya &amp; Kategori</h2>
+            <span className="rounded-full bg-pastel-lilac px-2.5 py-1 text-[11px] font-semibold text-accent-violet">
+              {demoMode ? "Minggu Ini" : "Periode Aktif"}
+            </span>
+          </div>
+          {data.category_breakdown.length === 0 ? (
+            <p className="py-12 text-center text-xs text-ink-muted">
+              Belum ada komposisi penjualan pada periode terpilih.
+            </p>
+          ) : (
+            <PastelDonutChart data={data.category_breakdown} total={donutTotal} />
+          )}
+        </motion.section>
+
+        {/* Recent Live Transactions */}
+        <motion.section
+          id="transactions"
+          variants={bentoCardVariants}
+          className="bento-card p-5 xl:col-span-3"
+        >
+          <div className="mb-4 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-bold text-ink-primary">Transaksi Live</h2>
+              <span className="h-2 w-2 rounded-full bg-semantic-up" />
+            </div>
+            <Link href="/owner/reports" className="text-xs font-semibold text-accent-periwinkle">
+              Lihat Semua
+            </Link>
+          </div>
+          <div className="flex flex-col gap-3">
+            {data.recent_transactions.length === 0 ? (
+              <p className="py-8 text-center text-xs text-ink-muted">
+                Transaksi baru dari POS akan tampil real-time di sini.
+              </p>
+            ) : (
+              data.recent_transactions.map((tx) => (
+                <div
+                  key={tx.id}
+                  className="flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 transition hover:bg-pastel-lilac/40"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-ink-primary">{tx.title}</p>
+                    <p className="truncate text-[11px] text-ink-muted">{tx.date}</p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-xs font-bold tabular-nums ${
+                      tx.direction === "in" ? "text-semantic-up" : "text-semantic-down"
+                    }`}
+                  >
+                    {tx.direction === "in" ? "+" : "-"} {formatIDR(tx.amount)}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </motion.section>
+      </div>
+
+      {/* ROW 3: Account Cards Carousel (4) + Top Products & Low Stock (4) + Cash Flow Bars (4) */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+        {/* Account Cards Carousel */}
+        <motion.section
+          id="accounts"
+          variants={bentoCardVariants}
+          className="bento-card p-5 xl:col-span-4"
+        >
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-ink-primary">Rekening &amp; Kas</h2>
+            <Link href="/owner/finance" className="text-xs font-semibold text-accent-periwinkle">
+              Kelola Akun
+            </Link>
+          </div>
+
+          <div className="flex gap-3">
+            <div className="account-card-pastel relative flex flex-1 flex-col justify-between overflow-hidden rounded-2xl p-4 text-white shadow-bento min-h-[158px]">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold opacity-95">{activeAccount.name}</span>
+                <CreditCard className="h-4 w-4 opacity-90" strokeWidth={1.75} />
+              </div>
+              <div className="my-3">
+                <p className="font-mono text-[11px] opacity-85">{activeAccount.number}</p>
+                <p className="mt-1 text-xl font-bold tracking-tight tabular-nums">
+                  {formatIDR(activeAccount.balance)}
+                </p>
+              </div>
+              <div className="flex items-center justify-between text-[11px] opacity-90">
+                <span>{activeAccount.holder}</span>
+                <span>{activeAccount.type}</span>
+              </div>
+            </div>
+
+            <Link
+              href="/owner/finance"
+              className="flex w-24 shrink-0 flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-pastel-lavender bg-pastel-lilac/35 text-xs font-semibold text-accent-violet transition hover:bg-pastel-lilac/70"
+            >
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white shadow-sm">
+                <Plus className="h-4 w-4" strokeWidth={2} />
+              </span>
+              <span>Tambah</span>
+            </Link>
+          </div>
+
+          <div className="mt-4 flex items-center justify-center gap-1.5">
+            {data.financial_accounts.map((acc, idx) => (
+              <button
+                key={acc.id}
+                onClick={() => setActiveCardIdx(idx)}
+                aria-label={acc.name}
+                className={`h-2 rounded-full transition-all ${
+                  idx === safeCardIdx ? "w-6 bg-accent-violet" : "w-2 bg-pastel-lavender/60"
+                }`}
+              />
+            ))}
+          </div>
+        </motion.section>
+
+        {/* Top Products & Low Stock Watchlist */}
+        <motion.section
+          id="products"
+          variants={bentoCardVariants}
+          className="bento-card p-5 xl:col-span-4"
+        >
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-ink-primary">Produk &amp; Watchlist Stok</h2>
+            <div className="flex rounded-full border border-pastel-lilac bg-pastel-lilac/40 p-0.5 text-[11px] font-semibold">
+              <button
+                onClick={() => setWatchlistTab("top")}
+                className={`rounded-full px-2.5 py-1 transition ${
+                  watchlistTab === "top"
+                    ? "bg-white text-accent-violet shadow-sm"
+                    : "text-ink-secondary"
+                }`}
+              >
+                Terlaris
+              </button>
+              <button
+                onClick={() => setWatchlistTab("low")}
+                className={`rounded-full px-2.5 py-1 transition ${
+                  watchlistTab === "low"
+                    ? "bg-white text-semantic-warn shadow-sm"
+                    : "text-ink-secondary"
+                }`}
+              >
+                Stok Kritis
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-3">
+            {(watchlistTab === "top" ? data.top_products : data.low_stock).length === 0 ? (
+              <p className="py-8 text-center text-xs text-ink-muted">
+                {watchlistTab === "top"
+                  ? "Belum ada data produk terlaris di periode ini."
+                  : "Seluruh stok berada di atas batas minimum ROP."}
+              </p>
+            ) : (
+              (watchlistTab === "top" ? data.top_products : data.low_stock).map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-primary"
+                      style={{ backgroundColor: `${item.badgeColor}66` }}
+                    >
+                      {watchlistTab === "top" ? (
+                        <PackageCheck className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 text-semantic-warn" strokeWidth={1.75} />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-ink-primary">{item.name}</p>
+                      <p className="truncate text-[11px] text-ink-muted">{item.sub}</p>
+                    </div>
+                  </div>
+                  <div className="text-right tabular-nums shrink-0">
+                    {watchlistTab === "top" ? (
+                      <>
+                        <p className="text-xs font-bold text-ink-primary">{formatIDR(item.value)}</p>
+                        {item.delta !== 0 && (
+                          <p className="text-[11px] font-semibold text-semantic-up">
+                            +{item.delta}%
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <Link
+                        href="/owner/purchases"
+                        className="rounded-full bg-semantic-warnBg px-2.5 py-1 text-[11px] font-semibold text-semantic-warn"
+                      >
+                        Reorder
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </motion.section>
+
+        {/* Diverging Cash Flow Bar Chart */}
+        <motion.section variants={bentoCardVariants} className="bento-card p-5 xl:col-span-4">
+          <div className="mb-2 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-ink-primary">Arus Kas (Cash Flow)</h2>
+              <div className="mt-1 flex items-center gap-2">
+                <span className="text-lg font-bold text-ink-primary tabular-nums">
+                  {formatIDR(data.kpis.net_cash_flow)}
+                </span>
+                <span className="rounded-full bg-semantic-upBg px-2 py-0.5 text-[11px] font-semibold text-semantic-up tabular-nums">
+                  {data.kpis.cash_flow_delta >= 0 ? "+" : ""}
+                  {data.kpis.cash_flow_delta}%
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] text-ink-secondary">
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-[#9E7BE0]" /> Masuk
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-pastel-peach" /> Keluar
+              </span>
+            </div>
+          </div>
+          <PastelCashFlowBars data={data.cash_flow_bars} />
+        </motion.section>
+      </div>
+    </motion.div>
+  );
+}

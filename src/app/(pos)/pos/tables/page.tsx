@@ -1,0 +1,496 @@
+'use client';
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  UtensilsCrossed,
+  Users,
+  ArrowRightLeft,
+  Merge,
+  CheckCircle2,
+  Clock,
+  Receipt,
+  X,
+  ShoppingBag,
+  AlertCircle,
+} from "lucide-react";
+import { useOperationsStore, type OutletTable, type TableStatus } from "@/stores/useOperationsStore";
+import { lumaposApi } from "@/lib/api/client";
+import { usePosLiveData } from "@/hooks/usePosLiveData";
+import { formatIDR } from "@/lib/utils";
+import { bentoCardVariants, bentoContainerVariants, modalVariants } from "@/lib/motion/presets";
+
+const BASE_ZONES = ["Semua", "Indoor", "Outdoor", "VIP"];
+
+export default function PosTablesPage() {
+  const { demoMode, ops, invalidatePos } = usePosLiveData();
+  const demoStore = useOperationsStore();
+
+  const [zone, setZone] = useState<string>("Semua");
+  const [selected, setSelected] = useState<OutletTable | null>(null);
+  const [guestInput, setGuestInput] = useState(2);
+  const [labelInput, setLabelInput] = useState("");
+  const [actionMode, setActionMode] = useState<"detail" | "move" | "merge">("detail");
+  const [targetTableId, setTargetTableId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const tables: OutletTable[] = useMemo(() => {
+    if (demoMode) return demoStore.tables;
+    return (ops?.tables ?? []).map((t) => {
+      const snap =
+        t.held_snapshot && typeof t.held_snapshot === "object" && !Array.isArray(t.held_snapshot)
+          ? (t.held_snapshot as { guestCount?: number })
+          : null;
+      return {
+        id: t.id,
+        tableNumber: t.table_number,
+        zone: (t.zone_name || "Indoor") as OutletTable["zone"],
+        capacity: t.capacity,
+        status: t.status,
+        guestCount: snap?.guestCount ?? (t.status === "available" ? 0 : 2),
+        orderLabel:
+          t.order_label ?? (t.status !== "available" ? `Meja ${t.table_number}` : undefined),
+        estimatedTotal: Number(t.estimated_total ?? 0),
+        occupiedSince: t.occupied_since
+          ? new Date(t.occupied_since).toLocaleTimeString("id-ID", {
+              hour: "2-digit",
+              minute: "2-digit",
+            })
+          : "-",
+      };
+    });
+  }, [demoMode, demoStore.tables, ops?.tables]);
+
+  const zones = useMemo(() => {
+    const set = new Set<string>(BASE_ZONES);
+    for (const t of tables) set.add(t.zone);
+    return Array.from(set);
+  }, [tables]);
+
+  const filtered = tables.filter((t) => zone === "Semua" || t.zone === zone);
+
+  const counts = {
+    available: tables.filter((t) => t.status === "available").length,
+    occupied: tables.filter((t) => t.status === "occupied").length,
+    awaiting: tables.filter((t) => t.status === "awaiting_payment").length,
+  };
+
+  const getStatusStyle = (status: TableStatus) => {
+    if (status === "occupied") {
+      return {
+        card: "border-pastel-lavender bg-pastel-lilac/65",
+        badge: "bg-pastel-lavender/45 text-accent-violet",
+        label: "Terisi",
+      };
+    }
+    if (status === "awaiting_payment") {
+      return {
+        card: "border-pastel-peach bg-pastel-rose/65",
+        badge: "bg-semantic-warnBg text-semantic-warn",
+        label: "Menunggu Bayar",
+      };
+    }
+    return {
+      card: "border-pastel-lilac bg-white/90",
+      badge: "bg-semantic-upBg text-semantic-up",
+      label: "Kosong",
+    };
+  };
+
+  const handleSetTableStatus = async (
+    table: OutletTable,
+    nextStatus: TableStatus,
+    extra?: { guestCount?: number; orderLabel?: string }
+  ) => {
+    setErrorMsg(null);
+    if (demoMode) {
+      demoStore.updateTableStatus(table.id, nextStatus, {
+        guestCount: extra?.guestCount,
+        orderLabel: extra?.orderLabel,
+        occupiedSince:
+          nextStatus === "occupied"
+            ? new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
+            : undefined,
+      });
+      setSelected(null);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await lumaposApi.patchPosOperations({
+        action: "update_table",
+        tableId: table.id,
+        status: nextStatus,
+        guestCount: extra?.guestCount,
+        orderLabel: extra?.orderLabel,
+      });
+      invalidatePos();
+      setSelected(null);
+    } catch (err) {
+      setErrorMsg((err as Error).message || "Gagal memperbarui status meja.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenTable = () => {
+    if (!selected) return;
+    void handleSetTableStatus(selected, "occupied", {
+      guestCount: guestInput,
+      orderLabel: labelInput.trim() || `Meja ${selected.tableNumber}`,
+    });
+  };
+
+  const handleExecuteMoveOrMerge = async () => {
+    if (!selected || !targetTableId) return;
+    setErrorMsg(null);
+
+    if (demoMode) {
+      if (actionMode === "move") {
+        demoStore.moveTable(selected.id, targetTableId);
+      } else if (actionMode === "merge") {
+        demoStore.mergeTables(selected.id, targetTableId);
+      }
+      setActionMode("detail");
+      setTargetTableId("");
+      setSelected(null);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      if (actionMode === "move") {
+        await lumaposApi.patchPosOperations({
+          action: "move_table",
+          fromTableId: selected.id,
+          toTableId: targetTableId,
+        });
+      } else if (actionMode === "merge") {
+        await lumaposApi.patchPosOperations({
+          action: "merge_tables",
+          sourceTableId: selected.id,
+          targetTableId,
+        });
+      }
+      invalidatePos();
+      setActionMode("detail");
+      setTargetTableId("");
+      setSelected(null);
+    } catch (err) {
+      setErrorMsg((err as Error).message || "Gagal memproses pindah/gabung meja.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <motion.div
+      variants={bentoContainerVariants}
+      initial="hidden"
+      animate="visible"
+      className="flex flex-1 flex-col gap-5 p-4 sm:p-6 overflow-y-auto"
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-ink-primary">
+            Denah Meja F&amp;B — {demoMode ? "Cabang Pusat" : ops?.outlet?.name ?? "Cabang Aktif"}
+          </h1>
+          <p className="text-xs text-ink-secondary">
+            Pantau keterisian meja, pindah meja, gabung tagihan, dan kirim langsung ke kasir
+          </p>
+        </div>
+
+        {/* Status Legend */}
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+          <span className="rounded-full bg-white/90 border border-pastel-lilac px-3 py-1.5 text-semantic-up tabular-nums">
+            Kosong: {counts.available}
+          </span>
+          <span className="rounded-full bg-pastel-lilac px-3 py-1.5 text-accent-violet tabular-nums">
+            Terisi: {counts.occupied}
+          </span>
+          <span className="rounded-full bg-pastel-rose/80 px-3 py-1.5 text-semantic-warn tabular-nums">
+            Menunggu Bayar: {counts.awaiting}
+          </span>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3.5 py-2.5 text-xs font-medium text-semantic-down"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {/* Zone Filter */}
+      <div className="flex flex-wrap gap-2">
+        {zones.map((z) => (
+          <button
+            key={z}
+            onClick={() => setZone(z)}
+            className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+              zone === z
+                ? "border border-pastel-lavender bg-pastel-lilac text-accent-violet"
+                : "bg-white/75 text-ink-secondary hover:bg-white"
+            }`}
+          >
+            {z}
+          </button>
+        ))}
+      </div>
+
+      {/* Table Visual Bento Grid */}
+      {filtered.length === 0 ? (
+        <div className="bento-card p-10 text-center text-xs text-ink-muted">
+          Belum ada meja terdaftar pada zona ini.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {filtered.map((t) => {
+            const st = getStatusStyle(t.status);
+            return (
+              <motion.button
+                key={t.id}
+                variants={bentoCardVariants}
+                whileTap={{ scale: 0.98 }}
+                onClick={() => {
+                  setSelected(t);
+                  setGuestInput(t.guestCount || 2);
+                  setLabelInput(t.orderLabel ?? "");
+                  setActionMode("detail");
+                  setTargetTableId("");
+                }}
+                className={`bento-card bento-card-interactive flex flex-col justify-between border p-5 text-left min-h-[168px] ${st.card}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <span className="font-mono text-lg font-bold text-ink-primary">
+                      {t.tableNumber}
+                    </span>
+                    <p className="text-[11px] font-medium text-ink-secondary">
+                      Zona {t.zone} • Kapasitas {t.capacity}
+                    </p>
+                  </div>
+                  <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${st.badge}`}>
+                    {st.label}
+                  </span>
+                </div>
+
+                <div className="mt-4">
+                  {t.status === "available" ? (
+                    <p className="text-xs text-ink-muted">Ketuk untuk membuka pesanan meja</p>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-ink-primary truncate">
+                          {t.orderLabel}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] text-ink-secondary tabular-nums">
+                          <Users className="h-3 w-3" strokeWidth={1.75} />
+                          {t.guestCount}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
+                          <Clock className="h-3 w-3" strokeWidth={1.75} />
+                          {t.occupiedSince}
+                        </span>
+                        <span className="text-sm font-bold text-accent-violet tabular-nums">
+                          {formatIDR(t.estimatedTotal)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </motion.button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Table Action Glass Modal */}
+      <AnimatePresence>
+        {selected && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-md space-y-4 p-6"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-pastel-lilac text-accent-violet">
+                    <UtensilsCrossed className="h-5 w-5" strokeWidth={1.75} />
+                  </span>
+                  <div>
+                    <h2 className="text-base font-bold text-ink-primary">
+                      Meja {selected.tableNumber} ({selected.zone})
+                    </h2>
+                    <p className="text-xs text-ink-secondary">
+                      Kapasitas {selected.capacity} orang
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setSelected(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+
+              {selected.status === "available" ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                      Nama Tamu / Label Pesanan
+                    </label>
+                    <input
+                      value={labelInput}
+                      onChange={(e) => setLabelInput(e.target.value)}
+                      placeholder="Contoh: Kak Dinda"
+                      className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                      Jumlah Tamu
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={selected.capacity * 2}
+                      value={guestInput}
+                      onChange={(e) => setGuestInput(Number(e.target.value))}
+                      className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-bold tabular-nums focus:border-accent-violet focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    disabled={busy}
+                    onClick={handleOpenTable}
+                    className="cta-pastel-gradient flex h-11 w-full items-center justify-center rounded-control text-xs font-bold disabled:opacity-55"
+                  >
+                    {busy ? "Menyimpan..." : "Buka Meja & Tandai Terisi"}
+                  </button>
+                </div>
+              ) : actionMode === "detail" ? (
+                <div className="space-y-3">
+                  <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-4">
+                    <div className="flex justify-between text-xs text-ink-secondary">
+                      <span>Label Tamu</span>
+                      <span className="font-bold text-ink-primary">{selected.orderLabel}</span>
+                    </div>
+                    <div className="mt-1.5 flex justify-between text-xs text-ink-secondary">
+                      <span>Estimasi Tagihan</span>
+                      <span className="font-bold text-accent-violet tabular-nums">
+                        {formatIDR(selected.estimatedTotal)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      onClick={() => setActionMode("move")}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
+                    >
+                      <ArrowRightLeft className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
+                      <span>Pindah Meja</span>
+                    </button>
+                    <button
+                      onClick={() => setActionMode("merge")}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
+                    >
+                      <Merge className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
+                      <span>Gabung Meja</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      disabled={busy}
+                      onClick={() => void handleSetTableStatus(selected, "awaiting_payment")}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-control bg-pastel-rose/80 text-xs font-semibold text-semantic-warn disabled:opacity-55"
+                    >
+                      <Receipt className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span>Minta Bill</span>
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() => void handleSetTableStatus(selected, "available")}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-control bg-semantic-upBg text-xs font-semibold text-semantic-up disabled:opacity-55"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span>Kosongkan Meja</span>
+                    </button>
+                  </div>
+
+                  <Link
+                    href="/pos"
+                    className="cta-pastel-gradient flex h-11 w-full items-center justify-center gap-2 rounded-control text-xs font-bold"
+                  >
+                    <ShoppingBag className="h-4 w-4" strokeWidth={1.75} />
+                    <span>Buka di Mesin Kasir &amp; Bayar</span>
+                  </Link>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-xs font-semibold text-ink-secondary">
+                    {actionMode === "move"
+                      ? "Pilih meja kosong tujuan pemindahan:"
+                      : "Pilih meja terisi untuk digabung tagihannya:"}
+                  </p>
+                  <select
+                    value={targetTableId}
+                    onChange={(e) => setTargetTableId(e.target.value)}
+                    className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary"
+                  >
+                    <option value="">-- Pilih Meja Tujuan --</option>
+                    {tables
+                      .filter((t) =>
+                        actionMode === "move"
+                          ? t.status === "available"
+                          : t.id !== selected.id && t.status !== "available"
+                      )
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          Meja {t.tableNumber} ({t.zone})
+                        </option>
+                      ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      onClick={() => setActionMode("detail")}
+                      className="h-10 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-secondary"
+                    >
+                      Kembali
+                    </button>
+                    <button
+                      disabled={!targetTableId || busy}
+                      onClick={() => void handleExecuteMoveOrMerge()}
+                      className="cta-pastel-gradient h-10 rounded-control text-xs font-bold disabled:opacity-45"
+                    >
+                      {busy ? "Memproses..." : "Konfirmasi"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
+  );
+}

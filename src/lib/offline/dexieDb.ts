@@ -1,0 +1,27 @@
+import Dexie, { type EntityTable } from "dexie";
+
+export interface OfflineOrderRecord {
+  idempotency_key: string;
+  business_id: string;
+  outlet_id: string;
+  shift_id: string;
+  payload: Record<string, unknown>;
+  local_invoice_ref: string;
+  net_amount: number;
+  sync_status: "pending" | "syncing" | "synced" | "conflict";
+  retry_count: number;
+  local_created_at: string;
+}
+
+class LumaPosOfflineDB extends Dexie {
+  offlineOrders!: EntityTable<OfflineOrderRecord, "idempotency_key">;
+
+  constructor() {
+    super("LumaPosOfflineDB");
+    this.version(1).stores({
+      offlineOrders: "idempotency_key, sync_status, local_created_at",
+    });
+  }
+}
+
+export const offlineDb = new LumaPosOfflineDB();

@@ -1,0 +1,10 @@
+node_modules/
+.next/
+out/
+.env
+.env.local
+.env*.local
+*.log
+*.zip
+.DS_Store
+PRD-v4-PosgreSQL.md

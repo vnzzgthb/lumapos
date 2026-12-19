@@ -1,0 +1,216 @@
+export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
+  const isFormData = typeof FormData !== "undefined" && options?.body instanceof FormData;
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
+      ...(options?.headers ?? {}),
+    },
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json?.error || "Permintaan ke server gagal.");
+  }
+  return json.data ?? json;
+}
+
+export interface ApiSessionUser {
+  userId: string;
+  email: string;
+  fullName: string;
+  role: "owner" | "co_owner_finance" | "outlet_manager" | "cashier" | "warehouse_staff";
+  businessId: string | null;
+  outletId: string | null;
+}
+
+export interface UploadResult {
+  path: string;
+  url: string;
+  size: number;
+  mimeType: string;
+}
+
+function queryStr(params?: Record<string, string | undefined>): string {
+  if (!params) return "";
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v) q.set(k, v);
+  }
+  const str = q.toString();
+  return str ? `?${str}` : "";
+}
+
+export const lumaposApi = {
+  getMe: () => apiFetch<ApiSessionUser>("/api/auth/me"),
+  completeOnboarding: (payload: Record<string, unknown>) =>
+    apiFetch<{ businessId: string; outletId: string }>("/api/onboarding", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getOwnerOverview: (params?: { outletId?: string; startDate?: string; endDate?: string }) =>
+    apiFetch(`/api/owner/overview${queryStr(params)}`),
+  getOwnerProducts: (outletId?: string) =>
+    apiFetch(`/api/owner/products${queryStr({ outletId })}`),
+  createOwnerProduct: (payload: Record<string, unknown>) =>
+    apiFetch<{ id: string }>("/api/owner/products", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateOwnerProduct: (payload: Record<string, unknown>) =>
+    apiFetch<{ id: string }>("/api/owner/products", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  getOwnerInventory: (outletId?: string) =>
+    apiFetch(`/api/owner/inventory${queryStr({ outletId })}`),
+  mutateOwnerInventory: (payload: Record<string, unknown>) =>
+    apiFetch("/api/owner/inventory", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getOwnerPurchases: (outletId?: string) =>
+    apiFetch(`/api/owner/purchases${queryStr({ outletId })}`),
+  mutateOwnerPurchases: (payload: Record<string, unknown>) =>
+    apiFetch("/api/owner/purchases", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  receivePurchaseOrder: (payload: {
+    poId: string;
+    landedCost?: number | string;
+    financialAccountId?: string | null;
+  }) =>
+    apiFetch("/api/owner/purchases/receive", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getOwnerFinance: () => apiFetch("/api/owner/finance"),
+  mutateOwnerFinance: (payload: Record<string, unknown>) =>
+    apiFetch("/api/owner/finance", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getOwnerCrm: () => apiFetch("/api/owner/crm"),
+  mutateOwnerCrm: (payload: Record<string, unknown>) =>
+    apiFetch("/api/owner/crm", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  toggleVoucher: (voucherId: string, isActive: boolean) =>
+    apiFetch("/api/owner/crm", {
+      method: "PATCH",
+      body: JSON.stringify({ voucherId, isActive }),
+    }),
+  getOwnerStaff: () => apiFetch("/api/owner/staff"),
+  mutateOwnerStaff: (payload: Record<string, unknown>) =>
+    apiFetch("/api/owner/staff", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchOwnerStaff: (payload: Record<string, unknown>) =>
+    apiFetch("/api/owner/staff", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  getOwnerSecurity: () => apiFetch("/api/owner/security"),
+  mutateOwnerSecurity: (payload: Record<string, unknown>) =>
+    apiFetch("/api/owner/security", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getPosCatalog: (outletId: string) => apiFetch(`/api/pos/catalog?outletId=${outletId}`),
+  getPosOperations: (params?: { outletId?: string; shiftId?: string }) =>
+    apiFetch(`/api/pos/operations${queryStr(params)}`),
+  mutatePosOperations: (payload: Record<string, unknown>) =>
+    apiFetch("/api/pos/operations", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patchPosOperations: (payload: Record<string, unknown>) =>
+    apiFetch("/api/pos/operations", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  checkoutPos: (payload: Record<string, unknown>) =>
+    apiFetch("/api/pos/checkout", { method: "POST", body: JSON.stringify(payload) }),
+  openShift: (payload: Record<string, unknown>) =>
+    apiFetch("/api/pos/shift", {
+      method: "POST",
+      body: JSON.stringify({ action: "open", ...payload }),
+    }),
+  closeShiftBlind: (payload: Record<string, unknown>) =>
+    apiFetch("/api/pos/shift", {
+      method: "POST",
+      body: JSON.stringify({ action: "close_blind", ...payload }),
+    }),
+  verifyShiftPin: (pin: string) =>
+    apiFetch<{
+      ok: boolean;
+      error?: string;
+      remaining_attempts?: number;
+      locked_until?: string;
+    }>("/api/pos/pin", {
+      method: "POST",
+      body: JSON.stringify({ pin, action: "verify" }),
+    }),
+  setShiftPin: (pin: string) =>
+    apiFetch<{ ok: boolean; error?: string }>("/api/pos/pin", {
+      method: "POST",
+      body: JSON.stringify({ pin, action: "set" }),
+    }),
+  getPublicReceipt: (publicToken: string) =>
+    apiFetch<{
+      invoice_number: string;
+      created_at: string;
+      order_type: string;
+      gross_amount: number | string;
+      discount_amount: number | string;
+      tax_amount: number | string;
+      service_charge_amount: number | string;
+      rounding_amount: number | string;
+      net_amount: number | string;
+      paid_amount: number | string;
+      change_amount: number | string;
+      status: string;
+      outlet: {
+        name: string;
+        address: string | null;
+        phone: string | null;
+        footer: string | null;
+        google_review_url: string | null;
+      } | null;
+      items:
+        | {
+            name: string;
+            variant: string | null;
+            qty: number | string;
+            unit_price: number | string;
+            line_total: number | string;
+          }[]
+        | null;
+      payments: { method: string; amount: number | string }[] | null;
+    }>(`/api/receipt/${encodeURIComponent(publicToken)}`),
+  uploadFile: (
+    file: File,
+    category: "receipts" | "selfies" | "products" | "expenses" | "voids" | "general" = "general"
+  ) => {
+    const form = new FormData();
+    form.set("file", file);
+    form.set("category", category);
+    return apiFetch<UploadResult>("/api/uploads", { method: "POST", body: form });
+  },
+  getUploadUrl: (filePath: string) => `/api/uploads?path=${encodeURIComponent(filePath)}`,
+  getFinancialStatements: (startDate: string, endDate: string) =>
+    apiFetch(`/api/owner/accounting?startDate=${startDate}&endDate=${endDate}`),
+  createManualJournal: (payload: {
+    entryDate?: string;
+    description: string;
+    outletId?: string | null;
+    lines: { accountCode: string; debit: number; credit: number; memo?: string }[];
+  }) =>
+    apiFetch<{ id: string; entryNumber: string }>("/api/owner/accounting", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  logout: () => apiFetch("/api/auth/logout", { method: "POST" }),
+};

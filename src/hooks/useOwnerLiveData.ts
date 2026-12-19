@@ -1,0 +1,273 @@
+'use client';
+
+import Decimal from "decimal.js";
+import { create } from "zustand";
+import { useQuery } from "@tanstack/react-query";
+import { lumaposApi } from "@/lib/api/client";
+import { isDemoPreviewEnabled } from "@/lib/utils";
+import {
+  SAK_EMKM_COA,
+  type AccountCategory,
+  type JournalEntry,
+} from "@/stores/useFinanceStore";
+
+interface OwnerFilterState {
+  selectedOutletId: string; // "" = Semua Cabang
+  startDate: string;
+  endDate: string;
+  setSelectedOutletId: (outletId: string) => void;
+  setDateRange: (startDate: string, endDate: string) => void;
+}
+
+function defaultRange() {
+  const now = new Date();
+  const end = now.toISOString().slice(0, 10);
+  const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
+  return { start, end };
+}
+
+export const useOwnerFilterStore = create<OwnerFilterState>((set) => {
+  const initial = defaultRange();
+  return {
+    selectedOutletId: "",
+    startDate: initial.start,
+    endDate: initial.end,
+    setSelectedOutletId: (selectedOutletId) => set({ selectedOutletId }),
+    setDateRange: (startDate, endDate) => set({ startDate, endDate }),
+  };
+});
+
+export interface LiveOutletRow {
+  id: string;
+  name: string;
+  code: string;
+  address: string | null;
+  tax_rate: string | number;
+  tax_inclusive: boolean;
+  service_charge_rate: string | number;
+  enabled_modes: string[];
+  geofence_enabled: boolean;
+  geofence_radius_m: number;
+  is_active: boolean;
+}
+
+export interface LiveStaffPayload {
+  outlets: LiveOutletRow[];
+  staffMemberships: {
+    id: string;
+    outlet_id: string | null;
+    outlet_name: string | null;
+    user_id: string;
+    full_name: string | null;
+    email: string | null;
+    role: "owner" | "co_owner_finance" | "outlet_manager" | "cashier" | "warehouse_staff";
+    max_discount_pct: string | number;
+    base_salary: string | number;
+    is_active: boolean;
+    created_at: string;
+  }[];
+  invitations: {
+    id: string;
+    outlet_id: string | null;
+    outlet_name: string | null;
+    email: string;
+    role: "owner" | "co_owner_finance" | "outlet_manager" | "cashier" | "warehouse_staff";
+    max_discount_pct: string | number;
+    status: "pending" | "accepted" | "revoked" | "expired";
+    created_at: string;
+  }[];
+}
+
+export interface LiveAccountingResponse {
+  trial_balance?: {
+    code: string;
+    name: string;
+    category: AccountCategory;
+    normal_balance: "debit" | "credit";
+    total_debit: string | number;
+    total_credit: string | number;
+    ending_balance: string | number;
+  }[];
+  pph_final_umkm_estimate?: {
+    tax_entity_type: "individual" | "corporate";
+    ytd_gross_revenue: string | number;
+    period_gross_revenue: string | number;
+    taxable_revenue_period: string | number;
+    estimated_pph_final_0_5_pct: string | number;
+  };
+  journals?: {
+    id: string;
+    entry_number: string;
+    entry_date: string;
+    reference_type: JournalEntry["referenceType"];
+    description: string;
+    lines: {
+      accountCode: string;
+      debit: string | number;
+      credit: string | number;
+      memo?: string | null;
+    }[];
+  }[];
+}
+
+export function useOwnerSession() {
+  const demoMode = isDemoPreviewEnabled();
+  const meQuery = useQuery({
+    queryKey: ["auth-me"],
+    queryFn: lumaposApi.getMe,
+    enabled: !demoMode,
+    staleTime: 60_000,
+  });
+
+  return {
+    demoMode,
+    me: meQuery.data,
+    meLoading: !demoMode && meQuery.isLoading,
+  };
+}
+
+export function computeLiveSakEmkmStatements(
+  live: LiveAccountingResponse | undefined,
+  overrideTaxType?: "individual" | "corporate",
+  extraPriorYtd = 0
+) {
+  const rowMap = new Map((live?.trial_balance ?? []).map((r) => [r.code, r]));
+
+  const trialBalance = SAK_EMKM_COA.map((coa) => {
+    const dbRow = rowMap.get(coa.code);
+    const totalDebit = new Decimal(dbRow?.total_debit ?? 0);
+    const totalCredit = new Decimal(dbRow?.total_credit ?? 0);
+    const endingBalance =
+      dbRow !== undefined
+        ? new Decimal(dbRow.ending_balance ?? 0)
+        : coa.normalBalance === "debit"
+        ? totalDebit.minus(totalCredit)
+        : totalCredit.minus(totalDebit);
+    return {
+      ...coa,
+      totalDebit: totalDebit.toNumber(),
+      totalCredit: totalCredit.toNumber(),
+      endingBalance: endingBalance.toNumber(),
+    };
+  });
+
+  const bal = (code: string) => new Decimal(trialBalance.find((t) => t.code === code)?.endingBalance ?? 0);
+
+  const grossSales = bal("4101");
+  const salesDiscounts = bal("4102");
+  const salesReturns = bal("4103");
+  const netSales = grossSales.minus(salesDiscounts).minus(salesReturns);
+  const cogs = bal("5101");
+  const grossProfit = netSales.minus(cogs);
+  const gpmPct = netSales.gt(0)
+    ? Number(grossProfit.div(netSales).times(100).toFixed(1))
+    : 0;
+
+  const opexAccounts = trialBalance.filter((t) => t.category === "expense" && t.endingBalance !== 0);
+  const totalOpex = opexAccounts.reduce((s, a) => s.plus(a.endingBalance), new Decimal(0));
+  const otherRevenue = bal("4201");
+  const taxExpense = bal("6201");
+  const netProfit = grossProfit.plus(otherRevenue).minus(totalOpex).minus(taxExpense);
+  const npmPct = netSales.gt(0)
+    ? Number(netProfit.div(netSales).times(100).toFixed(1))
+    : 0;
+
+  const currentAssets = bal("1101")
+    .plus(bal("1102"))
+    .plus(bal("1103"))
+    .plus(bal("1104"))
+    .plus(bal("1105"))
+    .plus(bal("1201"));
+  const fixedAssetsGross = bal("1301");
+  const accumDep = bal("1309");
+  const fixedAssetsNet = fixedAssetsGross.minus(accumDep);
+  const totalAssets = currentAssets.plus(fixedAssetsNet);
+
+  const totalLiabilities = bal("2101").plus(bal("2102")).plus(bal("2103")).plus(bal("2104"));
+  const paidInCapital = bal("3101");
+  const retainedEarnings = bal("3103");
+  const prive = bal("3102");
+  const endingEquity = paidInCapital.plus(retainedEarnings).plus(netProfit).minus(prive);
+  const totalLiabilitiesAndEquity = totalLiabilities.plus(endingEquity);
+  const balanceSheetDiff = totalAssets.minus(totalLiabilitiesAndEquity);
+
+  const cashOperatingIn = grossSales.minus(salesDiscounts).minus(bal("1105")).plus(bal("2102"));
+  const cashOperatingOut = totalOpex.minus(bal("6106"));
+  const netCashOperating = cashOperatingIn.minus(cashOperatingOut);
+  const netCashInvesting = fixedAssetsGross.negated();
+  const netCashFinancing = prive.negated();
+
+  const dbTax = live?.pph_final_umkm_estimate;
+  const taxEntityType = overrideTaxType ?? dbTax?.tax_entity_type ?? "individual";
+  const dbYtd = new Decimal(dbTax?.ytd_gross_revenue ?? grossSales);
+  const ytdGrossRevenue = Decimal.max(dbYtd, new Decimal(extraPriorYtd).plus(grossSales));
+  const taxablePeriodRevenue =
+    taxEntityType === "individual"
+      ? Decimal.min(grossSales, Decimal.max(0, ytdGrossRevenue.minus(500_000_000)))
+      : grossSales;
+  const estimatedPphFinal = taxablePeriodRevenue.times(0.005).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+
+  const tbTotalDebit = trialBalance.reduce((s, r) => s.plus(r.totalDebit), new Decimal(0));
+  const tbTotalCredit = trialBalance.reduce((s, r) => s.plus(r.totalCredit), new Decimal(0));
+
+  return {
+    trialBalance,
+    tbTotalDebit: tbTotalDebit.toNumber(),
+    tbTotalCredit: tbTotalCredit.toNumber(),
+    isJournalBalanced: tbTotalDebit.minus(tbTotalCredit).abs().lt(0.01),
+    pnl: {
+      grossSales: grossSales.toNumber(),
+      salesDiscounts: salesDiscounts.toNumber(),
+      salesReturns: salesReturns.toNumber(),
+      netSales: netSales.toNumber(),
+      cogs: cogs.toNumber(),
+      grossProfit: grossProfit.toNumber(),
+      gpmPct,
+      opexAccounts,
+      totalOpex: totalOpex.toNumber(),
+      otherRevenue: otherRevenue.toNumber(),
+      taxExpense: taxExpense.toNumber(),
+      netProfit: netProfit.toNumber(),
+      npmPct,
+    },
+    balanceSheet: {
+      cashAndBank: bal("1101").plus(bal("1102")).plus(bal("1103")).toNumber(),
+      settlementReceivable: bal("1104").toNumber(),
+      customerReceivable: bal("1105").toNumber(),
+      inventory: bal("1201").toNumber(),
+      currentAssets: currentAssets.toNumber(),
+      fixedAssetsGross: fixedAssetsGross.toNumber(),
+      accumDep: accumDep.toNumber(),
+      fixedAssetsNet: fixedAssetsNet.toNumber(),
+      totalAssets: totalAssets.toNumber(),
+      apSupplier: bal("2101").toNumber(),
+      taxPayable: bal("2102").plus(bal("2104")).toNumber(),
+      otherPayable: bal("2103").toNumber(),
+      totalLiabilities: totalLiabilities.toNumber(),
+      paidInCapital: paidInCapital.toNumber(),
+      retainedEarnings: retainedEarnings.toNumber(),
+      currentNetProfit: netProfit.toNumber(),
+      prive: prive.toNumber(),
+      endingEquity: endingEquity.toNumber(),
+      totalLiabilitiesAndEquity: totalLiabilitiesAndEquity.toNumber(),
+      isBalanced: balanceSheetDiff.abs().lt(0.01),
+      diff: Number(balanceSheetDiff.toFixed(2)),
+    },
+    cashFlow: {
+      operatingIn: cashOperatingIn.toNumber(),
+      operatingOut: cashOperatingOut.toNumber(),
+      netOperating: netCashOperating.toNumber(),
+      netInvesting: netCashInvesting.toNumber(),
+      netFinancing: netCashFinancing.toNumber(),
+      netChange: netCashOperating.plus(netCashInvesting).plus(netCashFinancing).toNumber(),
+    },
+    taxEstimate: {
+      taxEntityType,
+      priorYtdGrossRevenue: Decimal.max(0, ytdGrossRevenue.minus(grossSales)).toNumber(),
+      periodGrossRevenue: grossSales.toNumber(),
+      ytdGrossRevenue: ytdGrossRevenue.toNumber(),
+      taxablePeriodRevenue: taxablePeriodRevenue.toNumber(),
+      estimatedPphFinal: estimatedPphFinal.toNumber(),
+    },
+  };
+}

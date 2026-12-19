@@ -1,0 +1,157 @@
+import Decimal from "decimal.js";
+import { NextResponse } from "next/server";
+import { withUserDbContext } from "@/lib/db/pool";
+import {
+  docCode,
+  isDateStr,
+  isUuid,
+  parseDecimal,
+  pgErrorResponse,
+  readJson,
+  requireRole,
+  strField,
+} from "@/lib/api/routeHelpers";
+
+const FINANCE_ROLES = ["owner", "co_owner_finance"] as const;
+const COA_CODE_RE = /^\d{4}$/;
+
+export async function GET(request: Request) {
+  const auth = await requireRole(FINANCE_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+
+  const { searchParams } = new URL(request.url);
+  const defaultStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+    .toISOString()
+    .slice(0, 10);
+  const defaultEnd = new Date().toISOString().slice(0, 10);
+  const startParam = searchParams.get("startDate");
+  const endParam = searchParams.get("endDate");
+  const startDate = isDateStr(startParam) ? startParam : defaultStart;
+  const endDate = isDateStr(endParam) ? endParam : defaultEnd;
+
+  try {
+    const data = await withUserDbContext(session.userId, async (client) => {
+      const [stmtRes, journalsRes] = await Promise.all([
+        client.query<{ statements: Record<string, unknown> }>(
+          "SELECT public.get_financial_statements($1, $2::date, $3::date) AS statements",
+          [session.businessId, startDate, endDate]
+        ),
+        client.query(
+          `SELECT je.id,
+                  COALESCE(je.entry_number, 'JRN-' || UPPER(SUBSTRING(je.id::text FROM 1 FOR 6))) AS entry_number,
+                  je.entry_date::text AS entry_date,
+                  je.reference_type,
+                  je.description,
+                  COALESCE((
+                    SELECT jsonb_agg(jsonb_build_object(
+                      'accountCode', jl.account_code,
+                      'debit', jl.debit,
+                      'credit', jl.credit,
+                      'memo', jl.memo
+                    ) ORDER BY jl.debit DESC, jl.account_code ASC)
+                    FROM public.journal_lines jl
+                    WHERE jl.journal_entry_id = je.id
+                  ), '[]'::jsonb) AS lines
+           FROM public.journal_entries je
+           WHERE je.business_id = $1
+             AND je.entry_date BETWEEN $2::date AND $3::date
+           ORDER BY je.entry_date DESC, je.created_at DESC
+           LIMIT 200`,
+          [session.businessId, startDate, endDate]
+        ),
+      ]);
+
+      return {
+        ...(stmtRes.rows[0]?.statements ?? {}),
+        journals: journalsRes.rows,
+      };
+    });
+
+    return NextResponse.json({ data });
+  } catch (err) {
+    return pgErrorResponse(err, "GET /api/owner/accounting");
+  }
+}
+
+export async function POST(request: Request) {
+  const auth = await requireRole(FINANCE_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
+
+  const body = await readJson(request);
+  if (!body || !Array.isArray(body.lines)) {
+    return NextResponse.json({ error: "Payload jurnal tidak valid." }, { status: 400 });
+  }
+
+  const description = strField(body.description, 240) || "Jurnal Penyesuaian Manual";
+  const entryDate = isDateStr(body.entryDate)
+    ? body.entryDate
+    : new Date().toISOString().slice(0, 10);
+  const outletId = isUuid(body.outletId) ? body.outletId : session.outletId ?? null;
+
+  const parsedLines: { accountCode: string; debit: Decimal; credit: Decimal; memo: string | null }[] = [];
+  let totalDr = new Decimal(0);
+  let totalCr = new Decimal(0);
+
+  for (const raw of body.lines) {
+    if (!raw || typeof raw !== "object") {
+      return NextResponse.json({ error: "Format baris jurnal tidak valid." }, { status: 400 });
+    }
+    const ln = raw as Record<string, unknown>;
+    const accountCode = strField(ln.accountCode, 4);
+    const debit = parseDecimal(ln.debit ?? 0);
+    const credit = parseDecimal(ln.credit ?? 0);
+    if (!COA_CODE_RE.test(accountCode) || !debit || !credit) {
+      return NextResponse.json({ error: "Kode akun CoA atau nominal baris jurnal tidak valid." }, { status: 400 });
+    }
+    if (debit.gt(0) && credit.gt(0)) {
+      return NextResponse.json({ error: "Satu baris jurnal tidak boleh mengisi Debit dan Kredit sekaligus." }, { status: 400 });
+    }
+    if (debit.isZero() && credit.isZero()) continue;
+
+    totalDr = totalDr.plus(debit);
+    totalCr = totalCr.plus(credit);
+    parsedLines.push({
+      accountCode,
+      debit,
+      credit,
+      memo: strField(ln.memo, 160) || null,
+    });
+  }
+
+  if (parsedLines.length < 2 || totalDr.lte(0) || !totalDr.equals(totalCr)) {
+    return NextResponse.json(
+      { error: "Jurnal wajib minimal 2 baris dan total Debit harus sama persis dengan total Kredit." },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const data = await withUserDbContext(session.userId, async (client) => {
+      const entryNumber = docCode("JRN-MNL");
+      const jRes = await client.query<{ id: string }>(
+        `INSERT INTO public.journal_entries
+           (business_id, outlet_id, entry_number, entry_date, reference_type, description, created_by)
+         VALUES ($1, $2, $3, $4::date, 'manual', $5, $6)
+         RETURNING id`,
+        [session.businessId, outletId, entryNumber, entryDate, description, session.userId]
+      );
+      const journalId = jRes.rows[0].id;
+
+      for (const ln of parsedLines) {
+        await client.query(
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [journalId, session.businessId, ln.accountCode, ln.debit.toFixed(2), ln.credit.toFixed(2), ln.memo]
+        );
+      }
+
+      return { id: journalId, entryNumber };
+    });
+
+    return NextResponse.json({ data }, { status: 201 });
+  } catch (err) {
+    return pgErrorResponse(err, "POST /api/owner/accounting");
+  }
+}

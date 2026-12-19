@@ -1,0 +1,550 @@
+'use client';
+
+import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { motion } from "framer-motion";
+import {
+  ShieldCheck,
+  CheckCircle2,
+  XCircle,
+  Smartphone,
+  Power,
+  FileClock,
+  AlertTriangle,
+  Lock,
+} from "lucide-react";
+import {
+  useAdminStore,
+  type ActiveDeviceSession,
+  type ApprovalRequestItem,
+  type AuditLogEntry,
+  type CartCancellationEntry,
+} from "@/stores/useAdminStore";
+import { lumaposApi } from "@/lib/api/client";
+import { useOwnerSession } from "@/hooks/useOwnerLiveData";
+import { formatIDR } from "@/lib/utils";
+import { bentoCardVariants, bentoContainerVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
+
+interface LiveSecurityResponse {
+  approvals?: {
+    id: string;
+    outlet_name?: string | null;
+    request_type: ApprovalRequestItem["requestType"];
+    reference_id?: string | null;
+    payload?: Record<string, unknown> | null;
+    reason?: string | null;
+    status: ApprovalRequestItem["status"];
+    requested_by_name?: string | null;
+    created_at?: string | null;
+  }[];
+  activeSessions?: {
+    id: string;
+    full_name?: string | null;
+    email?: string | null;
+    outlet_name?: string | null;
+    device_name?: string | null;
+    ip_address?: string | null;
+    is_trusted_terminal: boolean;
+    is_revoked: boolean;
+    last_active_at?: string | null;
+  }[];
+  auditLogs?: {
+    id: string | number;
+    actor_name?: string | null;
+    actor_role?: string | null;
+    action: string;
+    entity_name: string;
+    entity_id?: string | null;
+    old_data?: Record<string, unknown> | null;
+    new_data?: Record<string, unknown> | null;
+    ip_address?: string | null;
+    created_at?: string | null;
+  }[];
+  cartCancellations?: {
+    id: string | number;
+    cancel_type: CartCancellationEntry["cancelType"];
+    product_name_snapshot: string;
+    cashier_name?: string | null;
+    outlet_name?: string | null;
+    cancelled_qty: string | number;
+    cancelled_value: string | number;
+    created_at?: string | null;
+  }[];
+}
+
+export default function OwnerSecurityPage() {
+  const demoStore = useAdminStore();
+  const { demoMode, me } = useOwnerSession();
+  const queryClient = useQueryClient();
+
+  const securityQuery = useQuery({
+    queryKey: ["owner-security"],
+    queryFn: () => lumaposApi.getOwnerSecurity() as Promise<LiveSecurityResponse>,
+    enabled: !demoMode && Boolean(me?.businessId),
+  });
+
+  const approvals: ApprovalRequestItem[] = useMemo(() => {
+    if (demoMode) return demoStore.approvals;
+    return (securityQuery.data?.approvals ?? []).map((r) => {
+      const p = r.payload ?? {};
+      const disp = p.stock_disposition;
+      return {
+        id: r.id,
+        outletName: r.outlet_name || "Cabang",
+        requestType: r.request_type,
+        referenceCode: p.invoice_number
+          ? String(p.invoice_number)
+          : r.reference_id
+          ? `#${String(r.reference_id).slice(0, 8).toUpperCase()}`
+          : `REQ-${String(r.id).slice(0, 6).toUpperCase()}`,
+        amount: Number(p.amount ?? p.net_amount ?? p.refund_amount ?? 0),
+        reason: r.reason || "-",
+        requestedBy: r.requested_by_name || "Kasir",
+        createdAt: r.created_at ? new Date(r.created_at).toLocaleString("id-ID") : "-",
+        status: r.status,
+        disposition:
+          disp === "restock" || disp === "write_off"
+            ? disp
+            : disp === "waste"
+            ? "write_off"
+            : undefined,
+      };
+    });
+  }, [demoMode, demoStore.approvals, securityQuery.data?.approvals]);
+
+  const activeSessions: ActiveDeviceSession[] = useMemo(() => {
+    if (demoMode) return demoStore.activeSessions;
+    return (securityQuery.data?.activeSessions ?? []).map((s) => ({
+      id: s.id,
+      userName: s.full_name || s.email || "Perangkat Staf",
+      role: "cashier",
+      outletName: s.outlet_name || "Semua Cabang",
+      deviceName: s.device_name || "Terminal Browser POS",
+      ipAddress: s.ip_address || "-",
+      lastActive: s.last_active_at ? new Date(s.last_active_at).toLocaleString("id-ID") : "-",
+      isTrusted: Boolean(s.is_trusted_terminal),
+      isRevoked: Boolean(s.is_revoked),
+    }));
+  }, [demoMode, demoStore.activeSessions, securityQuery.data?.activeSessions]);
+
+  const auditLogs: AuditLogEntry[] = useMemo(() => {
+    if (demoMode) return demoStore.auditLogs;
+    return (securityQuery.data?.auditLogs ?? []).map((a) => ({
+      id: String(a.id),
+      actorName: a.actor_name || "Sistem",
+      actorRole: a.actor_role || "-",
+      action: a.action,
+      entityName: a.entity_name,
+      entityId: a.entity_id ? String(a.entity_id).slice(0, 8) : "-",
+      ipAddress: a.ip_address || "-",
+      createdAt: a.created_at ? new Date(a.created_at).toLocaleString("id-ID") : "-",
+      oldData: a.old_data ?? null,
+      newData: a.new_data ?? null,
+    }));
+  }, [demoMode, demoStore.auditLogs, securityQuery.data?.auditLogs]);
+
+  const cartCancellations: CartCancellationEntry[] = useMemo(() => {
+    if (demoMode) return demoStore.cartCancellations;
+    return (securityQuery.data?.cartCancellations ?? []).map((c) => ({
+      id: String(c.id),
+      outletName: c.outlet_name || "Cabang",
+      cashierName: c.cashier_name || "Kasir",
+      cancelType: c.cancel_type,
+      productName: c.product_name_snapshot,
+      cancelledQty: Number(c.cancelled_qty ?? 0),
+      cancelledValue: Number(c.cancelled_value ?? 0),
+      createdAt: c.created_at ? new Date(c.created_at).toLocaleString("id-ID") : "-",
+    }));
+  }, [demoMode, demoStore.cartCancellations, securityQuery.data?.cartCancellations]);
+
+  const [tab, setTab] = useState<"approvals" | "devices" | "audit" | "fraud">("approvals");
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const pendingCount = approvals.filter((a) => a.status === "pending").length;
+  const activeDeviceCount = activeSessions.filter((s) => !s.isRevoked).length;
+
+  const handleDecideApproval = async (id: string, decision: "approved" | "rejected") => {
+    setErrorMsg(null);
+    if (demoMode) {
+      demoStore.decideApproval(id, decision);
+      return;
+    }
+    try {
+      setBusyId(id);
+      await lumaposApi.mutateOwnerSecurity({
+        action: "decide_approval",
+        requestId: id,
+        decision,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-security"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-finance"] }),
+      ]);
+      setFeedback(
+        decision === "approved"
+          ? "Permintaan void/refund disetujui dan jurnal pembalik otomatis tercatat di PostgreSQL."
+          : "Permintaan persetujuan telah ditolak."
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRevokeSession = async (sessionId: string) => {
+    setErrorMsg(null);
+    if (demoMode) {
+      demoStore.revokeDeviceSession(sessionId);
+      return;
+    }
+    try {
+      setBusyId(sessionId);
+      await lumaposApi.mutateOwnerSecurity({
+        action: "revoke_session",
+        sessionId,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["owner-security"] });
+      setFeedback("Sesi perangkat berhasil dicabut di PostgreSQL dan sinyal SSE Kill Switch telah dikirim.");
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <motion.div
+      variants={bentoContainerVariants}
+      initial="hidden"
+      animate="visible"
+      className="flex flex-col gap-5"
+    >
+      {/* Top Security Posture Strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <motion.div variants={bentoCardVariants} className="bento-card p-5">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-semantic-warnBg text-semantic-warn">
+              <ShieldCheck className="h-5 w-5" strokeWidth={1.75} />
+            </span>
+            <div>
+              <p className="text-xs text-ink-secondary">Antrean Remote Approval</p>
+              <p className="mt-0.5 text-lg font-bold text-ink-primary tabular-nums">
+                {pendingCount} Menunggu Keputusan
+              </p>
+            </div>
+          </div>
+        </motion.div>
+
+        <motion.div variants={bentoCardVariants} className="bento-card p-5">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
+              <Smartphone className="h-5 w-5" strokeWidth={1.75} />
+            </span>
+            <div>
+              <p className="text-xs text-ink-secondary">Perangkat Kasir Aktif</p>
+              <p className="mt-0.5 text-lg font-bold text-ink-primary tabular-nums">
+                {activeDeviceCount} Terminal Online
+              </p>
+            </div>
+          </div>
+        </motion.div>
+
+        <motion.div variants={bentoCardVariants} className="bento-card p-5">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-semantic-downBg text-semantic-down">
+              <AlertTriangle className="h-5 w-5" strokeWidth={1.75} />
+            </span>
+            <div>
+              <p className="text-xs text-ink-secondary">Pre-Payment Cart Cancellations</p>
+              <p className="mt-0.5 text-lg font-bold text-semantic-down tabular-nums">
+                {cartCancellations.length} Kejadian Tercatat
+              </p>
+            </div>
+          </div>
+        </motion.div>
+      </div>
+
+      {feedback && (
+        <div className="flex items-center justify-between rounded-2xl border border-semantic-up/30 bg-semantic-upBg px-4 py-3 text-xs font-semibold text-semantic-up">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={2} />
+            {feedback}
+          </span>
+          <button onClick={() => setFeedback(null)} className="underline">
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="flex items-center justify-between rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
+            {errorMsg}
+          </span>
+          <button onClick={() => setErrorMsg(null)} className="underline">
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {/* Tab Navigation */}
+      <div className="flex w-fit flex-wrap rounded-full border border-pastel-lilac bg-white/80 p-1">
+        {[
+          { id: "approvals" as const, label: `Remote Approval (${pendingCount})` },
+          { id: "devices" as const, label: "Active Devices & Kill Switch" },
+          { id: "audit" as const, label: "Immutable Audit Trail" },
+          { id: "fraud" as const, label: "Anti-Fraud Cart Cancel" },
+        ].map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={`relative rounded-full px-4 py-2 text-xs font-semibold transition ${
+              tab === t.id ? "text-accent-violet" : "text-ink-secondary"
+            }`}
+          >
+            {tab === t.id && (
+              <motion.span
+                layoutId="securityTabPill"
+                transition={MOTION_SPRINGS.navPill}
+                className="absolute inset-0 rounded-full bg-pastel-lilac"
+              />
+            )}
+            <span className="relative z-10">{t.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: REMOTE APPROVAL QUEUE */}
+      {tab === "approvals" && (
+        <div className="space-y-3.5">
+          {approvals.length === 0 && (
+            <div className="bento-card p-6 text-center text-xs text-ink-muted">
+              Tidak ada permintaan persetujuan void/refund.
+            </div>
+          )}
+          {approvals.map((apr) => (
+            <motion.div
+              key={apr.id}
+              variants={bentoCardVariants}
+              className="bento-card flex flex-wrap items-center justify-between gap-4 p-5"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-pastel-lilac px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-accent-violet">
+                    {apr.requestType.replace("_", " ")}
+                  </span>
+                  <span className="font-mono text-xs font-bold text-ink-primary">
+                    {apr.referenceCode}
+                  </span>
+                  <span className="text-[11px] text-ink-muted">
+                    {apr.outletName} • {apr.createdAt}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-xs font-semibold text-ink-primary">{apr.reason}</p>
+                <p className="mt-0.5 text-[11px] text-ink-secondary">
+                  Diajukan oleh: <strong>{apr.requestedBy}</strong>
+                  {apr.disposition ? ` • Disposisi Stok: ${apr.disposition.toUpperCase()}` : ""}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <span className="mr-2 text-sm font-bold text-ink-primary tabular-nums">
+                  {formatIDR(apr.amount)}
+                </span>
+                {apr.status === "pending" ? (
+                  <>
+                    <button
+                      disabled={busyId === apr.id}
+                      onClick={() => handleDecideApproval(apr.id, "rejected")}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-control border border-semantic-down/25 bg-semantic-downBg px-3.5 text-xs font-bold text-semantic-down disabled:opacity-60"
+                    >
+                      <XCircle className="h-4 w-4" strokeWidth={1.75} />
+                      <span>Tolak</span>
+                    </button>
+                    <button
+                      disabled={busyId === apr.id}
+                      onClick={() => handleDecideApproval(apr.id, "approved")}
+                      className="cta-pastel-gradient inline-flex h-9 items-center gap-1.5 rounded-control px-4 text-xs font-bold disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
+                      <span>Setujui</span>
+                    </button>
+                  </>
+                ) : (
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-bold ${
+                      apr.status === "approved"
+                        ? "bg-semantic-upBg text-semantic-up"
+                        : "bg-semantic-downBg text-semantic-down"
+                    }`}
+                  >
+                    {apr.status === "approved" ? "Disetujui" : "Ditolak"}
+                  </span>
+                )}
+              </div>
+            </motion.div>
+          ))}
+        </div>
+      )}
+
+      {/* TAB 2: ACTIVE DEVICES & REMOTE KILL SWITCH */}
+      {tab === "devices" && (
+        <div className="space-y-3.5">
+          {activeSessions.length === 0 && (
+            <div className="bento-card p-6 text-center text-xs text-ink-muted">
+              Belum ada sesi perangkat aktif tercatat.
+            </div>
+          )}
+          {activeSessions.map((ses) => (
+            <motion.div
+              key={ses.id}
+              variants={bentoCardVariants}
+              className="bento-card flex flex-wrap items-center justify-between gap-4 p-5"
+            >
+              <div className="flex items-center gap-3.5">
+                <span
+                  className={`flex h-11 w-11 items-center justify-center rounded-2xl ${
+                    ses.isRevoked
+                      ? "bg-semantic-downBg text-semantic-down"
+                      : "bg-pastel-lilac text-accent-violet"
+                  }`}
+                >
+                  <Smartphone className="h-5 w-5" strokeWidth={1.75} />
+                </span>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-ink-primary">{ses.userName}</span>
+                    <span className="rounded-full bg-pastel-periwinkle/35 px-2 py-0.5 font-mono text-[10px] font-bold text-accent-periwinkle">
+                      {ses.role}
+                    </span>
+                    {ses.isTrusted && (
+                      <span className="rounded-full bg-semantic-upBg px-2 py-0.5 text-[10px] font-semibold text-semantic-up">
+                        Trusted Terminal
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-ink-secondary">
+                    {ses.deviceName} • {ses.outletName}
+                  </p>
+                  <p className="font-mono text-[10px] text-ink-muted">
+                    IP: {ses.ipAddress} • {ses.lastActive}
+                  </p>
+                </div>
+              </div>
+
+              {ses.isRevoked ? (
+                <span className="rounded-full bg-semantic-downBg px-3.5 py-1.5 text-xs font-bold text-semantic-down">
+                  Sesi Dicabut
+                </span>
+              ) : (
+                <button
+                  disabled={busyId === ses.id}
+                  onClick={() => handleRevokeSession(ses.id)}
+                  className="inline-flex h-10 items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-4 text-xs font-bold text-semantic-down transition hover:bg-pastel-peach/45 disabled:opacity-60"
+                >
+                  <Power className="h-4 w-4" strokeWidth={2} />
+                  <span>Putus Sesi Paksa (Kill Switch)</span>
+                </button>
+              )}
+            </motion.div>
+          ))}
+        </div>
+      )}
+
+      {/* TAB 3: IMMUTABLE AUDIT TRAIL VIEWER (JSON DIFF) */}
+      {tab === "audit" && (
+        <div className="space-y-3.5">
+          <div className="flex items-center gap-2 rounded-2xl border border-pastel-lilac bg-pastel-lilac/40 px-4 py-3 text-xs text-ink-secondary">
+            <Lock className="h-4 w-4 shrink-0 text-accent-violet" strokeWidth={1.75} />
+            <span>
+              Tabel <strong>audit_logs</strong> bersifat <em>append-only</em> (dilindungi trigger PostgreSQL yang menolak UPDATE dan DELETE permanen).
+            </span>
+          </div>
+
+          {auditLogs.map((log) => (
+            <motion.div key={log.id} variants={bentoCardVariants} className="bento-card p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <FileClock className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
+                  <span className="rounded-full bg-pastel-lilac px-2.5 py-0.5 font-mono text-[10px] font-bold text-accent-violet">
+                    {log.action}
+                  </span>
+                  <span className="text-xs font-bold text-ink-primary">
+                    {log.actorName} ({log.actorRole})
+                  </span>
+                  <span className="font-mono text-[11px] text-ink-muted">
+                    {log.entityName} #{log.entityId}
+                  </span>
+                </div>
+                <span className="font-mono text-[11px] text-ink-muted">
+                  {log.createdAt} • IP {log.ipAddress}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div className="rounded-xl border border-pastel-lilac bg-white/80 p-3">
+                  <p className="mb-1 text-[10px] font-bold uppercase text-ink-muted">Data Lama (Old)</p>
+                  <pre className="overflow-x-auto font-mono text-[11px] text-ink-secondary">
+                    {log.oldData ? JSON.stringify(log.oldData, null, 2) : "null (Entri Baru)"}
+                  </pre>
+                </div>
+                <div className="rounded-xl border border-pastel-lavender/60 bg-pastel-lilac/25 p-3">
+                  <p className="mb-1 text-[10px] font-bold uppercase text-accent-violet">Data Baru (New)</p>
+                  <pre className="overflow-x-auto font-mono text-[11px] text-ink-primary">
+                    {log.newData ? JSON.stringify(log.newData, null, 2) : "null"}
+                  </pre>
+                </div>
+              </div>
+            </motion.div>
+          ))}
+        </div>
+      )}
+
+      {/* TAB 4: PRE-PAYMENT CART CANCELLATIONS */}
+      {tab === "fraud" && (
+        <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden">
+          <div className="border-b border-pastel-lilac px-6 py-4">
+            <h2 className="text-sm font-bold text-ink-primary">
+              Audit Penghapusan Keranjang Pra-Bayar (Pre-Payment Cart Audit)
+            </h2>
+            <p className="text-xs text-ink-secondary">
+              Mendeteksi anomali item yang sudah di-scan kasir namun dihapus / dibersihkan sebelum pembayaran
+            </p>
+          </div>
+          <div className="divide-y divide-pastel-lilac/70">
+            {cartCancellations.length === 0 && (
+              <p className="px-6 py-6 text-center text-xs text-ink-muted">
+                Belum ada kejadian penghapusan keranjang pra-bayar.
+              </p>
+            )}
+            {cartCancellations.map((cc) => (
+              <div key={cc.id} className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 text-xs">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-semantic-downBg px-2.5 py-0.5 font-mono text-[10px] font-bold text-semantic-down">
+                      {cc.cancelType}
+                    </span>
+                    <span className="font-bold text-ink-primary">{cc.productName}</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-ink-secondary">
+                    Kasir: <strong>{cc.cashierName}</strong> • {cc.outletName} • {cc.createdAt}
+                  </p>
+                </div>
+                <span className="text-sm font-bold text-semantic-down tabular-nums">
+                  {formatIDR(cc.cancelledValue)} ({cc.cancelledQty}x)
+                </span>
+              </div>
+            ))}
+          </div>
+        </motion.div>
+      )}
+    </motion.div>
+  );
+}

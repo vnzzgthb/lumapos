@@ -1,0 +1,1167 @@
+'use client';
+
+import { useMemo, useState } from "react";
+import Decimal from "decimal.js";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  Wallet,
+  ArrowLeftRight,
+  Receipt,
+  Building2,
+  Landmark,
+  Repeat,
+  CheckCircle2,
+  AlertTriangle,
+  Calculator,
+  CreditCard,
+  Plus,
+  X,
+} from "lucide-react";
+import {
+  useFinanceStore,
+  type ExpenseRecord,
+  type FinancialAccount,
+  type FixedAssetRecord,
+  type SupplierPayable,
+} from "@/stores/useFinanceStore";
+import { lumaposApi } from "@/lib/api/client";
+import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
+import { formatIDR } from "@/lib/utils";
+import {
+  bentoCardVariants,
+  bentoContainerVariants,
+  modalVariants,
+  MOTION_SPRINGS,
+} from "@/lib/motion/presets";
+
+const OPEX_COA_OPTIONS = [
+  { code: "6101", label: "[6101] Beban Gaji & Komisi Staf" },
+  { code: "6102", label: "[6102] Beban Sewa Tempat" },
+  { code: "6103", label: "[6103] Beban Listrik, Air & Internet" },
+  { code: "6104", label: "[6104] Beban Pemasaran & Iklan" },
+  { code: "6105", label: "[6105] Beban MDR & Komisi Platform" },
+];
+
+interface LiveFinanceResponse {
+  accounts?: {
+    id: string;
+    coa_code: string;
+    name: string;
+    account_type: FinancialAccount["accountType"];
+    account_number?: string | null;
+    bank_or_provider?: string | null;
+    mdr_rate_pct?: string | number;
+    current_balance: string | number;
+  }[];
+  expenses?: {
+    id: string;
+    coa_code: string;
+    financial_account_id: string;
+    entry_kind: "opex" | "prive" | "capital_injection" | "other_income";
+    amount: string | number;
+    expense_date: string;
+    description: string;
+    is_recurring: boolean;
+    recurring_day_of_month?: number | null;
+  }[];
+  fixedAssets?: {
+    id: string;
+    asset_code?: string | null;
+    asset_name: string;
+    purchase_date: string;
+    acquisition_cost: string | number;
+    salvage_value: string | number;
+    useful_life_months: number;
+    accumulated_depreciation: string | number;
+    last_depreciated_month?: string | null;
+  }[];
+  apArLedgers?: {
+    id: string;
+    ledger_type: "ap_supplier" | "ar_customer";
+    party_name?: string | null;
+    reference_id?: string | null;
+    original_amount: string | number;
+    paid_amount: string | number;
+    remaining_amount: string | number;
+    due_date?: string | null;
+    status: string;
+  }[];
+}
+
+export default function OwnerFinancePage() {
+  const demoStore = useFinanceStore();
+  const { demoMode, me } = useOwnerSession();
+  const { selectedOutletId } = useOwnerFilterStore();
+  const queryClient = useQueryClient();
+
+  const financeQuery = useQuery({
+    queryKey: ["owner-finance"],
+    queryFn: () => lumaposApi.getOwnerFinance() as Promise<LiveFinanceResponse>,
+    enabled: !demoMode && Boolean(me?.businessId),
+  });
+
+  const accounts: FinancialAccount[] = useMemo(() => {
+    if (demoMode) return demoStore.accounts;
+    return (financeQuery.data?.accounts ?? []).map((r) => ({
+      id: r.id,
+      coaCode: r.coa_code,
+      name: r.name,
+      accountType: r.account_type,
+      accountNumber: r.account_number || r.bank_or_provider || r.account_type,
+      mdrRatePct: Number(r.mdr_rate_pct ?? 0),
+      currentBalance: Number(r.current_balance ?? 0),
+    }));
+  }, [demoMode, demoStore.accounts, financeQuery.data?.accounts]);
+
+  const expenses: ExpenseRecord[] = useMemo(() => {
+    if (demoMode) return demoStore.expenses;
+    return (financeQuery.data?.expenses ?? []).map((r) => ({
+      id: r.id,
+      coaCode: r.coa_code,
+      accountId: r.financial_account_id,
+      entryKind: r.entry_kind === "other_income" ? "capital_injection" : r.entry_kind,
+      amount: Number(r.amount ?? 0),
+      expenseDate: String(r.expense_date ?? "").slice(0, 10),
+      description: r.description,
+      isRecurring: Boolean(r.is_recurring),
+      recurringDay: r.recurring_day_of_month ?? undefined,
+    }));
+  }, [demoMode, demoStore.expenses, financeQuery.data?.expenses]);
+
+  const assets: FixedAssetRecord[] = useMemo(() => {
+    if (demoMode) return demoStore.assets;
+    return (financeQuery.data?.fixedAssets ?? []).map((r) => ({
+      id: r.id,
+      assetCode: r.asset_code || "AST",
+      assetName: r.asset_name,
+      purchaseDate: String(r.purchase_date ?? "").slice(0, 10),
+      acquisitionCost: Number(r.acquisition_cost ?? 0),
+      salvageValue: Number(r.salvage_value ?? 0),
+      usefulLifeMonths: Math.max(1, Number(r.useful_life_months ?? 12)),
+      accumulatedDepreciation: Number(r.accumulated_depreciation ?? 0),
+      lastDepreciatedMonth: r.last_depreciated_month
+        ? String(r.last_depreciated_month).slice(0, 7)
+        : undefined,
+    }));
+  }, [demoMode, demoStore.assets, financeQuery.data?.fixedAssets]);
+
+  const payables: SupplierPayable[] = useMemo(() => {
+    if (demoMode) return demoStore.payables;
+    return (financeQuery.data?.apArLedgers ?? [])
+      .filter((l) => l.ledger_type === "ap_supplier")
+      .map((l) => {
+        const orig = new Decimal(l.original_amount ?? 0);
+        const paid = new Decimal(l.paid_amount ?? 0);
+        const dueStr = l.due_date ? String(l.due_date).slice(0, 10) : "-";
+        const daysPastDue =
+          l.due_date && orig.gt(paid)
+            ? Math.max(
+                0,
+                Math.floor((Date.now() - new Date(`${dueStr}T00:00:00`).getTime()) / 86_400_000)
+              )
+            : 0;
+        return {
+          id: l.id,
+          supplierName: l.party_name || "Supplier",
+          poNumber: l.reference_id
+            ? `PO-${String(l.reference_id).slice(0, 8).toUpperCase()}`
+            : `AP-${String(l.id).slice(0, 6).toUpperCase()}`,
+          originalAmount: orig.toNumber(),
+          paidAmount: paid.toNumber(),
+          dueDate: dueStr,
+          daysPastDue,
+        };
+      });
+  }, [demoMode, demoStore.payables, financeQuery.data?.apArLedgers]);
+
+  const [tab, setTab] = useState<"accounts" | "opex" | "assets" | "payables">("accounts");
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Modal Tambah Akun & Aset Tetap (Live Mode)
+  const [accModalOpen, setAccModalOpen] = useState(false);
+  const [newAccName, setNewAccName] = useState("");
+  const [newAccType, setNewAccType] = useState<"bank" | "cash_drawer" | "cash_vault" | "qris_settlement">("bank");
+  const [newAccNumber, setNewAccNumber] = useState("");
+  const [newAccOpening, setNewAccOpening] = useState(0);
+
+  const [assetModalOpen, setAssetModalOpen] = useState(false);
+  const [newAssetName, setNewAssetName] = useState("");
+  const [newAssetCost, setNewAssetCost] = useState(5000000);
+  const [newAssetSalvage, setNewAssetSalvage] = useState(500000);
+  const [newAssetMonths, setNewAssetMonths] = useState(36);
+
+  // Transfer / Pencairan QRIS State
+  const [fromAccId, setFromAccId] = useState("");
+  const [toAccId, setToAccId] = useState("");
+  const [transferAmt, setTransferAmt] = useState<number>(1000000);
+  const [transferNote, setTransferNote] = useState("Pencairan Settlement QRIS ke Rekening Bank");
+
+  // OPEX / Prive / Modal State
+  const [entryKind, setEntryKind] = useState<"opex" | "prive" | "capital_injection">("opex");
+  const [expCoa, setExpCoa] = useState("6103");
+  const [expAccId, setExpAccId] = useState("");
+  const [expAmount, setExpAmount] = useState<number>(0);
+  const [expDesc, setExpDesc] = useState("");
+  const [expRecurring, setExpRecurring] = useState(false);
+
+  const activeFromAccId = accounts.some((a) => a.id === fromAccId)
+    ? fromAccId
+    : accounts[1]?.id ?? accounts[0]?.id ?? "";
+  const activeToAccId = accounts.some((a) => a.id === toAccId)
+    ? toAccId
+    : accounts[0]?.id ?? "";
+  const activeExpAccId = accounts.some((a) => a.id === expAccId)
+    ? expAccId
+    : accounts[0]?.id ?? "";
+
+  const totalLiquidCash = useMemo(
+    () =>
+      accounts
+        .reduce((s, a) => s.plus(a.currentBalance), new Decimal(0))
+        .toNumber(),
+    [accounts]
+  );
+  const totalNetAssetBook = useMemo(
+    () =>
+      assets
+        .reduce(
+          (s, a) => s.plus(new Decimal(a.acquisitionCost).minus(a.accumulatedDepreciation)),
+          new Decimal(0)
+        )
+        .toNumber(),
+    [assets]
+  );
+  const totalUnpaidAp = useMemo(
+    () =>
+      payables
+        .reduce(
+          (s, p) => s.plus(Decimal.max(0, new Decimal(p.originalAmount).minus(p.paidAmount))),
+          new Decimal(0)
+        )
+        .toNumber(),
+    [payables]
+  );
+
+  const invalidateFinance = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["owner-finance"] }),
+      queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
+      queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
+    ]);
+  };
+
+  const handleTransferSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeFromAccId || !activeToAccId || activeFromAccId === activeToAccId || transferAmt <= 0) return;
+    setErrorMsg(null);
+    if (demoMode) {
+      demoStore.transferBetweenAccounts(activeFromAccId, activeToAccId, transferAmt, transferNote);
+      setFeedback(
+        `Transfer ${formatIDR(transferAmt)} berhasil diproses dan jurnal pemindahan kas otomatis tercatat di Akuntansi.`
+      );
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.mutateOwnerFinance({
+        action: "transfer",
+        fromAccountId: activeFromAccId,
+        toAccountId: activeToAccId,
+        amount: transferAmt,
+        description: transferNote,
+      });
+      await invalidateFinance();
+      setFeedback(
+        `Transfer ${formatIDR(transferAmt)} berhasil diproses di PostgreSQL dan jurnal pemindahan kas otomatis tercatat.`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecordOpex = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (expAmount <= 0 || !expDesc.trim() || !activeExpAccId) return;
+    setErrorMsg(null);
+    const resolvedCoa =
+      entryKind === "prive" ? "3102" : entryKind === "capital_injection" ? "3101" : expCoa;
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    if (demoMode) {
+      demoStore.recordExpenseOrEquity({
+        entryKind,
+        coaCode: resolvedCoa,
+        accountId: activeExpAccId,
+        amount: expAmount,
+        expenseDate: todayStr,
+        description: expDesc.trim(),
+        isRecurring: entryKind === "opex" ? expRecurring : false,
+        recurringDay: expRecurring ? 10 : undefined,
+      });
+      setFeedback(
+        `Pencatatan ${
+          entryKind === "prive"
+            ? "Prive Pemilik (CoA 3102)"
+            : entryKind === "capital_injection"
+            ? "Suntikan Modal (CoA 3101)"
+            : `OPEX (${expCoa})`
+        } sebesar ${formatIDR(expAmount)} tersimpan & terjurnal seimbang.`
+      );
+      setExpAmount(0);
+      setExpDesc("");
+      return;
+    }
+
+    try {
+      setBusy(true);
+      await lumaposApi.mutateOwnerFinance({
+        action: "create_expense",
+        entryKind,
+        coaCode: resolvedCoa,
+        financialAccountId: activeExpAccId,
+        outletId: selectedOutletId || undefined,
+        amount: expAmount,
+        expenseDate: todayStr,
+        description: expDesc.trim(),
+        isRecurring: entryKind === "opex" ? expRecurring : false,
+        recurringDayOfMonth: entryKind === "opex" && expRecurring ? 10 : undefined,
+      });
+      await invalidateFinance();
+      setFeedback(
+        `Pencatatan ${
+          entryKind === "prive"
+            ? "Prive Pemilik (CoA 3102)"
+            : entryKind === "capital_injection"
+            ? "Suntikan Modal (CoA 3101)"
+            : `OPEX (${expCoa})`
+        } sebesar ${formatIDR(expAmount)} tersimpan & terjurnal otomatis di PostgreSQL.`
+      );
+      setExpAmount(0);
+      setExpDesc("");
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newAccName.trim() || demoMode) return;
+    setErrorMsg(null);
+    try {
+      setBusy(true);
+      await lumaposApi.mutateOwnerFinance({
+        action: "create_account",
+        name: newAccName.trim(),
+        accountType: newAccType,
+        accountNumber: newAccNumber.trim() || undefined,
+        openingBalance: newAccOpening,
+        outletId: selectedOutletId || undefined,
+      });
+      await invalidateFinance();
+      setAccModalOpen(false);
+      setNewAccName("");
+      setNewAccNumber("");
+      setNewAccOpening(0);
+      setFeedback("Akun kas/bank baru berhasil ditambahkan.");
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateAsset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newAssetName.trim() || demoMode) return;
+    setErrorMsg(null);
+    try {
+      setBusy(true);
+      const payAcc = accounts.find((a) => a.accountType === "bank") ?? accounts[0];
+      await lumaposApi.mutateOwnerFinance({
+        action: "create_asset",
+        assetName: newAssetName.trim(),
+        purchaseDate: new Date().toISOString().slice(0, 10),
+        acquisitionCost: newAssetCost,
+        salvageValue: newAssetSalvage,
+        usefulLifeMonths: newAssetMonths,
+        financialAccountId: payAcc?.id,
+        outletId: selectedOutletId || undefined,
+      });
+      await invalidateFinance();
+      setAssetModalOpen(false);
+      setNewAssetName("");
+      setFeedback("Aset tetap baru berhasil dicatat & dijurnal ke CoA 1301.");
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunDep = async () => {
+    setErrorMsg(null);
+    if (demoMode) {
+      const res = demoStore.runMonthlyDepreciation();
+      if (res.count === 0) {
+        setFeedback("Seluruh aset tetap sudah disusutkan untuk bulan Desember 2026.");
+      } else {
+        setFeedback(
+          `Penyusutan otomatis berhasil untuk ${res.count} aset! Total ${formatIDR(
+            res.totalDepreciation
+          )} dijurnal ke Dr 6106 Beban Penyusutan / Cr 1309 Akumulasi Penyusutan.`
+        );
+      }
+      return;
+    }
+
+    try {
+      setBusy(true);
+      const res = (await lumaposApi.mutateOwnerFinance({
+        action: "run_depreciation",
+      })) as { depreciatedCount?: number; runMonth?: string };
+      await invalidateFinance();
+      const count = Number(res?.depreciatedCount ?? 0);
+      if (count === 0) {
+        setFeedback("Seluruh aset tetap aktif sudah disusutkan untuk bulan berjalan.");
+      } else {
+        setFeedback(
+          `Penyusutan bulanan berhasil dijalankan untuk ${count} aset tetap (Dr 6106 / Cr 1309).`
+        );
+      }
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSettleAp = async (ap: SupplierPayable, remaining: number) => {
+    const payAcc = accounts.find((a) => a.accountType === "bank") ?? accounts[0];
+    if (!payAcc) {
+      setErrorMsg("Belum ada akun kas/bank untuk melunasi hutang.");
+      return;
+    }
+    setErrorMsg(null);
+    if (demoMode) {
+      demoStore.paySupplierAp(ap.id, payAcc.id, remaining);
+      setFeedback(
+        `Pelunasan hutang ${ap.poNumber} sebesar ${formatIDR(remaining)} berhasil dijurnal (Dr 2101 / Cr ${payAcc.coaCode}).`
+      );
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.mutateOwnerFinance({
+        action: "settle_apar",
+        ledgerId: ap.id,
+        financialAccountId: payAcc.id,
+        amount: remaining,
+      });
+      await invalidateFinance();
+      setFeedback(
+        `Pelunasan hutang ${ap.poNumber} sebesar ${formatIDR(remaining)} berhasil dijurnal (Dr 2101 / Cr ${payAcc.coaCode}).`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const currentMonthKey = demoMode ? "2026-12" : new Date().toISOString().slice(0, 7);
+
+  return (
+    <motion.div
+      variants={bentoContainerVariants}
+      initial="hidden"
+      animate="visible"
+      className="flex flex-col gap-5"
+    >
+      {/* Top KPI Cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <motion.div variants={bentoCardVariants} className="bento-card p-5">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-pastel-periwinkle/40 text-accent-periwinkle">
+              <Wallet className="h-5 w-5" strokeWidth={1.75} />
+            </span>
+            <div>
+              <p className="text-xs text-ink-secondary">Total Saldo Kas, Bank &amp; Settlement</p>
+              <p className="mt-0.5 text-lg font-bold text-ink-primary tabular-nums">
+                {formatIDR(totalLiquidCash)}
+              </p>
+            </div>
+          </div>
+        </motion.div>
+
+        <motion.div variants={bentoCardVariants} className="bento-card p-5">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
+              <Building2 className="h-5 w-5" strokeWidth={1.75} />
+            </span>
+            <div>
+              <p className="text-xs text-ink-secondary">Nilai Buku Bersih Aset Tetap</p>
+              <p className="mt-0.5 text-lg font-bold text-ink-primary tabular-nums">
+                {formatIDR(totalNetAssetBook)}
+              </p>
+            </div>
+          </div>
+        </motion.div>
+
+        <motion.div variants={bentoCardVariants} className="bento-card p-5">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-pastel-rose/70 text-semantic-warn">
+              <Landmark className="h-5 w-5" strokeWidth={1.75} />
+            </span>
+            <div>
+              <p className="text-xs text-ink-secondary">Hutang Usaha Supplier (AP 2101)</p>
+              <p className="mt-0.5 text-lg font-bold text-semantic-warn tabular-nums">
+                {formatIDR(totalUnpaidAp)}
+              </p>
+            </div>
+          </div>
+        </motion.div>
+      </div>
+
+      {feedback && (
+        <div className="flex items-center justify-between rounded-2xl border border-semantic-up/30 bg-semantic-upBg px-4 py-3 text-xs font-semibold text-semantic-up">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={2} />
+            {feedback}
+          </span>
+          <button onClick={() => setFeedback(null)} className="text-[11px] underline">
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="flex items-center justify-between rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
+            {errorMsg}
+          </span>
+          <button onClick={() => setErrorMsg(null)} className="text-[11px] underline">
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {/* Navigation Tabs */}
+      <div className="flex w-fit flex-wrap rounded-full border border-pastel-lilac bg-white/80 p-1">
+        {[
+          { id: "accounts" as const, label: "Multi-Kas & Transfer" },
+          { id: "opex" as const, label: "OPEX, Prive & Modal" },
+          { id: "assets" as const, label: "Aset Tetap & Penyusutan" },
+          { id: "payables" as const, label: "Hutang Supplier (AP)" },
+        ].map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={`relative rounded-full px-4 py-2 text-xs font-semibold transition ${
+              tab === t.id ? "text-accent-violet" : "text-ink-secondary"
+            }`}
+          >
+            {tab === t.id && (
+              <motion.span
+                layoutId="financeTabPill"
+                transition={MOTION_SPRINGS.navPill}
+                className="absolute inset-0 rounded-full bg-pastel-lilac"
+              />
+            )}
+            <span className="relative z-10">{t.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: MULTI-KAS & TRANSFER / PENCAIRAN QRIS */}
+      {tab === "accounts" && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-7">
+            {accounts.map((acc) => (
+              <motion.div
+                key={acc.id}
+                variants={bentoCardVariants}
+                className="account-card-pastel flex flex-col justify-between rounded-card p-5 text-white shadow-bento min-h-[164px]"
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <span className="rounded-full bg-white/20 px-2.5 py-0.5 font-mono text-[10px] font-bold">
+                      CoA {acc.coaCode}
+                    </span>
+                    <h3 className="mt-2 text-sm font-bold">{acc.name}</h3>
+                  </div>
+                  <CreditCard className="h-5 w-5 opacity-90" strokeWidth={1.75} />
+                </div>
+                <div className="mt-4">
+                  <p className="font-mono text-[11px] opacity-85">{acc.accountNumber}</p>
+                  <p className="mt-1 text-xl font-bold tabular-nums">
+                    {formatIDR(acc.currentBalance)}
+                  </p>
+                </div>
+              </motion.div>
+            ))}
+            {!demoMode && (
+              <button
+                type="button"
+                onClick={() => setAccModalOpen(true)}
+                className="bento-card flex min-h-[164px] flex-col items-center justify-center gap-2 border-dashed border-pastel-lavender p-5 text-xs font-bold text-accent-violet transition hover:bg-pastel-lilac/40"
+              >
+                <Plus className="h-5 w-5" strokeWidth={1.75} />
+                <span>Tambah Akun Kas / Bank</span>
+              </button>
+            )}
+          </div>
+
+          <motion.form
+            onSubmit={handleTransferSubmit}
+            variants={bentoCardVariants}
+            className="bento-card space-y-4 p-6 lg:col-span-5"
+          >
+            <div className="flex items-center gap-2">
+              <ArrowLeftRight className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
+              <div>
+                <h3 className="text-sm font-bold text-ink-primary">Transfer Antar Kas / Cairkan QRIS</h3>
+                <p className="text-[11px] text-ink-secondary">
+                  Memindahkan saldo laci/settlement ke bank dan menerbitkan jurnal otomatis
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Dari Akun</label>
+              <select
+                value={activeFromAccId}
+                onChange={(e) => setFromAccId(e.target.value)}
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-medium"
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({formatIDR(a.currentBalance)})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Ke Akun Tujuan</label>
+              <select
+                value={activeToAccId}
+                onChange={(e) => setToAccId(e.target.value)}
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-medium"
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({formatIDR(a.currentBalance)})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Nominal Transfer (Rp)</label>
+              <input
+                type="number"
+                min={1000}
+                required
+                value={transferAmt}
+                onChange={(e) => setTransferAmt(Number(e.target.value))}
+                className="h-11 w-full rounded-control border border-pastel-lavender bg-white px-3.5 text-sm font-bold tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Catatan</label>
+              <input
+                value={transferNote}
+                onChange={(e) => setTransferNote(e.target.value)}
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={busy || accounts.length < 2}
+              className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-60"
+            >
+              Proses Transfer &amp; Jurnal Otomatis
+            </button>
+          </motion.form>
+        </div>
+      )}
+
+      {/* TAB 2: OPEX BERULANG, PRIVE & MODAL */}
+      {tab === "opex" && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <motion.form
+            onSubmit={handleRecordOpex}
+            variants={bentoCardVariants}
+            className="bento-card space-y-3.5 p-6 lg:col-span-5"
+          >
+            <div className="flex items-center gap-2">
+              <Receipt className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
+              <h3 className="text-sm font-bold text-ink-primary">Catat Biaya OPEX / Prive / Modal</h3>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { id: "opex" as const, label: "Biaya OPEX" },
+                { id: "prive" as const, label: "Prive Pemilik" },
+                { id: "capital_injection" as const, label: "Suntik Modal" },
+              ].map((k) => (
+                <button
+                  type="button"
+                  key={k.id}
+                  onClick={() => setEntryKind(k.id)}
+                  className={`h-9 rounded-control border text-xs font-semibold transition ${
+                    entryKind === k.id
+                      ? "border-accent-violet bg-pastel-lilac text-accent-violet"
+                      : "border-pastel-lilac bg-white text-ink-secondary"
+                  }`}
+                >
+                  {k.label}
+                </button>
+              ))}
+            </div>
+
+            {entryKind === "opex" && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-secondary">Akun Beban (CoA)</label>
+                <select
+                  value={expCoa}
+                  onChange={(e) => setExpCoa(e.target.value)}
+                  className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
+                >
+                  {OPEX_COA_OPTIONS.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                {entryKind === "capital_injection" ? "Masuk ke Rekening" : "Dibayar dari Rekening"}
+              </label>
+              <select
+                value={activeExpAccId}
+                onChange={(e) => setExpAccId(e.target.value)}
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Nominal (Rp)</label>
+              <input
+                type="number"
+                min={1000}
+                required
+                value={expAmount || ""}
+                onChange={(e) => setExpAmount(Number(e.target.value))}
+                placeholder="Contoh: 750000"
+                className="h-11 w-full rounded-control border border-pastel-lavender bg-white px-3.5 text-sm font-bold tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Deskripsi</label>
+              <input
+                required
+                value={expDesc}
+                onChange={(e) => setExpDesc(e.target.value)}
+                placeholder="Contoh: Iklan Meta Ads promo akhir tahun"
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
+              />
+            </div>
+
+            {entryKind === "opex" && (
+              <label className="flex items-center gap-2 text-xs text-ink-secondary">
+                <input
+                  type="checkbox"
+                  checked={expRecurring}
+                  onChange={(e) => setExpRecurring(e.target.checked)}
+                  className="h-4 w-4 accent-[#7C5CBF]"
+                />
+                <span>Tandai sebagai Biaya Berulang Bulanan (Recurring OPEX)</span>
+              </label>
+            )}
+
+            <button
+              type="submit"
+              disabled={busy || accounts.length === 0}
+              className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-60"
+            >
+              Simpan &amp; Terbitkan Jurnal Otomatis
+            </button>
+          </motion.form>
+
+          <motion.section variants={bentoCardVariants} className="bento-card p-6 lg:col-span-7">
+            <h3 className="mb-4 text-sm font-bold text-ink-primary">Riwayat OPEX, Prive &amp; Modal</h3>
+            <div className="space-y-3">
+              {expenses.map((ex) => (
+                <div
+                  key={ex.id}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-pastel-lilac bg-white/90 p-3.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-pastel-lilac px-2 py-0.5 font-mono text-[10px] font-bold text-accent-violet">
+                        {ex.coaCode}
+                      </span>
+                      <span className="text-xs font-bold text-ink-primary">{ex.description}</span>
+                      {ex.isRecurring && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-pastel-periwinkle/35 px-2 py-0.5 text-[10px] font-semibold text-accent-periwinkle">
+                          <Repeat className="h-3 w-3" strokeWidth={1.75} />
+                          Rutin Tgl {ex.recurringDay}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] text-ink-muted">
+                      {ex.expenseDate} •{" "}
+                      {ex.entryKind === "prive"
+                        ? "Prive Pemilik (Tidak mengurangi Laba Usaha)"
+                        : ex.entryKind === "capital_injection"
+                        ? "Tambahan Modal Disetor"
+                        : "Beban Operasional"}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-sm font-bold tabular-nums ${
+                      ex.entryKind === "capital_injection" ? "text-semantic-up" : "text-semantic-down"
+                    }`}
+                  >
+                    {ex.entryKind === "capital_injection" ? "+" : "-"} {formatIDR(ex.amount)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </motion.section>
+        </div>
+      )}
+
+      {/* TAB 3: ASET TETAP & PENYUSUTAN */}
+      {tab === "assets" && (
+        <motion.div variants={bentoCardVariants} className="bento-card p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-ink-primary">Daftar Aset Tetap &amp; Penyusutan Garis Lurus</h3>
+              <p className="text-xs text-ink-secondary">
+                Terjadwal otomatis via pg_cron setiap tanggal 1, atau jalankan simulasi penyusutan bulan berjalan sekarang
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {!demoMode && (
+                <button
+                  type="button"
+                  onClick={() => setAssetModalOpen(true)}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-control border border-pastel-lilac bg-white px-3.5 text-xs font-bold text-accent-violet"
+                >
+                  <Plus className="h-4 w-4" strokeWidth={1.75} />
+                  <span>Tambah Aset Tetap</span>
+                </button>
+              )}
+              <button
+                onClick={handleRunDep}
+                disabled={busy}
+                className="cta-pastel-gradient inline-flex h-10 items-center gap-2 rounded-control px-4 text-xs font-bold disabled:opacity-60"
+              >
+                <Calculator className="h-4 w-4" strokeWidth={1.75} />
+                <span>Jalankan Penyusutan Bulan Ini (Dr 6106 / Cr 1309)</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-pastel-lilac bg-pastel-lilac/35 text-[11px] font-bold uppercase text-ink-secondary">
+                <tr>
+                  <th className="px-4 py-3">Kode &amp; Nama Aset</th>
+                  <th className="px-4 py-3 text-right">Harga Perolehan</th>
+                  <th className="px-4 py-3 text-right">Penyusutan / Bln</th>
+                  <th className="px-4 py-3 text-right">Akumulasi (1309)</th>
+                  <th className="px-4 py-3 text-right">Nilai Buku Bersih</th>
+                  <th className="px-4 py-3 text-right">Status Bulan Ini</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-pastel-lilac/70">
+                {assets.map((a) => {
+                  const monthly = new Decimal(a.acquisitionCost)
+                    .minus(a.salvageValue)
+                    .div(a.usefulLifeMonths)
+                    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+                    .toNumber();
+                  const bookVal = new Decimal(a.acquisitionCost)
+                    .minus(a.accumulatedDepreciation)
+                    .toNumber();
+                  const doneThisMonth = a.lastDepreciatedMonth === currentMonthKey;
+                  return (
+                    <tr key={a.id}>
+                      <td className="px-4 py-3.5">
+                        <p className="font-bold text-ink-primary">{a.assetName}</p>
+                        <p className="font-mono text-[11px] text-ink-muted">
+                          {a.assetCode} • Beli {a.purchaseDate} • Umur {a.usefulLifeMonths} bln
+                        </p>
+                      </td>
+                      <td className="px-4 py-3.5 text-right tabular-nums">{formatIDR(a.acquisitionCost)}</td>
+                      <td className="px-4 py-3.5 text-right font-semibold text-accent-violet tabular-nums">
+                        {formatIDR(monthly)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right text-semantic-down tabular-nums">
+                        ({formatIDR(a.accumulatedDepreciation)})
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-bold text-ink-primary tabular-nums">
+                        {formatIDR(bookVal)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right">
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                            doneThisMonth
+                              ? "bg-semantic-upBg text-semantic-up"
+                              : "bg-semantic-warnBg text-semantic-warn"
+                          }`}
+                        >
+                          {doneThisMonth ? `Sudah Disusutkan (${currentMonthKey})` : `Menunggu ${currentMonthKey}`}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </motion.div>
+      )}
+
+      {/* TAB 4: HUTANG SUPPLIER (AP) */}
+      {tab === "payables" && (
+        <motion.div variants={bentoCardVariants} className="bento-card p-6 space-y-3.5">
+          <h3 className="text-sm font-bold text-ink-primary">Daftar Hutang Usaha Supplier (AP 2101)</h3>
+          {payables.map((ap) => {
+            const remaining = Math.max(0, ap.originalAmount - ap.paidAmount);
+            const paid = remaining === 0;
+            return (
+              <div
+                key={ap.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-pastel-lilac bg-white/90 p-4"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-bold text-accent-violet">{ap.poNumber}</span>
+                    {paid ? (
+                      <span className="rounded-full bg-semantic-upBg px-2.5 py-0.5 text-[10px] font-bold text-semantic-up">
+                        Lunas
+                      </span>
+                    ) : ap.daysPastDue > 0 ? (
+                      <span className="rounded-full bg-semantic-downBg px-2.5 py-0.5 text-[10px] font-bold text-semantic-down">
+                        Lewat {ap.daysPastDue} Hari
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-pastel-lilac px-2.5 py-0.5 text-[10px] font-bold text-accent-violet">
+                        Tempo {ap.dueDate}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs font-bold text-ink-primary">{ap.supplierName}</p>
+                  <p className="text-[11px] text-ink-muted tabular-nums">
+                    Total PO: {formatIDR(ap.originalAmount)} • Terbayar: {formatIDR(ap.paidAmount)}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <div className="text-right tabular-nums">
+                    <p className="text-[10px] text-ink-muted">Sisa Hutang</p>
+                    <p className="text-sm font-bold text-ink-primary">{formatIDR(remaining)}</p>
+                  </div>
+                  {!paid && (
+                    <button
+                      disabled={busy}
+                      onClick={() => handleSettleAp(ap, remaining)}
+                      className="cta-pastel-gradient h-9 rounded-control px-3.5 text-xs font-bold disabled:opacity-60"
+                    >
+                      Lunasi via Bank
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {payables.length === 0 && (
+            <p className="py-6 text-center text-xs text-ink-muted">
+              Belum ada hutang usaha supplier (AP) yang tercatat.
+            </p>
+          )}
+        </motion.div>
+      )}
+
+      {/* Modal Tambah Akun Kas/Bank */}
+      <AnimatePresence>
+        {accModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              onSubmit={handleCreateAccount}
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-md space-y-3.5 p-6"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-ink-primary">Tambah Akun Kas / Bank</h3>
+                <button
+                  type="button"
+                  onClick={() => setAccModalOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              <input
+                required
+                value={newAccName}
+                onChange={(e) => setNewAccName(e.target.value)}
+                placeholder="Nama Akun (Misal: BCA Operasional / QRIS)"
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs"
+              />
+              <select
+                value={newAccType}
+                onChange={(e) => setNewAccType(e.target.value as typeof newAccType)}
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
+              >
+                <option value="bank">Rekening Bank (CoA 1103)</option>
+                <option value="cash_drawer">Kas Laci Cabang (CoA 1101)</option>
+                <option value="cash_vault">Kas Brankas Pusat (CoA 1102)</option>
+                <option value="qris_settlement">Settlement QRIS / Ojol (CoA 1104)</option>
+              </select>
+              <input
+                value={newAccNumber}
+                onChange={(e) => setNewAccNumber(e.target.value)}
+                placeholder="Nomor Rekening / Info MDR (Opsional)"
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3.5 font-mono text-xs"
+              />
+              <input
+                type="number"
+                min={0}
+                value={newAccOpening || ""}
+                onChange={(e) => setNewAccOpening(Number(e.target.value))}
+                placeholder="Saldo Awal (Rp)"
+                className="h-10 w-full rounded-control border border-pastel-lavender bg-white px-3.5 text-xs font-bold tabular-nums"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-60"
+              >
+                Simpan Akun Keuangan
+              </button>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal Tambah Aset Tetap */}
+      <AnimatePresence>
+        {assetModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              onSubmit={handleCreateAsset}
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-md space-y-3.5 p-6"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-ink-primary">Catat Pembelian Aset Tetap</h3>
+                <button
+                  type="button"
+                  onClick={() => setAssetModalOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              <input
+                required
+                value={newAssetName}
+                onChange={(e) => setNewAssetName(e.target.value)}
+                placeholder="Nama Aset (Misal: Mesin Espresso / Chiller)"
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs"
+              />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                    Harga Perolehan (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={1000}
+                    required
+                    value={newAssetCost}
+                    onChange={(e) => setNewAssetCost(Number(e.target.value))}
+                    className="h-10 w-full rounded-control border border-pastel-lavender bg-white px-3 text-xs font-bold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                    Nilai Residu (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newAssetSalvage}
+                    onChange={(e) => setNewAssetSalvage(Number(e.target.value))}
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs tabular-nums"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                  Umur Ekonomis (Bulan)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={newAssetMonths}
+                  onChange={(e) => setNewAssetMonths(Number(e.target.value))}
+                  className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-60"
+              >
+                Simpan Aset Tetap (CoA 1301)
+              </button>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
+  );
+}

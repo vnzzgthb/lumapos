@@ -1,0 +1,520 @@
+# Product Requirements Document (PRD v4.0): LumaPOS — Universal UMKM Command Center & Omni-Mode POS (Standalone PostgreSQL 16 Edition)
+
+| Atribut Dokumen | Detail Spesifikasi |
+| :--- | :--- |
+| **Nama Produk** | **LumaPOS** — Platform Dashboard Pemilik & ERP Kasir UMKM Universal |
+| **Versi Dokumen** | **4.0 (Standalone PostgreSQL 16 Master Blueprint — Zero Cloud Lock-In)** |
+| **Status** | Production-Ready Full-Stack Specification (Antigravity & Engineering Ready) |
+| **Target Segmen** | UMKM Universal: Ritel/Minimarket, F&B/Kafe/Resto, Jasa (Bengkel, Salon, Laundry, Klinik), Grosir, & Bisnis Hybrid |
+| **Arsitektur Panel** | Dual-Dashboard Real-Time Terintegrasi (**Panel Pemilik `/owner`** & **Panel Kasir `/pos`**) |
+| **Arah Visual & Estetika** | **Soft Glassmorphic Bento Workspace** — **Dreamy Gen-Z Pastel Palette** (`#F4E7F8`, `#F2DDDC`, `#F6BCBA`, `#E3AADD`, `#C8A8E9`, `#C3C7F4`), **Anti-AI-Slop Standards**, & **60fps Silky Motion System** |
+| **Frontend Stack** | Next.js 15+ (App Router, Standalone Build, Port **`3200`**), TypeScript, Tailwind CSS, Framer Motion, TanStack Query v5, Zustand, Recharts, Decimal.js, Dexie.js (PWA Offline) |
+| **Backend & Database** | **PostgreSQL 16 Mandiri (`postgres:16-alpine`)**, Node `pg` Connection Pool, Native Google OAuth 2.0 (PKCE) + `jose` HttpOnly JWT, Native `LISTEN/NOTIFY` SSE Real-Time, Local Volume / Cloudflare R2 Storage |
+| **Standar Keamanan** | 5-Layer Zero-Trust: Native Google OAuth PKCE + Pre-Approved Email Whitelist + 6-Digit Shift PIN + MFA/Re-Auth + Device Kill Switch + PostgreSQL RLS (`SET LOCAL app.current_user_id`) |
+| **Deployment Target** | Self-Hosted VPS Docker Compose (`lumapos-db` + `lumapos-web` di `127.0.0.1:3200`) di balik Cloudflare Tunnel / Reverse Proxy (24/7 aktif, bebas *auto-pause*) |
+
+---
+
+## Daftar Isi
+1. [Visi Produk, Latar Belakang & Target Pengguna](#1-visi-produk-latar-belakang--target-pengguna)
+2. [Design System Terpadu: Glassmorphic Bento, 6 Warna Pastel & Standar Anti-Slop](#2-design-system-terpadu-glassmorphic-bento-6-warna-pastel--standar-anti-slop)
+3. [Motion & Smooth UI Animation System (60fps GPU-Accelerated)](#3-motion--smooth-ui-animation-system-60fps-gpu-accelerated)
+4. [Blueprint Visual Selaras: Panel Pemilik (`/owner`) & Panel Kasir (`/pos`)](#4-blueprint-visual-selaras-panel-pemilik-owner--panel-kasir-pos)
+5. [Arsitektur Frontend & API Next.js (Port 3200, State, Offline PWA & Thermal Printing)](#5-arsitektur-frontend--api-nextjs-port-3200-state-offline-pwa--thermal-printing)
+6. [Arsitektur Keamanan Zero-Trust 5 Lapis (Google OAuth 2.0 PKCE + JWT + PostgreSQL RLS)](#6-arsitektur-keamanan-zero-trust-5-lapis-google-oauth-20-pkce--jwt--postgresql-rls)
+7. [Spesifikasi Fungsional — Dashboard 1: Panel Kasir (Omni-Mode POS)](#7-spesifikasi-fungsional--dashboard-1-panel-kasir-omni-mode-pos)
+8. [Spesifikasi Fungsional — Dashboard 2: Panel Pemilik (Command Center & ERP)](#8-spesifikasi-fungsional--dashboard-2-panel-pemilik-command-center--erp)
+9. [Engine Perhitungan Bisnis & Akuntansi Otomatis (SAK EMKM)](#9-engine-perhitungan-bisnis--akuntansi-otomatis-sak-emkm)
+10. [Modul Pelaporan Komprehensif (23 Laporan Lengkap + Ekspor PDF/Excel/CSV)](#10-modul-pelaporan-komprehensif-23-laporan-lengkap--ekspor-pdfexcelcsv)
+11. [Arsitektur Backend PostgreSQL 16 Mandiri (51 Tabel, RLS, Trigger, 11 RPC & SSE Real-Time)](#11-arsitektur-backend-postgresql-16-mandiri-51-tabel-rls-trigger-11-rpc--sse-real-time)
+12. [Kontrak API, Deployment VPS Docker Compose, QA & Roadmap Bertahap](#12-kontrak-api-deployment-vps-docker-compose-qa--roadmap-bertahap)
+
+---
+
+## 1. Visi Produk, Latar Belakang & Target Pengguna
+
+### 1.1 Masalah yang Diselesaikan
+Pelaku UMKM modern menghadapi enam tantangan utama saat mulai berkembang dan mengadopsi sistem kasir digital:
+1. **Kebocoran Kas & Minimnya Pengawasan Real-Time:** Pemilik tidak dapat memantau kondisi laci kas, transaksi batal (*void*), diskon sepihak, atau penghapusan item keranjang sebelum bayar secara langsung.
+2. **Laba Semu Akibat HPP & MDR Tidak Akurat:** Omzet harian sering tidak mencerminkan laba riil karena HPP bahan baku/resep (BOM), ongkir pembelian (*landed cost*), potongan MDR QRIS/Ojol, serta penyusutan peralatan tidak terhitung otomatis.
+3. **Pembukuan & Operasional Terpisah:** Kasir, stok gudang, kasbon pelanggan, hutang supplier, dan pengambilan pribadi pemilik (*prive*) tercecer sehingga pemilik tidak memiliki laporan standar **SAK EMKM** untuk evaluasi maupun pengajuan kredit/KUR ke bank.
+4. **Keamanan Login Lemah:** Aplikasi kasir konvensional sering memakai kata sandi lemah atau akun bersama tanpa jejak audit permanen.
+5. **Ketergantungan Layanan Cloud Berbatas Kuota:** Layanan database cloud gratis kerap mem-pause database jika sepi 7 hari dan membatasi kapasitas penyimpanan atau jumlah proyek komersial.
+6. **Kualitas Antarmuka Kaku atau "AI Slop":** Software ERP lama terasa melelahkan mata, sementara antarmuka buatan asal-asalan kerap jatuh pada estetika *AI slop* (warna norak, emoji berlebihan, kontras buruk, dan ketidakselarasan antara layar kasir dan layar pemilik).
+
+### 1.2 Visi Produk
+Membangun satu platform web **full-stack mandiri** berbasis **Next.js + PostgreSQL 16** (aktif 24/7 di VPS Docker sendiri tanpa risiko *auto-pause*) dengan **bahasa desain tunggal yang sangat bersih, presisi, elegan, dan mulus** (*Soft Glassmorphic Bento + Dreamy Pastel Palette*) untuk dua ruang kerja yang terhubung secara real-time:
+* **Dashboard 1 — Panel Kasir (`/pos`):** Cepat, *touch-first*, fleksibel untuk semua model UMKM (Ritel, F&B, Jasa, Grosir), tahan putus internet (*Offline-First PWA*), beranimasi taktil halus, dan anti-kecurangan.
+* **Dashboard 2 — Panel Pemilik (`/owner`):** Pusat kendali finansial & ERP dengan komposisi Bento 3 baris yang lapang (5 KPI Cards, Spline Area Chart, Donut Chart, Live Transactions, Pastel Account Card Carousel, Product/Stock Watchlist, Diverging Cash Flow), pembukuan *double-entry* SAK EMKM otomatis, dan 23 laporan lengkap.
+
+### 1.3 Persona Pengguna & Target Metrik
+
+| Persona | Enum `staff_role` | Perangkat Utama | Fokus Harian |
+| :--- | :---: | :--- | :--- |
+| **Pemilik Usaha** | `owner` | Desktop / Laptop / Mobile Web | Pantau omzet & laba real-time, deteksi anomali/fraud, kelola multi-cabang, laporan SAK EMKM, kendali keamanan |
+| **Partner / Finance** | `co_owner_finance` | Desktop / Laptop | Rekonsiliasi bank & QRIS MDR, jurnal akuntansi, hutang/piutang, pajak PPh Final 0,5%, ekspor PDF/Excel |
+| **Manajer Cabang** | `outlet_manager` | Tablet / Desktop | Approval void/diskon terbatas, kelola shift & absensi cabang, stock opname & terima transfer stok |
+| **Kasir Lapangan** | `cashier` | Tablet POS / Layar Sentuh / PC | Checkout cepat ($\le 15$ detik), scan barcode, split bill/payment, cetak struk thermal/WA, mode offline |
+| **Staf Gudang** | `warehouse_staff` | Tablet / Desktop | Terima Purchase Order, transfer stok antar cabang, opname fisik & pantau kadaluarsa (tanpa akses HPP/Laba) |
+
+**Target Metrik Keberhasilan (KPI):**
+* Respons tambah item ke keranjang POS: **< 50 ms** (*Optimistic UI*).
+* Animasi transisi UI stabil pada **60 fps** (zero layout shift / CLS < 0.05).
+* Latensi kueri lokal Next.js $\leftrightarrow$ PostgreSQL 16 di VPS: **< 5 ms** (single-network Docker).
+* Sinkronisasi real-time Kasir $\leftrightarrow$ Pemilik via SSE (`LISTEN/NOTIFY`): **< 500 ms**.
+* Integritas akuntansi *double-entry*: **100% seimbang** ($\sum \text{Debit} = \sum \text{Kredit}$).
+* Isolasi keamanan data: **0 kebocoran** harga modal/HPP/Laba ke role `cashier` dan `warehouse_staff`.
+
+---
+
+## 2. Design System Terpadu: Glassmorphic Bento, 6 Warna Pastel & Standar Anti-Slop
+
+Seluruh antarmuka—baik **Dashboard Pemilik (`/owner`)**, **Dashboard Kasir (`/pos`)**, **Layar Login (`/login`)**, **Onboarding (`/onboarding`)**, **PIN Lock (`/pin-lock`)**, maupun **Struk Digital (`/receipt/[publicToken]`)**—wajib menggunakan **satu sumber token desain (*Single Design Token System*)** agar tidak ada satu pun elemen yang terlihat berbeda gaya.
+
+### 2.1 Palet Warna Inti (Exact 6 Dreamy Pastel Swatches)
+
+| Swatch | Kode Hex | Nama Token CSS | Karakter | Penggunaan Presisi di Owner & POS |
+| :---: | :---: | :--- | :--- | :--- |
+| **1** | `#F4E7F8` | `--pastel-lilac-cloud` | Lilac Mist | Latar *active sidebar/rail pill*, permukaan hover baris tabel, latar ikon KPI, lencana stok aman di POS |
+| **2** | `#F2DDDC` | `--pastel-rose-cream` | Rose Cream | Gradasi aurora sudut bawah, permukaan *soft warning* (stok menipis, mode offline, meja menunggu bayar) |
+| **3** | `#F6BCBA` | `--pastel-peach-coral` | Soft Coral Peach | Batang *Cash Outflow*, slice beban pada Donut Chart, lencana stok habis/kritis, ujung gradasi kartu rekening |
+| **4** | `#E3AADD` | `--pastel-orchid-pink` | Orchid Pink | Aksen gradasi kartu rekening & promo member VIP, slice kategori sekunder, aura tengah kanvas aurora |
+| **5** | `#C8A8E9` | `--pastel-dreamy-lavender` | Dreamy Lavender | **Identitas Utama (Primary):** Area fill Spline Chart, batang *Cash Inflow*, aksen fokus, badge proses aktif |
+| **6** | `#C3C7F4` | `--pastel-periwinkle-sky` | Periwinkle Sky | **Identitas Sekunder (Secondary):** Aurora glow atas, badge metode bayar digital/QRIS, ikon analitik & antrean jasa |
+
+### 2.2 Companion Functional Tokens (Keterbacaan WCAG 2.1 AA $\ge$ 4.5:1)
+
+| Peran Fungsional | Nilai Token | Penggunaan Wajib |
+| :--- | :--- | :--- |
+| **Primary Ink (Teks & Angka Utama)** | `#1F1D36` | Judul halaman, nominal rupiah besar, nama produk POS, isi sel tabel |
+| **Secondary Ink (Label & Meta)** | `#6B6885` | Subjudul sapaan, label KPI, timestamp, SKU, placeholder input |
+| **Muted Ink (Helper & Divider)** | `#9B96B3` | Label sumbu X/Y grafik, petunjuk shortcut keyboard (`F2`, `F8`), ikon pasif |
+| **Deep Violet (Active Stroke & Icon)** | `#7C5CBF` | Garis kurva Spline Chart, teks & ikon menu aktif, border fokus input, border kartu terpilih |
+| **Deep Periwinkle (Link & Info Ink)** | `#5B6AD0` | Tautan *"Lihat Semua"*, teks badge QRIS/Transfer, indikator status sinkronisasi |
+| **Primary CTA Gradient** | `linear-gradient(135deg, #7C5CBF 0%, #9E7BE0 55%, #C8A8E9 100%)` | Tombol aksi primer (*"Bayar Sekarang"*, *"Simpan"*, *"Buka Panel Kasir"*) dengan teks `#FFFFFF` |
+| **Account Card Visual Gradient** | `linear-gradient(135deg, #7C5CBF 0%, #C8A8E9 42%, #E3AADD 74%, #F6BCBA 100%)` | Kartu visual *Rekening Kas, Bank & Settlement* pada Panel Pemilik |
+| **Semantic Positive (`↑` / Lunas / Aman)** | Text `#168A68` \| Surface `#E9FBF4` \| Border `#BCEFD9` | Tren naik, transaksi masuk (`+ Rp85.000`), status `Live Sync`, status `Lunas` |
+| **Semantic Negative (`↓` / Void / Kritis)** | Text `#D64560` \| Surface `#FFF0F2` \| Border `#FAD0D8` | Tren turun, pengeluaran/refund (`- Rp25.000`), selisih kas minus, tombol *Kill Switch* |
+| **Semantic Warning (Pending / Low Stock)** | Text `#A65D2E` \| Surface `#FDF3EE` \| Border `#F2DDDC` | Stok di bawah ROP, antrean persetujuan pending, indikator `Offline Queue` |
+| **Glass App Shell (Bingkai Luar)** | `rgba(255, 255, 255, 0.74)` + `blur(24px)` | Bingkai aplikasi mengambang di atas kanvas aurora (`border: 1px solid rgba(255,255,255,0.92)`) |
+| **Frosted Bento Card (Kartu Konten)** | `rgba(255, 255, 255, 0.90)` | Permukaan kartu KPI, grafik, kartu produk POS, dan panel keranjang (`border: 1px solid rgba(244,231,248,0.95)`) |
+
+### 2.3 Standar Ketat Desain **Anti-AI-Slop** (Mandatory Engineering Guardrails)
+Aturan berikut **wajib dipatuhi 100%** oleh developer maupun AI (Antigravity) di setiap halaman:
+
+| Dimensi Desain | DILARANG KERAS (Anti-Slop Rules) | WAJIB DITERAPKAN (Craftsmanship Rules) |
+| :--- | :--- | :--- |
+| **Ikonografi & Emoji** | **Dilarang menggunakan emoji** sebagai ikon navigasi, judul kartu, atau tombol UI. | Gunakan 1 paket ikon tunggal **`lucide-react`** dengan ketebalan seragam `strokeWidth={1.75}` dan ukuran konsisten (`18px` sidebar, `20px` kartu KPI, `16px` inline). |
+| **Penggunaan Gradasi** | **Dilarang memakai *rainbow gradient text*** pada judul, **dilarang gradasi pada semua kartu**, dan **dilarang neon glow**. | Gradasi pastel hanya dipakai pada 3 tempat spesifik: **(1)** Latar kanvas aurora luar, **(2)** Kartu visual *Rekening Kas/Bank*, dan **(3)** Tombol CTA primer. Kartu data tetap putih bersih (`rgba(255,255,255,0.90)`). |
+| **Bayangan (*Elevation*)** | **Dilarang *drop shadow* hitam pekat/tebal** atau *glow* berwarna mencolok. | Gunakan *tinted ambient shadow* ultra-halus berbasis rona ungu tua (`rgba(124, 92, 191, 0.08)`) + *inner top hairline* `inset 0 1px 0 rgba(255,255,255,0.95)`. |
+| **Tipografi & Angka** | **Dilarang memakai >2 jenis font**, dilarang teks pudar di atas pastel, dilarang angka tanpa alignment tabular. | Wajib `Plus Jakarta Sans` (UI & Heading) + `JetBrains Mono` (SKU, Faktur, Struk). Semua angka rupiah & persentase wajib memakai `tabular-nums`. |
+| **Spasi & Kepadatan** | **Dilarang kartu penuh sesak**, dilarang padding acak, dilarang border ganda bertumpuk. | Patuhi **8pt Grid System** (`8px, 12px, 16px, 20px, 24px, 32px`). Setiap kartu Bento minimal `padding: 20px` dan jarak antar kartu `16px–20px`. |
+| **Bentuk & Radius** | **Dilarang mencampur sudut tajam (`2px`) dan bulat acak** dalam satu layar. | Gunakan **Concentric Radius System**: Outer Shell `28px`, Bento Card `20px`, Inner Tile `16px`, Tombol/Input `12px`, Search & Status Pill `9999px` (`rounded-full`). |
+| **Empty, Loading & Error** | **Dilarang spinner standar polos** atau halaman kosong bertuliskan *"No data"*. | Gunakan *Pastel Shimmer Skeleton* yang bentuknya 1:1 dengan kartu Bento asli, pesan informatif, dan tombol *Retry* jelas. |
+| **Kontrol Animasi** | **Dilarang *infinite floating***, *bounce* berlebihan, atau transisi lambat (`>500ms`) yang menghambat kasir. | Setiap gerakan memiliki tujuan fungsional (orientasi ruang, umpan balik sentuhan, atau konfirmasi transaksi) dengan durasi cepat dan fisika natural. |
+
+---
+
+## 3. Motion & Smooth UI Animation System (60fps GPU-Accelerated)
+
+### 3.1 Aturan Teknis Performa 60fps
+1. **GPU-Only Properties:** Hanya menganimasikan properti compositor (`transform`, `opacity`, `clip-path`) atau FLIP `layout` Framer Motion.
+2. **Durasi Responsif:**
+   * *Micro-feedback* (klik tombol, toggle, quantity step): **`120ms – 160ms`**.
+   * *UI Transition* (pindah tab, buka modal/drawer, tambah item keranjang): **`200ms – 280ms`**.
+   * *Data & Page Reveal* (stagger kartu Bento, grafik, angka KPI): **`320ms – 450ms`**.
+3. **Aksesibilitas & Mode Tablet Hemat GPU:** Menghormati `<MotionConfig reducedMotion="user">` dan menyediakan tombol **"Mode Ringan (`data-performance-mode="lite"`)"** di icon-rail kasir yang mematikan `backdrop-filter: blur` pada tablet spesifikasi rendah.
+
+### 3.2 Katalog Animasi Spesifik & Preset (`src/lib/motion/presets.ts`)
+
+| Komponen / Interaksi | Mekanisme Animasi | Konfigurasi Fisika / Easing |
+| :--- | :--- | :--- |
+| **Active Sidebar & Rail Pill** | *Shared Layout Slide* (`layoutId`) | `spring: { stiffness: 420, damping: 34, mass: 0.8 }` |
+| **Bento Grid Entrance** | *Subtle Staggered Fade-Up* (`y: 10 -> 0`) | `staggerChildren: 0.04`, `duration: 0.34`, `ease: [0.22, 1, 0.36, 1]` |
+| **Angka KPI & Total Keranjang** | *Smooth Rolling Counter* (`AnimatedNumber`) | `duration: 0.36`, `tabular-nums` |
+| **Kartu Produk POS (Tap)** | *Tactile Micro-Press* | `whileTap: { scale: 0.97 }`, `stiffness: 550, damping: 32` |
+| **Item Masuk/Keluar Keranjang** | `AnimatePresence` + `layout` shift | `spring: { stiffness: 460, damping: 36 }` |
+| **Modal Bayar & Editor** | *Glass Backdrop Fade* + *Scale Up* (`0.96 -> 1`) | `duration: 0.22`, `ease: [0.22, 1, 0.36, 1]` |
+| **Salah Input 6-Digit PIN** | *Subtle Horizontal Shake* (`x: [0,-8,8,-5,5,0]`) | `duration: 0.32`, warna indikator berubah ke `#D64560` |
+| **Grafik (Spline, Donut, Bar)** | *Smooth SVG Path & Bar Reveal* | `duration: 0.45`, `ease: [0.22, 1, 0.36, 1]` |
+
+---
+
+## 4. Blueprint Visual Selaras: Panel Pemilik (`/owner`) & Panel Kasir (`/pos`)
+
+Kedua dashboard berbagi **`.aurora-pastel-canvas`**, **`.glass-app-shell` (`rounded-[28px]`)**, **`.bento-card` (`rounded-[20px]`)**, **tipografi**, **ikon `lucide-react`**, dan **preset animasi** yang identik 100%.
+
+### 4.1 Tata Letak Dashboard 2 — Panel Pemilik (`/owner`)
+* **Sidebar Kiri (236px):** Logo `LumaPOS`, 10 menu navigasi utama (`Overview`, `Produk & BOM`, `Stok & Opname`, `Pembelian (PO)`, `Kas & Keuangan`, `Akuntansi`, `Laporan (23)`, `CRM & Promo`, `SDM & Cabang`, `Security Hub` dengan badge angka approval), kartu status *Operasional POS Live* + CTA *"Buka Panel Kasir"*, serta profil pemilik di pojok kiri bawah.
+* **Top Bar:** Judul halaman & subjudul dinamis, Global Search Pill, *Outlet Switcher*, lonceng notifikasi approval, dan pemilih rentang tanggal.
+* **Baris 1 (5 Kartu KPI):** Total Saldo Kas & Bank, Total Omzet Bersih, Total HPP & OPEX, Laba Bersih (Net), dan Arus Kas Bersih lengkap dengan tren persentase periode sebelumnya.
+* **Baris 2 (Grid 3 Kolom 5:4:3):** *Omzet & Laba Overview* (Spline Area Chart), *Komposisi Biaya & Kategori* (Pastel Donut Chart), dan *Transaksi Live* (update real-time via SSE `/api/events`).
+* **Baris 3 (Grid 3 Kolom 4:4:4):** *Rekening & Kas Carousel* (kartu gradasi pastel + tombol `+ Tambah`), *Produk Terlaris & Watchlist Stok Kritis*, serta *Arus Kas Masuk vs Keluar* (Diverging Bar Chart).
+
+### 4.2 Tata Letak Dashboard 1 — Panel Kasir (`/pos`)
+* **76px Mini Icon-Rail Sidebar:** 7 rute operasional (`Kasir POS`, `Shift & Blind Closing`, `Meja F&B`, `KDS Dapur Live`, `Job Board Jasa`, `Riwayat & Void`, `Kasbon & Cicilan`), tombol *Mode Performa Hemat GPU*, tautan balik ke Panel Pemilik, dan tombol *Kunci Layar PIN*.
+* **Split-Pane 65/35:**
+  * **Sisi Kiri (65%):** Input scan barcode/cari (`F2`), indikator pil status koneksi (`Live Sync` / `Offline Queue`), pil filter kategori beranimasi `layoutId`, grid kartu produk 4:3 ber-lencana stok pastel & badge qty terpilih, serta bar shortcut keyboard (`F2`, `F4`, `F8`, `Esc`).
+  * **Sisi Kanan (35%):** Segmented control tipe pesanan (`Ritel / Dine-In / Ojol / Jasa`), pemilih Member (`F6`), daftar item keranjang dengan tombol `+/-` ramah sentuh, tombol Promo & Hold (`F4`), kalkulasi presisi `Decimal.js`, dan tombol CTA gradient **`Bayar Sekarang (F8)`**.
+
+---
+
+## 5. Arsitektur Frontend & API Next.js (Port 3200, State, Offline PWA & Thermal Printing)
+
+### 5.1 Diagram Arsitektur Full-Stack Mandiri (Zero Third-Party Cloud Lock-In)
+
+```mermaid
+flowchart TB
+    subgraph ClientLayer["Browser / Tablet POS (Next.js App Router — Port 3200)"]
+        OwnerUI["Dashboard Pemilik (/owner/*)\nGlassmorphic Bento + 23 Laporan"]
+        CashierUI["Dashboard Kasir (/pos/*)\nOmni-Mode POS + Thermal ESC/POS"]
+        OfflineDB["Offline Engine (IndexedDB Dexie.js)\nUUID Idempotency Queue"]
+        SSEClient["Real-Time Hook (useRealtimeSync)\nNative EventSource (/api/events)"]
+    end
+
+    subgraph NextServer["Next.js Standalone Server (Docker: lumapos-web, 512M RAM)"]
+        EdgeMW["Edge Middleware (src/middleware.ts)\nVerify HS256 JWT Cookie + RBAC Guard"]
+        AuthAPI["Native Google OAuth 2.0 PKCE\n/api/auth/google & /callback"]
+        BizAPI["Backend REST API Routes\n/api/pos/*, /api/owner/*, /api/receipt/*"]
+        ExportAPI["Export Engine\n/api/exports/pdf & /excel"]
+        SSEServer["SSE Stream Endpoint\n/api/events (LISTEN lumapos_events)"]
+        PgPool["Node pg Pool (src/lib/db/pool.ts)\nwithUserDbContext (SET LOCAL app.current_user_id)"]
+    end
+
+    subgraph PostgresDocker["PostgreSQL 16 Container (Docker: lumapos-db, 256M RAM)"]
+        PgDB[("51 Tables + Strict RLS\n29 SAK EMKM CoA + 11 ACID RPCs\nImmutable Audit + NOTIFY Triggers")]
+        LocalVol["Docker Volume /app/uploads\n(atau Cloudflare R2 Opsional)"]
+    end
+
+    OwnerUI --> EdgeMW
+    CashierUI <--> OfflineDB
+    CashierUI --> EdgeMW
+    EdgeMW --> AuthAPI
+    EdgeMW --> BizAPI
+    EdgeMW --> ExportAPI
+    AuthAPI --> PgPool
+    BizAPI --> PgPool
+    PgPool --> PgDB
+    PgDB -.->|"pg_notify('lumapos_events')"| SSEServer
+    SSEServer -.->|"Server-Sent Events (<500ms)"| SSEClient
+    SSEClient --> OwnerUI
+    SSEClient --> CashierUI
+    BizAPI --> LocalVol
+```
+
+### 5.2 Struktur Direktori Proyek (`lumapos-postgres-app` — 71 File Terstruktur)
+
+```text
+lumapos-postgres-app/
+├── Dockerfile                              # Multi-stage Node 20 Alpine Standalone
+├── docker-compose.yml                      # lumapos-db (postgres:16-alpine) + lumapos-web (127.0.0.1:3200:3000)
+├── .env.example                            # DATABASE_URL, AUTH_SECRET, GOOGLE_CLIENT_ID/SECRET, Port 3200
+├── .gitignore                              # Melindungi node_modules, .next, .env.local
+├── next.config.ts                          # output: "standalone" + HTTP Security Headers
+├── package.json                            # next dev -p 3200 | pg, jose, decimal.js, dexie, framer-motion
+└── src/
+    ├── middleware.ts                       # Edge JWT Verification (lumapos_session) + RBAC Guard (/owner vs /pos)
+    ├── app/
+    │   ├── (auth)/
+    │   │   ├── login/page.tsx              # Login Google OAuth 2.0 PKCE (/api/auth/google)
+    │   │   ├── onboarding/page.tsx         # [Tahap 5] Wizard Setup Bisnis, Outlet & Akun Kas Awal
+    │   │   └── pin-lock/page.tsx           # Layar Kunci 6-Digit Shift PIN (/api/pos/pin)
+    │   ├── receipt/[publicToken]/page.tsx  # Struk Digital Publik (WhatsApp Share Link)
+    │   ├── (pos)/pos/                      # === DASHBOARD 1: PANEL KASIR (7 Modul) ===
+    │   │   ├── layout.tsx                  # Glass Shell + 76px Icon Rail + Performance Mode Toggle
+    │   │   ├── page.tsx                    # Mesin Kasir Omni-Mode (65/35 Split-Pane)
+    │   │   ├── shift/page.tsx              # Buka Shift (GPS/Selfie), Petty Cash, Cash Drop, Blind Closing
+    │   │   ├── tables/page.tsx             # Denah Meja Visual F&B (Buka/Pindah/Gabung/Bill)
+    │   │   ├── kds/page.tsx                # Kitchen Display System (Bar & Dapur Live)
+    │   │   ├── jobs/page.tsx               # Kanban Job Board Jasa (Staf, Komisi, Notif WA)
+    │   │   ├── history/page.tsx            # Riwayat Shift, Reprint Watermark & Ajukan Void
+    │   │   └── receivables/page.tsx        # Kasbon & Cicilan Piutang Pelanggan
+    │   ├── (owner)/owner/                  # === DASHBOARD 2: PANEL PEMILIK (10 Modul) ===
+    │   │   ├── layout.tsx                  # Glass Shell + 236px Sidebar + Top Bar + Badge Approval
+    │   │   ├── page.tsx                    # Executive Bento Overview (5 KPI + 2 Row Charts/Widgets)
+    │   │   ├── products/page.tsx           # Master Produk, Varian, Grosir, UoM & Kalkulator BOM/HPP
+    │   │   ├── inventory/page.tsx          # Saldo Stok, Batch Expiry FIFO, Transfer & Stock Opname
+    │   │   ├── purchases/page.tsx          # Purchase Order, Alokasi Landed Cost & Supplier
+    │   │   ├── finance/page.tsx            # Multi-Kas, Transfer/QRIS, OPEX, Prive/Modal, Aset & AP
+    │   │   ├── accounting/page.tsx         # 29 CoA, Laba Rugi, Neraca, Arus Kas, Jurnal & PPh 0,5%
+    │   │   ├── reports/page.tsx            # Pusat 23 Laporan + Ekspor CSV, Excel Formula & PDF
+    │   │   ├── crm/page.tsx                # Segmentasi RFM, Loyalti Poin, Limit Kasbon & Voucher
+    │   │   ├── staff/page.tsx              # Google Email Whitelist, RBAC, Absensi/Gaji & Multi-Cabang
+    │   │   └── security/page.tsx           # Remote Approval, Kill Switch, Immutable Audit & Cart Audit
+    │   └── api/                            # === BACKEND POSTGRESQL 16 API ROUTES ===
+    │       ├── auth/google/route.ts        # Redirect Google OAuth 2.0 + PKCE S256 Challenge
+    │       ├── auth/google/callback/route.ts # Token Exchange -> app_users -> Whitelist -> JWT Cookie
+    │       ├── auth/logout/route.ts        # Hapus Cookie Sesi
+    │       ├── pos/catalog/route.ts        # GET -> public.get_pos_catalog()
+    │       ├── pos/checkout/route.ts       # POST -> public.process_pos_checkout()
+    │       ├── pos/shift/route.ts          # POST -> open_cashier_shift() / close_shift_blind()
+    │       ├── pos/pin/route.ts            # POST -> public.verify_shift_pin()
+    │       ├── owner/overview/route.ts     # GET -> public.get_owner_dashboard_overview()
+    │       ├── owner/accounting/route.ts   # GET -> public.get_financial_statements()
+    │       ├── receipt/[publicToken]/route.ts # GET -> public.get_public_receipt()
+    │       ├── events/route.ts             # GET -> SSE Stream (PostgreSQL LISTEN lumapos_events)
+    │       ├── exports/excel/route.ts      # POST -> SpreadsheetML Excel berformula =SUM()
+    │       ├── exports/pdf/route.ts        # POST -> Dokumen Printable SAK EMKM Siap Bank
+    │       └── health/route.ts             # GET -> Verifikasi SELECT 1 PostgreSQL (Docker Healthcheck)
+    ├── lib/
+    │   ├── db/pool.ts                      # Node pg Pool + withUserDbContext() RLS Injector
+    │   ├── auth/session.ts                 # HS256 JWT Sign/Verify via jose
+    │   ├── api/client.ts                   # Typed Frontend Fetch Wrapper (lumaposApi)
+    │   ├── offline/dexieDb.ts              # IndexedDB Offline Queue + UUID Idempotency
+    │   ├── calculators/posMath.ts          # Pure Decimal.js POS Calculator
+    │   ├── printing/escposBuilder.ts       # ESC/POS 58mm/80mm + Cash Drawer Kick
+    │   ├── exports/reportExporter.ts       # CSV UTF-8 BOM & Excel Formula Builder
+    │   └── motion/presets.ts               # Silky Easing & Spring Presets
+    ├── hooks/useRealtimeSync.ts            # EventSource Listener (/api/events) + Kill Switch
+    └── stores/                             # Zustand Stores (Cart, Shift, Operations, Finance, Admin)
+```
+
+### 5.3 Offline-First PWA & Cetak Struk 3 Jalur
+* **Offline Queue (`Dexie.js`):** Saat internet kasir putus, transaksi tunai/kasbon disimpan lokal di IndexedDB lengkap dengan `idempotency_key` (UUID v4) dan nomor referensi sementara (`OFF-XXXXXX`). Saat koneksi pulih, antrean disinkronkan secara FIFO ke `POST /api/pos/checkout` tanpa risiko transaksi ganda.
+* **Cetak Struk Thermal 3 Jalur:** (1) WebUSB / WebBluetooth ESC-POS 58mm/80mm + *cash drawer kick* (`\x1B\x70\x00\x19\xFA`); (2) Browser Native Print (`@page 58mm`); (3) Struk Digital publik `/receipt/[publicToken]` untuk dibagikan via WhatsApp.
+
+---
+
+## 6. Arsitektur Keamanan Zero-Trust 5 Lapis (Google OAuth 2.0 PKCE + JWT + PostgreSQL RLS)
+
+### 6.1 Pertahanan 5 Lapis Mandiri
+1. **Layer 1 — Native Google OAuth 2.0 (PKCE S256) & HttpOnly JWT Cookie:**
+   * Login 100% menggunakan akun Google terverifikasi melalui `/api/auth/google` (mengirim `state` CSRF + `code_challenge` SHA-256) dan `/api/auth/google/callback` tanpa password lokal lemah.
+   * Token sesi ditandatangani dengan `HS256` (`AUTH_SECRET` $\ge$ 32 karakter) via library **`jose`** dan disimpan pada cookie `lumapos_session` bertanda `HttpOnly`, `Secure` (di produksi), `SameSite=Lax`.
+2. **Layer 2 — Strict Pre-Approved Email Whitelist (`staff_invitations`):**
+   * Staf baru hanya dapat bergabung ke sebuah bisnis jika email Google-nya telah didaftarkan Pemilik pada tabel `staff_invitations`.
+   * Saat login pertama kali, *upsert* ke `public.app_users` otomatis memicu trigger PostgreSQL `trg_app_users_sync_profile` yang menyinkronkan `users_profile` dan mengaktifkan keanggotaan di `staff_memberships`.
+3. **Layer 3 — Step-Up Authentication (Shift PIN Kasir & Owner Re-Auth):**
+   * **Kasir:** 6-digit personal **Shift PIN** (hash `bcrypt` via `pgcrypto`), diverifikasi server-side lewat `POST /api/pos/pin` $\rightarrow$ `public.verify_shift_pin()`. Salah input 5 kali mengunci akun selama 15 menit dan mencatat alert ke `audit_logs`.
+   * **Pemilik:** Verifikasi sesi segar / konfirmasi ulang untuk aksi berisiko tinggi (hapus cabang, ubah CoA/rekening, cabut akses perangkat, ekspor penuh).
+4. **Layer 4 — Session Governance, Geofencing & Remote Kill Switch:**
+   * Setiap login tercatat pada `active_sessions` (device name, IP, user agent).
+   * Kebijakan *Single Active Shift* per kasir (`UNIQUE INDEX` parsial `WHERE status = 'open'`), *Auto-Lock Idle*, validasi **Geofencing GPS (Haversine)** di `open_cashier_shift()`, serta **Remote Kill Switch** yang mengubah `is_revoked = TRUE` lalu memicu `pg_notify` $\rightarrow$ SSE `/api/events` agar perangkat kasir langsung logout dalam $< 1$ detik.
+5. **Layer 5 — PostgreSQL RLS Transaction Context (`withUserDbContext`) & Immutable Audit:**
+   * Setiap API route privat menjalankan kueri di dalam transaksi:
+     ```sql
+     BEGIN;
+     SELECT set_config('app.current_user_id', '<user_uuid>', TRUE);
+     -- Kueri/RPC dieksekusi dengan isolasi RLS penuh
+     COMMIT;
+     ```
+   * Seluruh **51 tabel** memiliki RLS aktif yang membaca `public.current_app_user_id()`. Harga modal dan HPP diisolasi mutlak pada tabel `order_financial_metrics` dan `inventory_balances` (kasir hanya mengakses katalog lewat `get_pos_catalog()` yang bebas kolom `avg_cost`).
+   * Tabel `audit_logs` bersifat *append-only* (trigger menolak `UPDATE` dan `DELETE`).
+
+### 6.2 Matriks Hak Akses (RBAC)
+
+| Modul & Aksi | `owner` | `co_owner_finance` | `outlet_manager` | `cashier` | `warehouse_staff` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| POS Penjualan, Hold, Split Bill & Struk | Penuh | Baca | Cabang Sendiri | Cabang Sendiri | Tidak Ada |
+| Diskon Manual | Tanpa Batas | Tidak Ada | Limit Tinggi | Limit Terbatas | Tidak Ada |
+| Void / Refund Transaksi | Approve & Eksekusi | Baca | Approve (Limit) | Request Only | Tidak Ada |
+| Buka/Tutup Shift & Petty Cash | Penuh | Baca | Cabang Sendiri | Shift Pribadi | Tidak Ada |
+| Lihat Ekspektasi Kas (Sebelum Closing) | Penuh | Penuh | Opsional | **Diblokir Total** | Tidak Ada |
+| Lihat/Ubah Harga Modal (HPP) & Laba | Penuh | Penuh | Opsional (Default: Tidak) | **Diblokir Total** | **Diblokir Total** |
+| Kelola Produk, Harga Jual & Resep BOM | Penuh | Baca | Cabang Sendiri | **Diblokir** | Baca Saja |
+| PO, Terima Barang, Transfer & Opname | Penuh | Approve PO | Cabang Sendiri | Tidak Ada | Penuh |
+| Kas/Bank, OPEX, AP/AR, Aset & Prive | Penuh | Penuh | OPEX Cabang | Cicilan Kasbon | Tidak Ada |
+| Jurnal, Laba Rugi, Neraca, Arus Kas | Penuh | Penuh | **Diblokir Total** | **Diblokir Total** | **Diblokir Total** |
+| Security Center, Undang Staf & Kill Switch | Penuh | Baca Audit | Jadwal Cabang | Tidak Ada | Tidak Ada |
+
+---
+
+## 7. Spesifikasi Fungsional — Dashboard 1: Panel Kasir (Omni-Mode POS)
+
+1. **Mesin Kasir Omni-Mode (`/pos`):**
+   * **Ritel & Grosir:** Scan barcode, harga grosir bertingkat (*Tiered Pricing*), konversi multi-satuan (`Pcs/Pack/Karton`), dan kuantitas desimal timbangan.
+   * **F&B:** Tipe pesanan (*Dine-In, Takeaway, Delivery, Ojol* dengan harga markup), *Modifiers/Add-Ons*, catatan dapur, dan integrasi **Denah Meja (`/pos/tables`)** serta **KDS Dapur (`/pos/kds`)**.
+   * **Jasa:** Penugasan mekanik/kapster/terapis per item untuk komisi otomatis, data objek layanan, dan **Job Board Kanban (`/pos/jobs`)** + notifikasi selesai ke WhatsApp.
+   * **Pembayaran & Keranjang:** *Hold Order (`F4`)*, *Split Bill*, *Multi & Split Payment* (Tunai, QRIS + MDR, Transfer, EDC, Voucher, Kasbon), kalkulasi pajak PPN/PB1 inklusif/eksklusif, *Service Charge*, dan pembulatan otomatis.
+2. **Shift & Blind Closing (`/pos/shift`):**
+   * Buka shift dengan kalkulator pecahan uang Rupiah, validasi GPS geofence, dan unggah foto *selfie check-in*.
+   * Mutasi *Petty Cash* & *Cash Drop* lengkap dengan kategori CoA dan foto nota.
+   * **Blind Closing:** Saldo ekspektasi sistem (`expected_cash`) bernilai `NULL` selama shift terbuka; selisih kas (*Cash Variance*) baru dihitung & dijurnal otomatis saat shift difinalisasi.
+3. **Riwayat, Reprint & Void (`/pos/history`) & Kasbon (`/pos/receivables`):**
+   * Cetak ulang struk otomatis ber-watermark `*** COPY CETAK ULANG KE-X ***`.
+   * Pengajuan Void/Refund dengan disposisi stok (*Restock* vs *Write-Off/Waste*) yang masuk ke *Remote Approval* Pemilik.
+   * Penerimaan pembayaran cicilan kasbon sebagian/lunas serta tombol pengingat tagihan via WhatsApp.
+
+---
+
+## 8. Spesifikasi Fungsional — Dashboard 2: Panel Pemilik (Command Center & ERP)
+
+1. **Executive Bento Overview (`/owner`):** 5 KPI real-time, *Spline Area Chart* Omzet/Laba, *Donut Chart* Kategori, *Transaksi Live*, *Rekening & Kas Carousel*, *Watchlist Produk Terlaris/Stok Kritis*, dan *Diverging Cash Flow Bars*.
+2. **Produk, Grosir, UoM & BOM (`/owner/products`):** Master produk multi-tipe (`single`, `variant`, `bundle`, `service`), harga channel Ojol, harga grosir bertingkat, konversi multi-satuan, serta editor **Resep BOM** dengan kalkulasi HPP & GPM% real-time.
+3. **Inventaris, FIFO & Opname (`/owner/inventory`):** Valuasi aset persediaan (CoA `1201`), peringatan stok kritis ROP & batch H-30 kedaluwarsa, **Transfer Stok Antar Cabang** (*Draft $\rightarrow$ In-Transit $\rightarrow$ Received*), dan **Stock Opname** dengan jurnal penyesuaian otomatis.
+4. **Pembelian & Supplier (`/owner/purchases`):** Direktori supplier, pembuatan PO tunai/kredit, dan penerimaan barang dengan **Alokasi Landed Cost Proporsional** (ongkir kargo masuk ke HPP *Moving Average* & lapisan *FIFO Batch*).
+5. **Keuangan Multi-Kas (`/owner/finance`):** Pengelolaan Kas Laci, Brankas, Bank, Settlement QRIS/Ojol, Transfer/Pencairan antar kas, OPEX berulang, pemisahan **Prive (`3102`)** & **Modal (`3101`)**, **Aset Tetap** + penyusutan garis lurus bulanan, serta pelunasan Hutang Supplier (AP `2101`).
+6. **Akuntansi SAK EMKM (`/owner/accounting`):** Laporan Laba Rugi, Neraca & Perubahan Modal (verifikasi seimbang), Arus Kas 3 Aktivitas, Neraca Saldo 29 CoA, Jurnal Umum + Input Jurnal Penyesuaian Manual bervalidasi seimbang, dan Kartu Hitung **PPh Final 0,5% (PP 55/2022)**.
+7. **Pusat 23 Laporan (`/owner/reports`):** Filter kategori, pratinjau langsung, dan ekspor 1-klik ke **CSV**, **Excel berformula `=SUM()`**, serta **PDF Siap Bank/KUR**.
+8. **CRM & Promo (`/owner/crm`), SDM & Cabang (`/owner/staff`), dan Security Hub (`/owner/security`):** Segmentasi pelanggan RFM + retensi WA, manajemen voucher, Google Email Whitelist staf, rekap absensi/komisi/gaji, multi-cabang geofencing, *Remote Approval Queue*, *Active Devices Kill Switch*, *Immutable Audit Trail Diff*, dan *Pre-Payment Cart Cancellation Audit*.
+
+---
+
+## 9. Engine Perhitungan Bisnis & Akuntansi Otomatis (SAK EMKM)
+
+> **Aturan Presisi PostgreSQL:** Seluruh nominal uang wajib bertipe **`NUMERIC(18, 2)`**; kuantitas stok, takaran BOM, dan HPP satuan kecil bertipe **`NUMERIC(18, 4)`**. Di sisi frontend wajib menggunakan **`Decimal.js`**.
+
+### 9.1 12 Rumus Matematis Inti
+1. **Penjualan Bersih:** $\text{Net Sales} = \text{Gross Sales} - \text{Diskon Item} - \text{Diskon Keranjang} - \text{Retur/Void}$
+2. **HPP Moving Average:** $\text{HPP}_{\text{baru}} = \frac{(\text{Stok}_{\text{lama}} \times \text{HPP}_{\text{lama}}) + (\text{Qty}_{\text{masuk}} \times \text{Harga Beli Nett} + \text{Alokasi Landed Cost})}{\text{Stok}_{\text{lama}} + \text{Qty}_{\text{masuk}}}$
+3. **HPP FIFO (per Batch):** $\text{Total HPP} = \sum_{j=1}^{k} (q_j \times \text{Unit Cost Batch}_j)$ dengan $\sum q_j = Q_{\text{terjual}}$
+4. **HPP Resep / BOM:** $\text{HPP Menu} = \sum_{i=1}^{n} \left(\frac{\text{Takaran}_i}{\text{Yield Factor}_i} \times \text{HPP Satuan}_i\right) + \sum \text{Biaya Kemasan}$
+5. **Laba Kotor & GPM:** $\text{Gross Profit} = \text{Net Sales} - \text{Total HPP}$, $\text{GPM (\%)} = (\text{Gross Profit} / \text{Net Sales}) \times 100\%$
+6. **Laba Bersih & NPM:** $\text{Net Profit} = \text{Gross Profit} + \text{Pendapatan Lain} - \text{OPEX} - \text{MDR/Komisi} - \text{Penyusutan} - \text{Selisih Stok/Kas} - \text{Pajak}$
+7. **Cash Variance (Blind Closing):** $\text{Ekspektasi} = \text{Modal Awal} + \text{Sales Tunai} + \text{Cicilan AR Tunai} + \text{Kas Masuk} - \text{Kas Keluar/Drop} - \text{Refund Tunai}$; $\text{Variance} = \text{Fisik Kasir} - \text{Ekspektasi}$
+8. **Break-Even Point:** $\text{BEP (Rp)} = \frac{\text{Fixed OPEX + Penyusutan}}{\text{GPM (\%)}}$
+9. **Inventory Turnover & DIO:** $\text{Turnover} = \frac{\text{Total HPP}}{\text{Rata-rata Persediaan}}$, $\text{DIO} = \frac{\text{Hari Periode}}{\text{Turnover}}$
+10. **Cash Runway:** $\text{Runway (Bulan)} = \frac{\text{Total Saldo Kas \& Bank Likuid}}{\text{Rata-rata OPEX Bulanan}}$
+11. **Penyusutan Garis Lurus:** $\text{Penyusutan Bulanan} = \frac{\text{Harga Perolehan} - \text{Nilai Residu}}{\text{Umur Ekonomis (Bulan)}}$
+12. **PPh Final UMKM 0,5% (PP 55/2022):** Orang Pribadi bebas pajak hingga akumulasi omzet bruto Rp500.000.000/tahun, selebihnya $\times 0{,}5\%$; Badan Usaha (CV/PT Perorangan) $\times 0{,}5\%$ sejak rupiah pertama.
+
+### 9.2 Chart of Accounts (CoA) Standar SAK EMKM (29 Akun Baku)
+
+| Kode | Nama Akun | Kategori | Saldo Normal |
+| :---: | :--- | :--- | :---: |
+| `1101` | Kas Laci Cabang | Aset Lancar | Debit |
+| `1102` | Kas Brankas Pusat | Aset Lancar | Debit |
+| `1103` | Rekening Bank Operasional | Aset Lancar | Debit |
+| `1104` | Piutang Settlement (QRIS / EDC / Ojol) | Aset Lancar | Debit |
+| `1105` | Piutang Usaha / Kasbon Pelanggan | Aset Lancar | Debit |
+| `1201` | Persediaan Barang Dagang & Bahan Baku | Aset Lancar | Debit |
+| `1301` | Aset Tetap (Peralatan, Mesin, Kendaraan) | Aset Tetap | Debit |
+| `1309` | Akumulasi Penyusutan Aset Tetap | Kontra Aset | Kredit |
+| `2101` | Hutang Usaha (Supplier) | Kewajiban Lancar | Kredit |
+| `2102` | Hutang Pajak (PPN / PB1 Keluaran) | Kewajiban Lancar | Kredit |
+| `2103` | Hutang Service Charge & Komisi Staf | Kewajiban Lancar | Kredit |
+| `2104` | Hutang PPh Final UMKM (0,5%) | Kewajiban Lancar | Kredit |
+| `3101` | Modal Disetor Pemilik | Ekuitas | Kredit |
+| `3102` | Prive / Pengambilan Pribadi Pemilik | Kontra Ekuitas | Debit |
+| `3103` | Laba Ditahan (*Retained Earnings*) | Ekuitas | Kredit |
+| `4101` | Pendapatan Penjualan (Produk & Jasa) | Pendapatan | Kredit |
+| `4102` | Diskon & Potongan Penjualan | Kontra Pendapatan | Debit |
+| `4103` | Retur & Void Penjualan | Kontra Pendapatan | Debit |
+| `4201` | Pendapatan Lain-Lain (Surplus Kas/Stok/Pembulatan+) | Pendapatan Lain | Kredit |
+| `5101` | Harga Pokok Penjualan (HPP / COGS) | Beban Pokok | Debit |
+| `6101` | Beban Gaji & Komisi Staf | Beban Operasional | Debit |
+| `6102` | Beban Sewa Tempat | Beban Operasional | Debit |
+| `6103` | Beban Listrik, Air & Internet | Beban Operasional | Debit |
+| `6104` | Beban Pemasaran & Iklan | Beban Operasional | Debit |
+| `6105` | Beban MDR & Komisi Platform (QRIS/Ojol) | Beban Operasional | Debit |
+| `6106` | Beban Penyusutan Aset Tetap | Beban Operasional | Debit |
+| `6107` | Beban Kerugian Stok / Waste / Opname | Beban Operasional | Debit |
+| `6108` | Beban Selisih Kas & Pembulatan- | Beban Operasional | Debit |
+| `6201` | Beban Pajak Penghasilan (PPh Final) | Beban Pajak | Debit |
+
+### 9.3 Mapping 16 Jurnal Otomatis (Double-Entry Accounting)
+
+| Kejadian Bisnis (*Trigger Event*) | Entri Debit (Dr) | Entri Kredit (Cr) |
+| :--- | :--- | :--- |
+| **1. Penjualan Tunai (+ Diskon, Pajak, Pembulatan)** | `1101` Kas Laci; `4102` Diskon; `6108` Pembulatan- | `4101` Pendapatan; `2102` Pajak; `4201` Pembulatan+ |
+| **2. Pengakuan HPP (Otomatis saat POS)** | `5101` Harga Pokok Penjualan (HPP) | `1201` Persediaan Barang/Bahan |
+| **3. Penjualan QRIS / Ojol (+ MDR/Komisi)** | `1104` Piutang Settlement (Nett); `6105` Beban MDR | `4101` Pendapatan; `2102` Pajak *(bila ada)* |
+| **4. Pencairan Settlement ke Rekening Bank** | `1103` Rekening Bank Operasional | `1104` Piutang Settlement |
+| **5. Penjualan Kasbon (Piutang Usaha)** | `1105` Piutang Usaha / Kasbon | `4101` Pendapatan; `2102` Pajak *(bila ada)* |
+| **6. Pembayaran Cicilan Kasbon** | `1101` Kas Laci / `1103` Bank | `1105` Piutang Usaha / Kasbon |
+| **7. Void/Retur — Layak Jual (Restock)** | `4103` Retur; `2102` Pajak; `1201` Persediaan | `1101` Kas / `1103` Bank; `5101` HPP |
+| **8. Void/Retur — Barang Rusak (Write-Off)** | `4103` Retur; `2102` Pajak; `6107` Kerugian Stok | `1101` Kas / `1103` Bank; `5101` HPP |
+| **9. Terima Barang PO (Tunai / Kredit)** | `1201` Persediaan (+ Alokasi Landed Cost) | `1103` Bank *(Tunai)* / `2101` Hutang Usaha *(Kredit)* |
+| **10. Pelunasan Hutang Supplier** | `2101` Hutang Usaha | `1103` Rekening Bank / `1102` Kas Brankas |
+| **11. Biaya Operasional (OPEX) / Petty Cash** | `6101`–`6104` Akun Beban Terkait | `1101` Kas Laci / `1103` Bank |
+| **12. Selisih Kas Shift Minus (Shortage)** | `6108` Beban Selisih Kas | `1101` Kas Laci *(jika surplus: Dr `1101`, Cr `4201`)* |
+| **13. Selisih Stock Opname Minus (Hilang)** | `6107` Beban Kerugian Stok / Opname | `1201` Persediaan *(jika surplus: Dr `1201`, Cr `4201`)* |
+| **14. Penyusutan Aset Bulanan (Cron)** | `6106` Beban Penyusutan Aset | `1309` Akumulasi Penyusutan Aset Tetap |
+| **15. Prive (Pengambilan Pribadi Pemilik)** | `3102` Prive Pemilik | `1103` Bank / `1102` Kas Brankas |
+| **16. Suntikan Modal Pemilik** | `1103` Bank / `1102` Kas Brankas | `3101` Modal Disetor Pemilik |
+
+---
+
+## 10. Modul Pelaporan Komprehensif (23 Laporan Lengkap + Ekspor PDF/Excel/CSV)
+
+| Kategori | Daftar Bernomor (Total: 23 Laporan) | Isi & Metrik Utama |
+| :--- | :--- | :--- |
+| **Penjualan & Pemasaran (7)** | 1. Ringkasan Penjualan (*Sales Summary*)<br>2. Heatmap Jam & Hari Ramai (*Peak Hour*)<br>3. Performa Produk & Analisis ABC<br>4. Penjualan Kategori, Varian & Channel<br>5. Metode Pembayaran & Rekonsiliasi MDR<br>6. Performa Kasir & Rekap Komisi Staf<br>7. Efektivitas Promo, Diskon & Voucher | Gross/Net sales, diskon, retur, pajak, basket size, matriks hari$\times$jam, produk kontributor laba vs *dead stock*, dana nett cair MDR, komisi staf, ROI promo |
+| **Inventaris & Pembelian (5)** | 8. Kartu Stok (*Stock Movement Ledger*)<br>9. Valuasi Nilai Persediaan<br>10. Stok Kritis (ROP) & Batch Kedaluwarsa<br>11. Pemakaian Bahan Baku (BOM Teoretis vs Aktual)<br>12. Rekap Pembelian Supplier & Selisih Opname | Mutasi lengkap per SKU, nilai aset Moving Average/FIFO, rekomendasi qty beli, deteksi kebocoran porsi dapur, tren harga supplier |
+| **Operasional & Anti-Fraud (2)** | 13. Rekap Shift & Selisih Kas (*Cash Variance*)<br>14. Laporan Audit & Anti-Fraud | Modal awal, petty cash, ekspektasi vs fisik, variance per kasir, rekap *void*, *refund*, *reprint*, diskon besar, & *pre-payment cart cancellation* |
+| **Akuntansi SAK EMKM (7)** | 15. Jurnal Umum (*General Journal*)<br>16. Buku Besar (*General Ledger*)<br>17. Neraca Saldo (*Trial Balance*)<br>18. **Laporan Laba Rugi (*Profit & Loss*)**<br>19. **Laporan Arus Kas (*Cash Flow*)**<br>20. **Neraca (*Balance Sheet*)**<br>21. **Laporan Perubahan Modal** | Pembukuan *double-entry* utuh, saldo berjalan per CoA, Laba Kotor hingga Laba Bersih, Arus Kas 3 Aktivitas, Aset = Kewajiban + Ekuitas, Modal Awal $\rightarrow$ Akhir |
+| **AP/AR & Pajak (2)** | 22. Umur Hutang & Piutang (*AP/AR Aging*)<br>23. Rekap Pajak UMKM (PPN/PB1 & PPh Final 0,5%) | Bucket aging `Belum Jatuh Tempo`, `1–30`, `31–60`, `61–90`, `>90` hari + tagih WA; rekap PPN/PB1 & kartu hitung PPh Final PP 55/2022 |
+
+---
+
+## 11. Arsitektur Backend PostgreSQL 16 Mandiri (51 Tabel, RLS, Trigger, 11 RPC & SSE Real-Time)
+
+### 11.1 Peta Skema Database PostgreSQL 16 (`lumapos_postgres_standalone.sql` — Exact 51 Tabel)
+
+| Domain | Jumlah | Daftar Lengkap Tabel PostgreSQL |
+| :--- | :---: | :--- |
+| **0. Standalone Identity** | **1** | `app_users` |
+| **1. Tenant, Auth & SDM** | **8** | `businesses`, `outlets`, `users_profile`, `staff_memberships`, `staff_invitations`, `active_sessions`, `staff_commission_rules`, `staff_commissions` |
+| **2. Katalog, Varian & BOM** | **8** | `categories`, `units`, `products`, `product_variants`, `product_uom_conversions`, `product_price_tiers`, `modifiers`, `recipes_bom` |
+| **3. Inventaris & Pembelian** | **10** | `inventory_balances`, `inventory_batches`, `stock_movements`, `suppliers`, `purchase_orders`, `po_items`, `stock_transfers`, `stock_transfer_items`, `stock_opnames`, `stock_opname_items` |
+| **4. POS, Shift, F&B & Jasa** | **10** | `cashier_shifts`, `shift_cash_logs`, `outlet_tables`, `service_job_orders`, `held_orders`, `orders`, `order_items`, `order_payments`, `refunds_voids`, `approval_requests` |
+| **5. CRM & Promosi** | **4** | `customers`, `loyalty_ledgers`, `promotions`, `vouchers` |
+| **6. Akuntansi & Isolasi HPP** | **8** | `chart_of_accounts`, `financial_accounts`, `order_financial_metrics`, `journal_entries`, `journal_lines`, `expenses`, `fixed_assets`, `ap_ar_ledgers` |
+| **7. Security Audit** | **2** | `audit_logs`, `cart_cancellation_logs` |
+
+*(Total terverifikasi: 1 + 8 + 8 + 10 + 10 + 4 + 8 + 2 = **51 tabel inti** — seluruhnya mengaktifkan PostgreSQL RLS).*
+
+### 11.2 Mekanisme Inti PostgreSQL Mandiri
+* **Session Identity (`public.current_app_user_id()`):** Membaca `current_setting('app.current_user_id', TRUE)::UUID` yang disuntikkan secara aman per transaksi oleh `withUserDbContext()` di `src/lib/db/pool.ts`.
+* **Trigger Integritas Wajib:**
+  1. `trg_app_users_sync_profile` — sinkronisasi otomatis profil Google & auto-accept undangan whitelist `staff_invitations`.
+  2. `trg_businesses_seed_defaults` — auto-seed **29 akun CoA SAK EMKM** dan mendaftarkan pembuat bisnis sebagai `owner`.
+  3. `trg_audit_logs_immutable` — melarang `UPDATE` & `DELETE` permanen pada `audit_logs`.
+  4. `trg_journal_lines_balanced` — *Deferrable Constraint Trigger* membatalkan transaksi jika `SUM(debit) <> SUM(credit)`.
+  5. `trg_notify_*` (`notify_lumapos_event`) — menyiarkan `pg_notify('lumapos_events', payload)` pada tabel `orders`, `approval_requests`, `active_sessions`, dan `products` ke endpoint SSE `/api/events`.
+
+### 11.3 Peta 11 PostgreSQL Atomic RPC & Next.js API Routes
+
+| PostgreSQL Function (RPC) | Next.js API Route | Tanggung Jawab Teknis |
+| :--- | :--- | :--- |
+| `set_staff_shift_pin` / `verify_shift_pin` | `POST /api/pos/pin` | Hash & verifikasi PIN `bcrypt` + lockout 15 menit setelah 5x salah |
+| `open_cashier_shift` | `POST /api/pos/shift` (`action: "open"`) | Single active shift + validasi GPS geofencing Haversine |
+| `close_shift_blind` | `POST /api/pos/shift` (`action: "close_blind"`) | Hitung `expected_cash`, `cash_variance`, kunci shift, jurnal selisih |
+| `get_pos_catalog` | `GET /api/pos/catalog` | Ambil produk, varian, harga grosir & stok aman **tanpa kolom `avg_cost`** |
+| `process_pos_checkout` | `POST /api/pos/checkout` | ACID checkout: `idempotency_key`, `FOR UPDATE` stok, BOM/FIFO/Avg, MDR, kasbon, poin, jurnal |
+| `approve_void_refund` | `POST /api/owner/approvals` *(Tahap 5)* | Setujui/tolak void, *restock* atau *write-off*, jurnal pembalik & audit log |
+| `receive_purchase_order` | `POST /api/owner/purchases/receive` *(Tahap 5)* | Terima PO, alokasi *landed cost*, update HPP Moving Average/FIFO batch & jurnal |
+| `run_monthly_asset_depreciation` | Linux Cron / `POST /api/owner/finance/depreciate` | Penyusutan bulanan semua aset aktif (`Dr 6106 / Cr 1309`) |
+| `get_owner_dashboard_overview` | `GET /api/owner/overview` | Agregasi 1-shot untuk 5 KPI, Spline, Donut, Top Produk, & Cash Flow |
+| `get_financial_statements` | `GET /api/owner/accounting` | Trial Balance 29 CoA + estimasi PPh Final 0,5% (PP 55/2022) |
+| `get_public_receipt` | `GET /api/receipt/[publicToken]` | Baca struk publik tanpa membuka akses tabel `orders` secara langsung |
+
+### 11.4 Penyimpanan Media (Storage) & Cron VPS
+* **Upload Foto Nota, Selfie Shift & Gambar Produk:** Disimpan pada Docker Volume terikat `/app/uploads/{business_id}/{category}/{filename}` (dilayani lewat API route terautentikasi agar file privat tidak bisa diakses publik), atau dapat dialihkan ke **Cloudflare R2** (S3-compatible, gratis 10 GB/bln) saat skala multi-klien membesar.
+* **Penjadwalan Otomatis (Linux Cron di VPS):**
+  * **Backup Database Harian (02:00 WIB):** `0 2 * * * docker exec lumapos-db pg_dump -U lumapos lumapos_db | gzip > ~/backups/lumapos-$(date +\%F).sql.gz`
+  * **Penyusutan Aset Bulanan (Tgl 1, 00:05 WIB):** `5 0 1 * * docker exec lumapos-db psql -U lumapos -d lumapos_db -c "SELECT public.run_monthly_asset_depreciation();"`
+
+---
+
+## 12. Kontrak API, Deployment VPS Docker Compose, QA & Roadmap Bertahap
+
+### 12.1 Standar Deployment VPS (Port 3200 & Zero Auto-Pause)
+* **Arsitektur Container (`docker-compose.yml`):**
+  * `lumapos-db` (`postgres:16-alpine`, `restart: unless-stopped`, memory limit `256M`, volume `lumapos_pgdata`).
+  * `lumapos-web` (Next.js standalone, `restart: unless-stopped`, memory limit `512M`, port `127.0.0.1:3200:3000`, healthcheck `/api/health`).
+* **Akses Publik HTTPS:** Arahkan **Cloudflare Tunnel** (atau Traefik/Nginx) ke `http://127.0.0.1:3200`. Daftarkan `https://pos.domain-anda.com/api/auth/google/callback` di Google Cloud Console.
+* **Environment Wajib Produksi (`.env.local`):** `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `DATABASE_URL`, `AUTH_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `NEXT_PUBLIC_SITE_URL`, dan `NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false`.
+
+### 12.2 Kriteria Pengujian Penerimaan (QA Acceptance Criteria)
+
+| ID | Domain | Skenario Uji | Kriteria Lulus Wajib |
+| :--- | :--- | :--- | :--- |
+| **QA-01** | **Design & Anti-Slop** | Audit visual `/owner/*` & `/pos/*` di 1440px, 1024px, 390px | 6 swatch pastel + companion tokens; 0 emoji UI; kontras $\ge$ 4.5:1; gaya Kasir & Pemilik 100% seragam |
+| **QA-02** | **Smooth Motion** | Rekam performa saat pindah tab, tambah 20 item POS, buka modal | Stabil 60fps; zero layout thrashing; mendukung `prefers-reduced-motion` & Mode Ringan GPU |
+| **QA-03** | **Google OAuth PKCE** | Login Google lewat `/api/auth/google` & callback | Cookie `lumapos_session` (`HttpOnly`) terbentuk; user tercatat di `app_users`; email whitelist otomatis aktif |
+| **QA-04** | **Isolasi RLS HPP** | Role `cashier` memanggil `/api/owner/overview` atau `/api/owner/accounting` | Ditolak `HTTP 403`; `GET /api/pos/catalog` tidak mengandung `avg_cost` atau `total_cogs` |
+| **QA-05** | **Offline Sync** | Checkout 3 transaksi offline, nyalakan internet & kirim duplikat 3x | Tercipta tepat 3 order berkat `idempotency_key`; stok & jurnal akurat tanpa duplikasi |
+| **QA-06** | **Blind Closing** | Buka `/pos/shift` saat shift `open` | Nilai `expected_cash` = `NULL` di DB & API hingga `close_shift_blind` dieksekusi |
+| **QA-07** | **Double-Entry** | Jalankan 100 skenario transaksi, PO, OPEX, void, penyusutan, prive | Total `SUM(debit) - SUM(credit)` di `journal_lines` wajib `0.00` dan Neraca seimbang |
+| **QA-08** | **SSE Kill Switch** | Pemilik mencabut sesi kasir di `/owner/security` | PostgreSQL `NOTIFY` $\rightarrow$ `/api/events` memaksa logout terminal kasir dalam $< 2$ detik |
+
+### 12.3 Roadmap Implementasi Bertahap (Status Aktual & Panduan Antigravity)
+
+| Tahap | Ruang Lingkup | Status |
+| :--- | :--- | :---: |
+| **Tahap 1 — Core Design, Auth & POS Shift** | Token 6 Warna Pastel, Anti-Slop UI Kit, Motion 60fps, Login Google, PIN Lock, `/owner`, `/pos`, `/pos/shift` (Blind Closing), `/pos/history` (Reprint/Void), `/owner/products` (BOM/Grosir/UoM) | **Selesai (UI & Store)** |
+| **Tahap 2 — Omni-Mode & Inventaris** | `/pos/tables` (Meja F&B), `/pos/jobs` (Kanban Jasa), `/pos/receivables` (Kasbon), `/owner/inventory` (FIFO/Transfer/Opname), `/owner/purchases` (PO + Landed Cost) | **Selesai (UI & Store)** |
+| **Tahap 3 — Keuangan & SAK EMKM** | `/owner/finance` (Multi-Kas, OPEX, Prive, Aset, AP), `/owner/accounting` (29 CoA, P&L, Neraca, Arus Kas, PPh 0,5%), `/owner/reports` (23 Laporan + Export CSV/Excel/PDF) | **Selesai (UI & Store)** |
+| **Tahap 4 — CRM, Security & Migrasi PostgreSQL 16** | `/owner/crm`, `/owner/staff`, `/owner/security`, `/pos/kds`, `/receipt/[publicToken]`, migrasi penuh ke **PostgreSQL 16 Mandiri** (51 Tabel SQL, Google PKCE Native, `pg` Pool, SSE `/api/events`, Port `3200`, Docker Compose) | **Selesai (Fondasi Full-Stack)** |
+| **Tahap 5 — Live Database Wiring & Go-Live (Eksekusi di Antigravity)** | 1) Buat halaman `/onboarding` (buat `businesses`, `outlets` & akun kas awal ke PostgreSQL)<br>2) Lengkapi API CRUD untuk `/api/owner/products`, `/inventory`, `/purchases`, `/finance`, `/crm`, `/staff`, `/security`, dan `/api/uploads`<br>3) Sambungkan UI agar beralih penuh dari demo store ke `lumaposApi` saat `NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false`<br>4) Uji `npm run build`, push ke GitHub Private, deploy Docker Compose di VPS, dan pasang cron backup harian | **Tahap Selanjutnya** |

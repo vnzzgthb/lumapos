@@ -1,0 +1,57 @@
+services:
+  lumapos-db:
+    image: postgres:16-alpine
+    container_name: lumapos-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lumapos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ganti_password_kuat_disini}
+      POSTGRES_DB: ${POSTGRES_DB:-lumapos_db}
+      TZ: Asia/Jakarta
+    volumes:
+      - lumapos_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lumapos} -d ${POSTGRES_DB:-lumapos_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  lumapos-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3200}
+        NEXT_PUBLIC_ENABLE_DEMO_PREVIEW: ${NEXT_PUBLIC_ENABLE_DEMO_PREVIEW:-false}
+    container_name: lumapos-web
+    restart: unless-stopped
+    depends_on:
+      lumapos-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3200:3000"
+    env_file:
+      - .env.local
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-lumapos}:${POSTGRES_PASSWORD:-ganti_password_kuat_disini}@lumapos-db:5432/${POSTGRES_DB:-lumapos_db}
+    volumes:
+      - lumapos_uploads:/app/uploads
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  lumapos_pgdata:
+  lumapos_uploads:

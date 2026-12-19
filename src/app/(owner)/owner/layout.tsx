@@ -1,0 +1,419 @@
+'use client';
+
+import { useCallback, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  LayoutDashboard,
+  Wallet,
+  Clock,
+  ShoppingCart,
+  Package,
+  Boxes,
+  BookOpenCheck,
+  Users,
+  UserCheck,
+  BarChart3,
+  ShieldCheck,
+  Sparkles,
+  Search,
+  Bell,
+  Calendar,
+  ChevronDown,
+  Store,
+  ChevronRight,
+  LogOut,
+  ShieldAlert,
+  X,
+} from "lucide-react";
+import { MOTION_SPRINGS } from "@/lib/motion/presets";
+import { lumaposApi } from "@/lib/api/client";
+import { useRealtimeSync } from "@/hooks/useRealtimeSync";
+import {
+  useOwnerFilterStore,
+  useOwnerSession,
+  type LiveStaffPayload,
+} from "@/hooks/useOwnerLiveData";
+import { useAdminStore } from "@/stores/useAdminStore";
+
+const OWNER_NAV_ITEMS = [
+  { label: "Overview", href: "/owner", icon: LayoutDashboard, title: "Overview", subtitle: "Pantau omzet, laba bersih, dan operasional cabang secara real-time." },
+  { label: "Produk & BOM", href: "/owner/products", icon: Package, title: "Produk & BOM", subtitle: "Master katalog universal, harga grosir, konversi UoM, dan kalkulator HPP." },
+  { label: "Stok & Opname", href: "/owner/inventory", icon: Boxes, title: "Inventaris & Opname", subtitle: "Saldo stok real-time, batch kedaluwarsa FIFO, transfer cabang, dan stock opname." },
+  { label: "Pembelian (PO)", href: "/owner/purchases", icon: ShoppingCart, title: "Pembelian & Supplier", subtitle: "Purchase order, alokasi landed cost ke HPP, dan direktori pemasok." },
+  { label: "Kas & Keuangan", href: "/owner/finance", icon: Wallet, title: "Keuangan & Multi-Kas", subtitle: "Rekening bank/QRIS, transfer kas, OPEX berulang, aset tetap, prive & AP." },
+  { label: "Akuntansi", href: "/owner/accounting", icon: BookOpenCheck, title: "Akuntansi SAK EMKM", subtitle: "29 CoA, jurnal double-entry otomatis, Laba Rugi, Neraca, Arus Kas & PPh 0,5%." },
+  { label: "Laporan (23)", href: "/owner/reports", icon: BarChart3, title: "Pusat 23 Laporan", subtitle: "Analisis lengkap penjualan, stok, anti-fraud, SAK EMKM & ekspor PDF/Excel." },
+  { label: "CRM & Promo", href: "/owner/crm", icon: Users, title: "CRM RFM & Promo", subtitle: "Segmentasi pelanggan otomatis, poin loyalti, limit kasbon & kampanye voucher." },
+  { label: "SDM & Cabang", href: "/owner/staff", icon: UserCheck, title: "SDM, Komisi & Cabang", subtitle: "Whitelist email Google staf, rekap absensi shift, gaji/komisi & geofencing." },
+  { label: "Security Hub", href: "/owner/security", icon: ShieldCheck, title: "Security & Anti-Fraud", subtitle: "Remote approval, active devices kill switch, immutable audit trail & cart audit." },
+];
+
+export default function OwnerLayout({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const { demoMode, me } = useOwnerSession();
+  const { approvals: demoApprovals, outlets: demoOutlets } = useAdminStore();
+  const {
+    selectedOutletId,
+    startDate,
+    endDate,
+    setSelectedOutletId,
+    setDateRange,
+  } = useOwnerFilterStore();
+
+  const [dateOpen, setDateOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [approvalToast, setApprovalToast] = useState<{
+    id: string;
+    requestType: string;
+    status: string;
+  } | null>(null);
+
+  const staffQuery = useQuery({
+    queryKey: ["owner-staff"],
+    queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
+    enabled: !demoMode && Boolean(me?.businessId),
+  });
+
+  const securityQuery = useQuery({
+    queryKey: ["owner-security"],
+    queryFn: () =>
+      lumaposApi.getOwnerSecurity() as Promise<{
+        approvals: { id: string; status: string }[];
+      }>,
+    enabled: !demoMode && Boolean(me?.businessId),
+  });
+
+  const handleApprovalNotification = useCallback((payload: Record<string, unknown>) => {
+    setApprovalToast({
+      id: String(payload.request_id ?? Date.now()),
+      requestType: String(payload.request_type ?? "void_order").replace(/_/g, " "),
+      status: String(payload.status ?? "pending"),
+    });
+  }, []);
+
+  useRealtimeSync({
+    mode: "owner",
+    businessId: me?.businessId ?? undefined,
+    userId: me?.userId,
+    onApprovalRequest: handleApprovalNotification,
+  });
+
+  const liveOutlets = staffQuery.data?.outlets ?? [];
+  const outletList = demoMode
+    ? demoOutlets.map((o) => ({ id: o.id, name: o.name }))
+    : liveOutlets.map((o) => ({ id: o.id, name: o.name }));
+  const outletCount = demoMode ? demoOutlets.length : liveOutlets.length;
+
+  const pendingApprovals = demoMode
+    ? demoApprovals.filter((a) => a.status === "pending").length
+    : (securityQuery.data?.approvals ?? []).filter((a) => a.status === "pending").length;
+
+  const activeMeta =
+    OWNER_NAV_ITEMS.find((i) => i.href === pathname) ?? OWNER_NAV_ITEMS[0];
+
+  const userDisplayName = demoMode ? "Pemilik Usaha" : me?.fullName || "Pemilik Usaha";
+  const userRoleLabel = demoMode
+    ? "Owner • Zero-Trust"
+    : `${me?.role === "co_owner_finance" ? "Co-Owner Finance" : "Owner"} • Zero-Trust`;
+  const userInitials = userDisplayName
+    .split(" ")
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() ?? "")
+    .join("") || "OW";
+
+  const handleLogout = async () => {
+    if (demoMode) {
+      window.location.assign("/login");
+      return;
+    }
+    setLoggingOut(true);
+    try {
+      await lumaposApi.logout();
+    } finally {
+      window.location.assign("/login");
+    }
+  };
+
+  const applyPresetRange = (days: number | "month") => {
+    const now = new Date();
+    const end = now.toISOString().slice(0, 10);
+    if (days === "month") {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
+      setDateRange(start, end);
+    } else {
+      const start = new Date(now.getTime() - (days - 1) * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      setDateRange(start, end);
+    }
+    setDateOpen(false);
+  };
+
+  return (
+    <div className="min-h-screen p-3 sm:p-5 lg:p-6">
+      {/* Real-Time Approval Toast */}
+      <AnimatePresence>
+        {approvalToast && (
+          <motion.div
+            key={approvalToast.id}
+            initial={{ opacity: 0, y: -14, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.96 }}
+            transition={MOTION_SPRINGS.toast}
+            className="fixed right-5 top-5 z-50 flex max-w-sm items-start gap-3 rounded-2xl border border-pastel-lavender bg-white/95 p-4 shadow-shell backdrop-blur-md"
+          >
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-semantic-warnBg text-semantic-warn">
+              <ShieldAlert className="h-4 w-4" strokeWidth={1.75} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-bold text-ink-primary">
+                Pembaruan Remote Approval ({approvalToast.requestType.toUpperCase()})
+              </p>
+              <p className="mt-0.5 text-[11px] text-ink-secondary">
+                Status: <strong>{approvalToast.status}</strong>. Periksa di Security Hub.
+              </p>
+              <Link
+                href="/owner/security"
+                onClick={() => setApprovalToast(null)}
+                className="mt-1.5 inline-block text-[11px] font-bold text-accent-violet hover:underline"
+              >
+                Buka Antrean Approval
+              </Link>
+            </div>
+            <button
+              onClick={() => setApprovalToast(null)}
+              aria-label="Tutup notifikasi"
+              className="text-ink-muted hover:text-ink-primary"
+            >
+              <X className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-3rem)] max-w-[1480px] flex-col overflow-hidden lg:flex-row">
+        <aside className="flex w-full flex-col justify-between border-b border-white/70 bg-white/45 p-5 lg:w-[236px] lg:shrink-0 lg:border-b-0 lg:border-r">
+          <div>
+            <Link href="/owner" className="mb-6 flex items-center gap-2.5 px-2">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-pastel-lilac text-accent-violet">
+                <Sparkles className="h-5 w-5" strokeWidth={1.75} />
+              </div>
+              <span className="text-lg font-bold tracking-tight text-ink-primary">LumaPOS</span>
+            </Link>
+
+            <nav className="flex gap-1 overflow-x-auto pb-2 lg:flex-col lg:overflow-visible lg:pb-0">
+              {OWNER_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isActive =
+                  item.href === "/owner"
+                    ? pathname === "/owner"
+                    : pathname.startsWith(item.href);
+
+                return (
+                  <Link
+                    key={item.label}
+                    href={item.href}
+                    className={`relative flex shrink-0 items-center justify-between gap-2 rounded-control px-3.5 py-2.5 text-sm font-medium transition-colors ${
+                      isActive
+                        ? "text-accent-violet"
+                        : "text-ink-secondary hover:text-ink-primary"
+                    }`}
+                  >
+                    {isActive && (
+                      <motion.span
+                        layoutId="ownerActiveNavPill"
+                        transition={MOTION_SPRINGS.navPill}
+                        className="absolute inset-0 rounded-control bg-gradient-to-r from-pastel-lilac to-pastel-rose/70"
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center gap-3">
+                      <Icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.href === "/owner/security" && pendingApprovals > 0 && (
+                      <span className="relative z-10 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-semantic-down px-1.5 text-[10px] font-bold text-white tabular-nums">
+                        {pendingApprovals}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="mt-5 hidden flex-col gap-3.5 lg:flex">
+            <div className="rounded-card border border-white/90 bg-white/80 p-4 shadow-bento">
+              <div className="mb-2 flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-periwinkle/35 text-accent-periwinkle">
+                <Clock className="h-4 w-4" strokeWidth={1.75} />
+              </div>
+              <p className="text-xs font-bold text-ink-primary">Operasional POS Live</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
+                {outletCount} cabang aktif • {pendingApprovals} approval menunggu.
+              </p>
+              <Link
+                href="/pos"
+                className="cta-pastel-gradient mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-control text-xs font-semibold"
+              >
+                <span>Buka Panel Kasir</span>
+                <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+              </Link>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-2xl border border-white/80 bg-white/70 px-3 py-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-pastel-lavender to-pastel-periwinkle text-xs font-bold text-ink-primary">
+                  {userInitials}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-bold text-ink-primary">{userDisplayName}</p>
+                  <p className="truncate text-[11px] text-ink-secondary">{userRoleLabel}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={loggingOut}
+                onClick={() => void handleLogout()}
+                title="Keluar Sesi"
+                aria-label="Keluar Sesi"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-ink-secondary transition hover:bg-semantic-downBg hover:text-semantic-down disabled:opacity-50"
+              >
+                <LogOut className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        <div className="flex flex-1 flex-col min-w-0">
+          <header className="flex flex-wrap items-center justify-between gap-4 border-b border-white/60 px-5 py-4 sm:px-7">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-ink-primary">
+                {activeMeta.title}
+              </h1>
+              <p className="text-xs text-ink-secondary">{activeMeta.subtitle}</p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex items-center">
+                <Search
+                  className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-muted"
+                  strokeWidth={1.75}
+                />
+                <input
+                  type="text"
+                  placeholder="Cari transaksi, produk..."
+                  className="h-10 w-44 rounded-full border border-white/90 bg-white/80 pl-10 pr-4 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none sm:w-52"
+                />
+              </div>
+
+              <div className="relative flex h-10 items-center rounded-full border border-white/90 bg-white/80 px-3 text-xs font-medium text-ink-primary transition hover:border-pastel-lavender">
+                <Store className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent-violet" strokeWidth={1.75} />
+                <select
+                  aria-label="Filter Cabang"
+                  value={selectedOutletId}
+                  onChange={(e) => setSelectedOutletId(e.target.value)}
+                  className="bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none"
+                >
+                  <option value="">Semua Cabang ({outletCount})</option>
+                  {outletList.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <Link
+                href="/owner/security"
+                aria-label="Notifikasi Approval"
+                className="relative flex h-10 w-10 items-center justify-center rounded-full border border-white/90 bg-white/80 text-ink-primary transition hover:border-pastel-lavender"
+              >
+                <Bell className="h-4 w-4" strokeWidth={1.75} />
+                {pendingApprovals > 0 && (
+                  <span className="absolute right-2 top-2 flex h-4 w-4 items-center justify-center rounded-full bg-semantic-down text-[10px] font-bold text-white tabular-nums">
+                    {pendingApprovals}
+                  </span>
+                )}
+              </Link>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setDateOpen((v) => !v)}
+                  className="flex h-10 items-center gap-2 rounded-full border border-white/90 bg-white/80 px-3.5 text-xs font-medium text-ink-primary transition hover:border-pastel-lavender"
+                >
+                  <Calendar className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
+                  <span className="tabular-nums">
+                    {demoMode ? "Desember 2026" : `${startDate} s/d ${endDate}`}
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 text-ink-muted" strokeWidth={1.75} />
+                </button>
+
+                {dateOpen && (
+                  <div className="absolute right-0 top-12 z-40 w-72 space-y-3 rounded-2xl border border-pastel-lilac bg-white/95 p-4 shadow-shell backdrop-blur-md">
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => applyPresetRange(7)}
+                        className="flex-1 rounded-full bg-pastel-lilac/70 py-1 text-[11px] font-semibold text-accent-violet"
+                      >
+                        7 Hari
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetRange("month")}
+                        className="flex-1 rounded-full bg-pastel-lilac/70 py-1 text-[11px] font-semibold text-accent-violet"
+                      >
+                        Bulan Ini
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetRange(30)}
+                        className="flex-1 rounded-full bg-pastel-lilac/70 py-1 text-[11px] font-semibold text-accent-violet"
+                      >
+                        30 Hari
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div>
+                        <label className="mb-1 block font-semibold text-ink-secondary">Mulai</label>
+                        <input
+                          type="date"
+                          value={startDate}
+                          onChange={(e) => setDateRange(e.target.value, endDate)}
+                          className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-semibold text-ink-secondary">Sampai</label>
+                        <input
+                          type="date"
+                          value={endDate}
+                          onChange={(e) => setDateRange(startDate, e.target.value)}
+                          className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2 text-xs tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title="Keluar Sesi"
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/90 bg-white/80 text-ink-secondary transition hover:text-semantic-down lg:hidden"
+              >
+                <LogOut className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 p-5 sm:p-7">{children}</main>
+        </div>
+      </div>
+    </div>
+  );
+}

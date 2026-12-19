@@ -1,0 +1,163 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* 6 Exact Dreamy Pastel Swatches */
+  --pastel-lilac-cloud: #F4E7F8;
+  --pastel-rose-cream: #F2DDDC;
+  --pastel-peach-coral: #F6BCBA;
+  --pastel-orchid-pink: #E3AADD;
+  --pastel-dreamy-lavender: #C8A8E9;
+  --pastel-periwinkle-sky: #C3C7F4;
+
+  /* Companion Ink & Functional Tokens (WCAG 2.1 AA) */
+  --ink-primary: #1F1D36;
+  --ink-secondary: #6B6885;
+  --ink-muted: #9B96B3;
+  --accent-violet: #7C5CBF;
+  --accent-periwinkle: #5B6AD0;
+  --semantic-up: #168A68;
+  --semantic-up-bg: #E9FBF4;
+  --semantic-down: #D64560;
+  --semantic-down-bg: #FFF0F2;
+  --semantic-warn: #A65D2E;
+  --semantic-warn-bg: #FDF3EE;
+
+  /* Concentric Radii */
+  --radius-shell: 28px;
+  --radius-card: 20px;
+  --radius-tile: 16px;
+  --radius-control: 12px;
+
+  /* Silky Motion Curves */
+  --ease-silky: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@layer base {
+  html,
+  body {
+    color: var(--ink-primary);
+    background-color: var(--pastel-lilac-cloud);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+.aurora-pastel-canvas {
+  background-color: var(--pastel-lilac-cloud);
+  background-image:
+    radial-gradient(at 8% 10%, rgba(195, 199, 244, 0.82) 0px, transparent 48%),
+    radial-gradient(at 92% 12%, rgba(200, 168, 233, 0.72) 0px, transparent 46%),
+    radial-gradient(at 52% 48%, rgba(227, 170, 221, 0.42) 0px, transparent 56%),
+    radial-gradient(at 14% 88%, rgba(246, 188, 186, 0.68) 0px, transparent 50%),
+    radial-gradient(at 88% 86%, rgba(242, 221, 220, 0.86) 0px, transparent 50%);
+}
+
+.glass-app-shell {
+  background: rgba(255, 255, 255, 0.74);
+  backdrop-filter: blur(24px) saturate(135%);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: var(--radius-shell);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 24px 56px -16px rgba(124, 92, 191, 0.13),
+    0 6px 20px -6px rgba(31, 29, 54, 0.04);
+}
+
+.bento-card {
+  background: rgba(255, 255, 255, 0.90);
+  border: 1px solid rgba(244, 231, 248, 0.96);
+  border-radius: var(--radius-card);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 6px 20px -8px rgba(124, 92, 191, 0.08);
+  transition:
+    transform 200ms var(--ease-silky),
+    box-shadow 200ms var(--ease-silky),
+    border-color 200ms var(--ease-silky);
+}
+
+.bento-card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: rgba(200, 168, 233, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 12px 28px -10px rgba(124, 92, 191, 0.14);
+}
+
+.cta-pastel-gradient {
+  background: linear-gradient(135deg, #7C5CBF 0%, #9E7BE0 55%, #C8A8E9 100%);
+  color: #ffffff;
+  transition: filter 160ms var(--ease-snappy), transform 140ms var(--ease-snappy);
+}
+
+.cta-pastel-gradient:hover {
+  filter: brightness(1.04);
+}
+
+.account-card-pastel {
+  background: linear-gradient(135deg, #7C5CBF 0%, #C8A8E9 42%, #E3AADD 74%, #F6BCBA 100%);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mode Hemat GPU untuk Tablet POS Low-End */
+[data-performance-mode="lite"] .glass-app-shell {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: rgba(255, 255, 255, 0.96);
+}
+
+/* Shimmer Skeleton Pastel (Anti-Slop Loading State) */
+@keyframes pastelShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.pastel-skeleton {
+  background: linear-gradient(90deg, #F4E7F8 25%, #FFFFFF 50%, #F2DDDC 75%);
+  background-size: 200% 100%;
+  animation: pastelShimmer 1.5s infinite linear;
+}
+
+/* Custom Scrollbar Halus */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(200, 168, 233, 0.5);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(124, 92, 191, 0.55);
+}
+
+/* Thermal Receipt Fallback Print */
+@media print {
+  @page {
+    size: 58mm auto;
+    margin: 0;
+  }
+  body * {
+    visibility: hidden;
+  }
+  #thermal-receipt-print,
+  #thermal-receipt-print * {
+    visibility: visible;
+  }
+  #thermal-receipt-print {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 58mm;
+  }
+}
