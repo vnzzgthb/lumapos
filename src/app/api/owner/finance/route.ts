@@ -453,11 +453,10 @@ export async function POST(request: Request) {
       if (!isDateStr(runMonth)) {
         return NextResponse.json({ error: "Format runMonth harus YYYY-MM-DD." }, { status: 400 });
       }
-      // shortcut: RPC run_monthly_asset_depreciation() runs globally without business_id filter; add p_business_id param before multi-tenant production.
       const data = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query<{ depreciated_count: number }>(
-          "SELECT public.run_monthly_asset_depreciation($1::date) AS depreciated_count",
-          [runMonth]
+          "SELECT public.run_monthly_asset_depreciation_for_business($1, $2::date) AS depreciated_count",
+          [session.businessId, runMonth]
         );
         return { depreciatedCount: res.rows[0]?.depreciated_count ?? 0, runMonth };
       });

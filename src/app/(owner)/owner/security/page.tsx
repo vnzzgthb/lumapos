@@ -12,6 +12,9 @@ import {
   FileClock,
   AlertTriangle,
   Lock,
+  Database,
+  Download,
+  Upload,
 } from "lucide-react";
 import {
   useAdminStore,
@@ -20,6 +23,9 @@ import {
   type AuditLogEntry,
   type CartCancellationEntry,
 } from "@/stores/useAdminStore";
+import { useFinanceStore } from "@/stores/useFinanceStore";
+import { useOperationsStore } from "@/stores/useOperationsStore";
+import { getActiveStorageScope } from "@/lib/storage/tenantStorage";
 import { lumaposApi } from "@/lib/api/client";
 import { useOwnerSession } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
@@ -157,10 +163,111 @@ export default function OwnerSecurityPage() {
     }));
   }, [demoMode, demoStore.cartCancellations, securityQuery.data?.cartCancellations]);
 
-  const [tab, setTab] = useState<"approvals" | "devices" | "audit" | "fraud">("approvals");
+  const [tab, setTab] = useState<"approvals" | "devices" | "audit" | "fraud" | "backup">("approvals");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+
+  const handleExportBackup = async () => {
+    setErrorMsg(null);
+    setFeedback(null);
+    setBackupBusy(true);
+    try {
+      if (demoMode) {
+        const scope = getActiveStorageScope();
+        const snapshot = {
+          format: "lumapos-tenant-backup",
+          version: 1,
+          mode: "demo-scoped",
+          businessId: scope.businessId,
+          exportedAt: new Date().toISOString(),
+          stores: {
+            admin: useAdminStore.getState(),
+            finance: useFinanceStore.getState(),
+            operations: useOperationsStore.getState(),
+          },
+        };
+        const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `lumapos-backup-${scope.businessId}-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        setFeedback("Backup database usaha (isolasi tenant) berhasil diunduh.");
+        return;
+      }
+
+      const res = await fetch("/api/owner/backup");
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errJson?.error || "Gagal mengekspor database usaha.");
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("Content-Disposition") ?? "";
+      const match = cd.match(/filename="([^"]+)"/);
+      const fileName = match?.[1] || `lumapos-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      setFeedback(`Backup PostgreSQL usaha Anda (${fileName}) berhasil diunduh.`);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setErrorMsg(null);
+    setFeedback(null);
+    setBackupBusy(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+
+      if (demoMode && parsed.mode === "demo-scoped" && parsed.stores && typeof parsed.stores === "object") {
+        const st = parsed.stores as {
+          admin?: Record<string, unknown>;
+          finance?: Record<string, unknown>;
+          operations?: Record<string, unknown>;
+        };
+        if (st.admin) useAdminStore.setState(st.admin);
+        if (st.finance) useFinanceStore.setState(st.finance);
+        if (st.operations) useOperationsStore.setState(st.operations);
+        setFeedback("Backup usaha lokal berhasil dipulihkan ke ruang isolasi tenant aktif.");
+        return;
+      }
+
+      const res = await fetch("/api/owner/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: text,
+      });
+      const json = (await res.json()) as { data?: { totalInserted?: number }; error?: string };
+      if (!res.ok) {
+        throw new Error(json?.error || "Gagal mengimpor file backup.");
+      }
+      await queryClient.invalidateQueries();
+      setFeedback(
+        `Restore selesai: ${json.data?.totalInserted ?? 0} baris data baru berhasil diimpor ke database usaha Anda.`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message || "File backup JSON tidak valid.");
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   const pendingCount = approvals.filter((a) => a.status === "pending").length;
   const activeDeviceCount = activeSessions.filter((s) => !s.isRevoked).length;
@@ -295,17 +402,18 @@ export default function OwnerSecurityPage() {
       )}
 
       {/* Tab Navigation */}
-      <div className="flex w-fit flex-wrap rounded-full border border-pastel-lilac bg-white/80 p-1">
+      <div className="flex w-fit max-w-full flex-wrap items-center gap-1 rounded-2xl border border-pastel-lilac bg-white/80 p-1">
         {[
           { id: "approvals" as const, label: `Remote Approval (${pendingCount})` },
           { id: "devices" as const, label: "Active Devices & Kill Switch" },
           { id: "audit" as const, label: "Immutable Audit Trail" },
           { id: "fraud" as const, label: "Anti-Fraud Cart Cancel" },
+          { id: "backup" as const, label: "Backup & Restore DB" },
         ].map((t) => (
           <button
             key={t.id}
             onClick={() => setTab(t.id)}
-            className={`relative rounded-full px-4 py-2 text-xs font-semibold transition ${
+            className={`relative shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold transition ${
               tab === t.id ? "text-accent-violet" : "text-ink-secondary"
             }`}
           >
@@ -323,7 +431,7 @@ export default function OwnerSecurityPage() {
 
       {/* TAB 1: REMOTE APPROVAL QUEUE */}
       {tab === "approvals" && (
-        <div className="space-y-3.5">
+        <div className="max-h-[calc(100vh-340px)] space-y-3 overflow-y-auto pr-1">
           {approvals.length === 0 && (
             <div className="bento-card p-6 text-center text-xs text-ink-muted">
               Tidak ada permintaan persetujuan void/refund.
@@ -396,7 +504,7 @@ export default function OwnerSecurityPage() {
 
       {/* TAB 2: ACTIVE DEVICES & REMOTE KILL SWITCH */}
       {tab === "devices" && (
-        <div className="space-y-3.5">
+        <div className="max-h-[calc(100vh-340px)] space-y-3 overflow-y-auto pr-1">
           {activeSessions.length === 0 && (
             <div className="bento-card p-6 text-center text-xs text-ink-muted">
               Belum ada sesi perangkat aktif tercatat.
@@ -420,8 +528,8 @@ export default function OwnerSecurityPage() {
                 </span>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-bold text-ink-primary">{ses.userName}</span>
-                    <span className="rounded-full bg-pastel-periwinkle/35 px-2 py-0.5 font-mono text-[10px] font-bold text-accent-periwinkle">
+                    <span className="text-xs font-bold text-ink-primary">{ses.userName}</span>{" "}
+                    <span className="rounded-full bg-pastel-periwinkle/35 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-accent-periwinkle">
                       {ses.role}
                     </span>
                     {ses.isTrusted && (
@@ -468,7 +576,8 @@ export default function OwnerSecurityPage() {
             </span>
           </div>
 
-          {auditLogs.map((log) => (
+          <div className="max-h-[480px] space-y-3 overflow-y-auto pr-1">
+            {auditLogs.map((log) => (
             <motion.div key={log.id} variants={bentoCardVariants} className="bento-card p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -504,6 +613,7 @@ export default function OwnerSecurityPage() {
               </div>
             </motion.div>
           ))}
+          </div>
         </div>
       )}
 
@@ -518,7 +628,7 @@ export default function OwnerSecurityPage() {
               Mendeteksi anomali item yang sudah di-scan kasir namun dihapus / dibersihkan sebelum pembayaran
             </p>
           </div>
-          <div className="divide-y divide-pastel-lilac/70">
+          <div className="max-h-[460px] divide-y divide-pastel-lilac/70 overflow-y-auto">
             {cartCancellations.length === 0 && (
               <p className="px-6 py-6 text-center text-xs text-ink-muted">
                 Belum ada kejadian penghapusan keranjang pra-bayar.
@@ -542,6 +652,89 @@ export default function OwnerSecurityPage() {
                 </span>
               </div>
             ))}
+          </div>
+        </motion.div>
+      )}
+
+      {/* TAB 5: ISOLATED TENANT DATABASE EXPORT & IMPORT */}
+      {tab === "backup" && (
+        <motion.div variants={bentoCardVariants} className="bento-card space-y-5 p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
+                <Database className="h-5 w-5" strokeWidth={1.75} />
+              </span>
+              <div>
+                <h2 className="text-sm font-bold text-ink-primary">
+                  Isolasi Memori &amp; Backup Database Usaha Mandiri
+                </h2>
+                <p className="mt-0.5 text-xs text-ink-secondary">
+                  Setiap akun UMKM memiliki ruang database terisolasi (
+                  <code className="rounded bg-pastel-lilac/60 px-1 py-0.5 font-mono text-[11px] text-accent-violet">
+                    business_id
+                  </code>{" "}
+                  + RLS PostgreSQL) serta memori browser terpisah per akun agar tidak pernah bentrok antar pemilik atau kasir.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-2xl border border-pastel-lilac bg-pastel-lilac/30 p-4 text-xs">
+              <p className="text-[11px] text-ink-muted">ID Tenant Database (Isolasi RLS)</p>
+              <p className="mt-1 font-mono font-bold text-accent-violet break-all">
+                {me?.businessId || getActiveStorageScope().businessId}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-pastel-lilac bg-pastel-periwinkle/25 p-4 text-xs">
+              <p className="text-[11px] text-ink-muted">ID Memori User Aktif (Per-Akun)</p>
+              <p className="mt-1 font-mono font-bold text-accent-periwinkle break-all">
+                {me?.userId || getActiveStorageScope().userId}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-5">
+              <h3 className="text-xs font-bold text-ink-primary">Export Database Usaha (.json)</h3>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
+                Mengunduh seluruh produk, resep BOM, cabang, supplier, pelanggan, akun kas,
+                transaksi, dan jurnal milik usaha ini saja (tanpa kredensial PIN/password).
+                Dilengkapi tanda tangan integritas SHA-256.
+              </p>
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={() => void handleExportBackup()}
+                className="cta-pastel-gradient mt-4 inline-flex h-10 items-center gap-2 rounded-control px-4 text-xs font-bold disabled:opacity-60"
+              >
+                <Download className="h-4 w-4" strokeWidth={1.75} />
+                <span>{backupBusy ? "Memproses..." : "Export Database JSON"}</span>
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-5">
+              <h3 className="text-xs font-bold text-ink-primary">Import / Restore Database (.json)</h3>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
+                Memulihkan file backup milik usaha ini. Server memverifikasi checksum SHA-256
+                dan mengunci seluruh data ke{" "}
+                <code className="rounded bg-pastel-lilac/60 px-1 py-0.5 font-mono text-[10px] text-accent-violet">
+                  business_id
+                </code>{" "}
+                Anda secara atomik sehingga tidak mungkin menimpa data UMKM lain.
+              </p>
+              <label className="mt-4 inline-flex h-10 cursor-pointer items-center gap-2 rounded-control border border-pastel-lavender bg-pastel-lilac/40 px-4 text-xs font-bold text-accent-violet transition hover:bg-pastel-lilac/70">
+                <Upload className="h-4 w-4" strokeWidth={1.75} />
+                <span>{backupBusy ? "Memulihkan..." : "Pilih File Backup (.json)"}</span>
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  disabled={backupBusy}
+                  onChange={(e) => void handleImportBackup(e)}
+                  className="hidden"
+                />
+              </label>
+            </div>
           </div>
         </motion.div>
       )}

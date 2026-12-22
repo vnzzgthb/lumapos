@@ -1,10 +1,46 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import { dbQuery } from "@/lib/db/pool";
+import {
+  getServerSession,
+  LAST_ACTIVE_COOKIE_NAME,
+  PIN_LOCK_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+} from "@/lib/auth/session";
+import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
 
 export async function GET() {
   const session = await getServerSession();
   if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const res = NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    res.cookies.delete(SESSION_COOKIE_NAME);
+    res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
+    res.cookies.delete(PIN_LOCK_COOKIE_NAME);
+    return res;
+  }
+
+  const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
+  if (!demoMode && session.sessionId && process.env.DATABASE_URL) {
+    try {
+      const check = await dbQuery<{ is_revoked: boolean }>(
+        "SELECT is_revoked FROM public.active_sessions WHERE id = $1 LIMIT 1",
+        [session.sessionId]
+      );
+      if (check.rows[0]?.is_revoked) {
+        const res = NextResponse.json({ error: "SESSION_REVOKED" }, { status: 401 });
+        res.cookies.delete(SESSION_COOKIE_NAME);
+        res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
+        res.cookies.delete(PIN_LOCK_COOKIE_NAME);
+        return res;
+      }
+    } catch {
+      // Biarkan error DB sementara tidak memutus sesi saat reconnect
+    }
+  }
+
+  let licenseExpiresAt: string | null = null;
+  if (!demoMode && session.businessId && process.env.DATABASE_URL) {
+    const access = await checkTenantAccessByBusinessId(session.businessId);
+    licenseExpiresAt = access.expiresAt ?? null;
   }
 
   return NextResponse.json({
@@ -15,6 +51,9 @@ export async function GET() {
       role: session.role,
       businessId: session.businessId ?? null,
       outletId: session.outletId ?? null,
+      isPlatformAdmin: session.isPlatformAdmin === true,
+      mustChangePassword: session.mustChangePassword === true,
+      licenseExpiresAt,
     },
   });
 }

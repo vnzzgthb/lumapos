@@ -359,7 +359,7 @@ export default function OwnerPurchasesPage() {
             <h3 className="text-sm font-bold text-ink-primary">Daftar Purchase Order</h3>
           </div>
 
-          <div className="space-y-3.5">
+          <div className="max-h-[480px] space-y-3.5 overflow-y-auto pr-1">
             {purchaseOrders.length === 0 ? (
               <p className="py-10 text-center text-xs text-ink-muted">
                 Belum ada Purchase Order. Tambahkan supplier lalu buat PO baru.
@@ -432,7 +432,7 @@ export default function OwnerPurchasesPage() {
             <Building2 className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
             <h3 className="text-sm font-bold text-ink-primary">Direktori Supplier</h3>
           </div>
-          <div className="space-y-3">
+          <div className="max-h-[480px] space-y-3 overflow-y-auto pr-1">
             {suppliers.length === 0 ? (
               <p className="py-8 text-center text-xs text-ink-muted">
                 Belum ada supplier terdaftar.

@@ -17,6 +17,7 @@ import {
   Printer,
   Upload,
   AlertCircle,
+  MessageCircle,
 } from "lucide-react";
 import {
   useShiftStore,
@@ -447,7 +448,14 @@ export default function PosShiftPage() {
                   </span>
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-pastel-lilac px-3 py-1.5 font-semibold text-accent-violet">
                     <Camera className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>Selfie Check-In: {selfieFileName ?? "Tersimpan"}</span>
+                    <span>
+                      Selfie Check-In:{" "}
+                      {demoMode
+                        ? selfieFileName ?? "Tersimpan"
+                        : liveShift?.checkin_selfie_path
+                        ? "Tersimpan"
+                        : "Belum diunggah"}
+                    </span>
                   </span>
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-white border border-pastel-lilac px-3 py-1.5 font-medium text-ink-secondary">
                     <Clock className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -670,7 +678,7 @@ export default function PosShiftPage() {
             <label className="flex h-11 cursor-pointer items-center justify-center gap-2 rounded-control border border-dashed border-pastel-lavender bg-pastel-lilac/30 text-xs font-semibold text-accent-violet">
               <Upload className="h-4 w-4" strokeWidth={1.75} />
               <span className="truncate px-2">
-                {logReceipt ? `Bukti: ${logReceipt}` : "Unggah Foto Nota (receipts-and-notes)"}
+                {logReceipt ? `Bukti: ${logReceipt}` : "Unggah Foto Nota / Bukti"}
               </span>
               <input
                 type="file"
@@ -702,7 +710,7 @@ export default function PosShiftPage() {
                 Belum ada mutasi kas masuk/keluar pada shift ini.
               </p>
             ) : (
-              <div className="space-y-3">
+              <div className="max-h-[420px] space-y-3 overflow-y-auto pr-1">
                 {cashLogs.map((l) => (
                   <div
                     key={l.id}
@@ -820,6 +828,35 @@ export default function PosShiftPage() {
                   </p>
                 </div>
               </div>
+
+              <div className="flex flex-wrap justify-end gap-2.5 border-t border-pastel-lilac pt-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const summary = [
+                      `*Rekap Tutup Shift — ${outletName}*`,
+                      `Kasir: ${cashierName}`,
+                      `Waktu Tutup: ${lastClosingResult.closedAt}`,
+                      `Modal Awal: ${formatIDR(lastClosingResult.openingCash)}`,
+                      `Penjualan Tunai: ${formatIDR(lastClosingResult.cashSales)}`,
+                      `Ekspektasi Sistem: ${formatIDR(lastClosingResult.expectedCash)}`,
+                      `Kas Fisik Dilaporkan: ${formatIDR(lastClosingResult.actualCash)}`,
+                      `Selisih Kas: ${lastClosingResult.variance >= 0 ? "+" : ""}${formatIDR(lastClosingResult.variance)}`,
+                      ...(lastClosingResult.notes ? [`Catatan: ${lastClosingResult.notes}`] : []),
+                    ].join("\n");
+                    const ownerPhone = (ops?.outlet?.phone ?? "").replace(/\D/g, "");
+                    window.open(
+                      `https://wa.me/${ownerPhone}?text=${encodeURIComponent(summary)}`,
+                      "_blank",
+                      "noopener,noreferrer"
+                    );
+                  }}
+                  className="inline-flex h-10 items-center gap-2 rounded-control border border-semantic-up/30 bg-semantic-upBg px-4 text-xs font-bold text-semantic-up transition hover:brightness-95"
+                >
+                  <MessageCircle className="h-4 w-4" strokeWidth={1.75} />
+                  <span>Kirim Rekap ke WA Owner</span>
+                </button>
+              </div>
             </motion.section>
           ) : (
             <motion.form
@@ -847,7 +884,7 @@ export default function PosShiftPage() {
                     required
                     value={closingCash || ""}
                     onChange={(e) => setClosingCash(Number(e.target.value))}
-                    placeholder="Gunakan kalkulator di kanan atau ketik total"
+                    placeholder="Gunakan kalkulator pecahan atau ketik total"
                     className="h-12 w-full rounded-control border border-pastel-lavender bg-white px-4 text-base font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                   />
                 </div>

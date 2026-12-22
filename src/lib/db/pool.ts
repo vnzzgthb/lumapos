@@ -29,6 +29,19 @@ export async function withUserDbContext<T>(
 ): Promise<T> {
   const pool = getDbPool();
   const client = await pool.connect();
+
+  // Satu koneksi pg hanya boleh menjalankan satu query sekaligus (Promise.all di route
+  // memicu DeprecationWarning dan error di pg@9). Antrekan query secara berurutan.
+  const originalQuery = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+  let queue: Promise<unknown> = Promise.resolve();
+  (client as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query = (
+    ...args: unknown[]
+  ) => {
+    const run = queue.then(() => originalQuery(...args));
+    queue = run.catch(() => undefined);
+    return run;
+  };
+
   try {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.current_user_id', $1, TRUE)", [userId]);
@@ -39,6 +52,7 @@ export async function withUserDbContext<T>(
     await client.query("ROLLBACK");
     throw err;
   } finally {
+    (client as unknown as { query: unknown }).query = originalQuery;
     client.release();
   }
 }

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import Decimal from "decimal.js";
+import { createScopedStorage } from "@/lib/storage/tenantStorage";
 
 export type AccountCategory =
   | "asset"
@@ -120,7 +121,7 @@ export const SAK_EMKM_COA: CoaAccount[] = [
   { code: "6105", name: "Beban MDR & Komisi Platform (QRIS/Ojol)", category: "expense", normalBalance: "debit" },
   { code: "6106", name: "Beban Penyusutan Aset Tetap", category: "expense", normalBalance: "debit" },
   { code: "6107", name: "Beban Kerugian Stok / Waste / Opname", category: "expense", normalBalance: "debit" },
-  { code: "6108", name: "Beban Selisih Kas & Pembulatan-", category: "expense", normalBalance: "debit" },
+  { code: "6108", name: "Beban Selisih Kas & Pembulatan", category: "expense", normalBalance: "debit" },
   { code: "6201", name: "Beban Pajak Penghasilan (PPh Final)", category: "tax_expense", normalBalance: "debit" },
 ];
 
@@ -448,7 +449,10 @@ export const useFinanceStore = create<FinanceState>()(
         return { ok: true };
       },
     }),
-    { name: "lumapos-finance-storage" }
+    {
+      name: "lumapos-finance-storage",
+      storage: createScopedStorage("business", { demoOnly: true }),
+    }
   )
 );
 

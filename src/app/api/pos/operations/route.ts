@@ -37,14 +37,21 @@ export async function GET(request: Request) {
         id: string;
         name: string;
         code: string;
+        address: string | null;
+        phone: string | null;
         tax_rate: string;
         tax_inclusive: boolean;
         service_charge_rate: string;
         geofence_enabled: boolean;
+        enabled_modes: string[] | null;
+        receipt_footer: string | null;
+        qris_image_path: string | null;
+        receipt_logo_path: string | null;
         rounding_unit: string;
       }>(
-        `SELECT o.id, o.name, o.code, o.tax_rate, o.tax_inclusive,
-                o.service_charge_rate, o.geofence_enabled, b.rounding_unit
+        `SELECT o.id, o.name, o.code, o.address, o.phone, o.tax_rate, o.tax_inclusive,
+                o.service_charge_rate, o.geofence_enabled, o.enabled_modes,
+                o.receipt_footer, o.qris_image_path, o.receipt_logo_path, b.rounding_unit
          FROM public.outlets o
          JOIN public.businesses b ON b.id = o.business_id
          WHERE o.business_id = $1 AND o.is_active = TRUE
@@ -78,7 +85,7 @@ export async function GET(request: Request) {
       const activeShift = shiftRes.rows[0] ?? null;
       const shiftId = isUuid(shiftParam) ? shiftParam : activeShift?.id ?? null;
 
-      const [tables, jobs, heldOrders, shiftCashLogs, orders, receivables, categories, financialAccounts, customers] =
+      const [tables, jobs, heldOrders, shiftCashLogs, orders, receivables, categories, financialAccounts, customers, vouchers] =
         await Promise.all([
           client.query(
             `SELECT ot.*,
@@ -122,11 +129,9 @@ export async function GET(request: Request) {
                     o.net_amount, o.paid_amount, o.change_amount, o.voucher_code, o.reprint_count,
                     o.status, o.kds_status, o.notes, o.created_at,
                     COALESCE((
-                      SELECT op.method::text
+                      SELECT STRING_AGG(op.method::text, ' + ' ORDER BY op.amount DESC)
                       FROM public.order_payments op
                       WHERE op.order_id = o.id
-                      ORDER BY op.amount DESC
-                      LIMIT 1
                     ), 'cash') AS payment_method,
                     COALESCE((
                       SELECT jsonb_agg(jsonb_build_object(
@@ -134,6 +139,7 @@ export async function GET(request: Request) {
                         'product_id', oi.product_id,
                         'name', oi.product_name_snapshot,
                         'variant', oi.variant_name_snapshot,
+                        'unit_short', u.short_name,
                         'qty', oi.qty,
                         'unit_price', oi.unit_price,
                         'line_total', oi.line_total,
@@ -143,6 +149,7 @@ export async function GET(request: Request) {
                       FROM public.order_items oi
                       LEFT JOIN public.products p ON p.id = oi.product_id
                       LEFT JOIN public.categories c ON c.id = p.category_id
+                      LEFT JOIN public.units u ON u.id = oi.unit_id
                       WHERE oi.order_id = o.id
                     ), '[]'::jsonb) AS items,
                     (
@@ -208,6 +215,18 @@ export async function GET(request: Request) {
              LIMIT 200`,
             [session.businessId]
           ),
+          client.query(
+            `SELECT id, code, discount_type, discount_value, max_discount_amount, min_order_amount
+             FROM public.vouchers
+             WHERE business_id = $1
+               AND is_active = TRUE
+               AND (starts_at IS NULL OR starts_at <= NOW())
+               AND (ends_at IS NULL OR ends_at >= NOW())
+               AND (usage_limit IS NULL OR usage_count < usage_limit)
+             ORDER BY created_at DESC
+             LIMIT 100`,
+            [session.businessId]
+          ),
         ]);
 
       return {
@@ -222,6 +241,7 @@ export async function GET(request: Request) {
         categories: categories.rows,
         financialAccounts: financialAccounts.rows,
         customers: customers.rows,
+        vouchers: vouchers.rows,
       };
     });
 
@@ -242,6 +262,27 @@ export async function POST(request: Request) {
   const outletId = isUuid(body.outletId) ? body.outletId : session.outletId ?? null;
 
   try {
+    if (body.action === "quick_create_customer") {
+      const name = strField(body.name, 140);
+      const phoneWa = strField(body.phoneWa, 30).replace(/[^\d+]/g, "");
+      if (!name || phoneWa.length < 8) {
+        return NextResponse.json(
+          { error: "Nama member dan nomor WhatsApp (min. 8 digit) wajib diisi." },
+          { status: 400 }
+        );
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `INSERT INTO public.customers (business_id, name, phone_wa, rfm_segment)
+           VALUES ($1, $2, $3, 'new')
+           RETURNING id, name, phone_wa, points_balance, credit_enabled, credit_limit, current_debt`,
+          [session.businessId, name, phoneWa]
+        );
+        return res.rows[0];
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
     if (body.action === "create_table") {
       const tableNumber = strField(body.tableNumber, 20);
       const capacity = Number(body.capacity ?? 4);

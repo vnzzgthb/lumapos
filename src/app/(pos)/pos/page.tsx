@@ -1,6 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import Decimal from "decimal.js";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -23,6 +25,13 @@ import {
   X,
   Package,
   AlertCircle,
+  StickyNote,
+  Bluetooth,
+  MessageCircle,
+  Split,
+  UtensilsCrossed,
+  Clock,
+  Layers,
 } from "lucide-react";
 import { DEMO_POS_CATALOG, type PosCatalogItem } from "@/lib/demoData";
 import { usePosCartStore, type CartItem, type PosOrderType } from "@/stores/usePosCartStore";
@@ -33,7 +42,13 @@ import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { formatIDR } from "@/lib/utils";
 import { MOTION_SPRINGS, SILKY_EASE, modalVariants } from "@/lib/motion/presets";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
+import { NumericInput } from "@/components/ui/NumericInput";
 import { offlineDb } from "@/lib/offline/dexieDb";
+import {
+  buildWhatsappReceiptMessage,
+  printViaWebBluetoothEscPos,
+  type ThermalReceiptPayload,
+} from "@/lib/pos/escposBluetooth";
 
 const DEMO_CATEGORIES = ["Semua", "Minuman", "Makanan", "Grosir", "Jasa"];
 const PASTEL_ACCENTS = ["#F4E7F8", "#C3C7F4", "#F2DDDC", "#F6BCBA", "#E3AADD", "#C8A8E9"];
@@ -50,13 +65,50 @@ interface RawCatalogRow {
   sku: string;
   barcode: string | null;
   name: string;
+  image_url?: string | null;
   product_type: "single" | "variant" | "service" | "bundle" | "raw_material" | "semi_finished";
   sell_price: number | string;
   ojol_price: number | string;
   track_inventory: boolean;
   qty_on_hand: number | string;
   reorder_point: number | string;
+  variants?: {
+    id: string;
+    sku: string;
+    barcode?: string | null;
+    variant_name: string;
+    sell_price: number | string;
+    qty_on_hand: number | string;
+  }[];
+  uom_conversions?: {
+    unit_id: string;
+    unit_short: string;
+    conversion_factor: number | string;
+    sell_price: number | string | null;
+  }[];
   price_tiers?: { min_qty: number | string; tier_price: number | string }[];
+}
+
+function playScanBeep() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 880;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.06);
+    setTimeout(() => void ctx.close(), 120);
+  } catch {
+    // Abaikan jika browser memblokir audio otomatis
+  }
 }
 
 export default function PosCashierPage() {
@@ -66,16 +118,50 @@ export default function PosCashierPage() {
   const [isOnline, setIsOnline] = useState(true);
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [payMethod, setPayMethod] = useState<"cash" | "qris" | "bank_transfer" | "kasbon">("cash");
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [splitMethod2, setSplitMethod2] = useState<"cash" | "qris" | "bank_transfer">("qris");
+  const [splitAmount1, setSplitAmount1] = useState<number>(0);
   const [cashTendered, setCashTendered] = useState<number>(0);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [btPrinting, setBtPrinting] = useState(false);
+  const [btFeedback, setBtFeedback] = useState<string | null>(null);
   const [submittingPay, setSubmittingPay] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const [memberModalOpen, setMemberModalOpen] = useState(false);
+  const [memberSearch, setMemberSearch] = useState("");
+  const [quickMemberOpen, setQuickMemberOpen] = useState(false);
+  const [newMemberName, setNewMemberName] = useState("");
+  const [newMemberPhone, setNewMemberPhone] = useState("");
+  const [savingMember, setSavingMember] = useState(false);
+  const [memberErr, setMemberErr] = useState<string | null>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [selectedTableNumber, setSelectedTableNumber] = useState("");
+  const [optionPickerProduct, setOptionPickerProduct] = useState<PosCatalogItem | null>(null);
   const [promoInputOpen, setPromoInputOpen] = useState(false);
   const [promoDraft, setPromoDraft] = useState("");
+  const [promoError, setPromoError] = useState<string | null>(null);
   const [checkoutSuccess, setCheckoutSuccess] = useState<{
     invoice: string;
+    publicToken?: string;
     change: number;
+    paid: number;
+    netAmount: number;
+    grossAmount: number;
+    discountAmount: number;
+    serviceChargeAmount: number;
+    taxAmount: number;
+    roundingAmount: number;
+    payMethod: string;
+    payLabel: string;
+    orderType: string;
+    items: {
+      name: string;
+      qty: number;
+      unitPrice: number;
+      modifiersTotal?: number;
+      itemDiscountPct: number;
+      kitchenNotes?: string;
+    }[];
     offline: boolean;
   } | null>(null);
 
@@ -90,6 +176,9 @@ export default function PosCashierPage() {
     items,
     addItem,
     updateQty,
+    setItemDiscount,
+    setItemMeta,
+    syncItemPrices,
     removeItem,
     clearCart,
     voucherCode,
@@ -133,9 +222,27 @@ export default function PosCashierPage() {
         reorderPoint: Number(row.reorder_point),
         trackInventory: row.track_inventory,
         accentBg: cat?.color || PASTEL_ACCENTS[idx % PASTEL_ACCENTS.length],
+        imageUrl: row.image_url ?? undefined,
         tierHint: firstTier
           ? `${Number(firstTier.min_qty)}+ ${formatIDR(Number(firstTier.tier_price))}`
           : undefined,
+        variants: (row.variants ?? []).map((v) => ({
+          id: v.id,
+          sku: v.sku,
+          barcode: v.barcode ?? null,
+          variantName: v.variant_name,
+          sellPrice: Number(v.sell_price),
+          qtyOnHand: Number(v.qty_on_hand),
+        })),
+        uomConversions: (row.uom_conversions ?? []).map((u) => ({
+          unitId: u.unit_id,
+          unitShort: u.unit_short,
+          conversionFactor: Number(u.conversion_factor),
+          sellPrice:
+            u.sell_price !== null && u.sell_price !== undefined
+              ? Number(u.sell_price)
+              : Number(row.sell_price) * Number(u.conversion_factor),
+        })),
       };
     });
   }, [demoMode, catalogQuery.data, ops?.categories]);
@@ -153,6 +260,48 @@ export default function PosCashierPage() {
   const serviceChargePct = demoMode ? 0 : Number(ops?.outlet?.service_charge_rate ?? 0);
   const roundingUnit = (demoMode ? 100 : Number(ops?.outlet?.rounding_unit ?? 0)) as 0 | 100 | 500;
 
+  // Otomatis sinkronkan harga item di keranjang saat ganti channel (misal Ritel <-> Ojol)
+  useEffect(() => {
+    if (catalogItems.length === 0 || items.length === 0) return;
+    const priceMap: Record<string, number> = {};
+    for (const p of catalogItems) {
+      priceMap[p.id] = orderType === "ojol" ? p.ojolPrice : p.sellPrice;
+    }
+    syncItemPrices(priceMap);
+  }, [orderType, catalogItems, items.length, syncItemPrices]);
+
+  // Hitung diskon voucher secara live agar nominal langsung berubah sebelum klik Bayar
+  const computedVoucherDiscount = useMemo(() => {
+    if (!voucherCode) return 0;
+    if (demoMode) return voucherDiscountAmount;
+    const matched = (ops?.vouchers ?? []).find(
+      (v) => v.code.toUpperCase() === voucherCode.toUpperCase()
+    );
+    if (!matched) return voucherDiscountAmount;
+
+    const cartBase = items.reduce((acc, item) => {
+      const lineGross = new Decimal(item.unitPrice)
+        .plus(item.modifiersTotal)
+        .times(item.qty);
+      const afterItemDisc = lineGross.times(
+        new Decimal(1).minus(new Decimal(item.itemDiscountPct).div(100))
+      );
+      return acc.plus(afterItemDisc);
+    }, new Decimal(0));
+
+    const minOrder = new Decimal(matched.min_order_amount ?? 0);
+    if (cartBase.lt(minOrder)) return 0;
+
+    let disc =
+      matched.discount_type === "percentage"
+        ? cartBase.times(new Decimal(matched.discount_value).div(100))
+        : new Decimal(matched.discount_value);
+    if (matched.max_discount_amount !== null && Number(matched.max_discount_amount) > 0) {
+      disc = Decimal.min(disc, new Decimal(matched.max_discount_amount));
+    }
+    return Decimal.min(cartBase, disc).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
+  }, [voucherCode, demoMode, voucherDiscountAmount, ops?.vouchers, items]);
+
   const totals = useMemo(() => {
     return calculatePosTotals({
       items: items.map((i) => ({
@@ -161,13 +310,13 @@ export default function PosCashierPage() {
         qty: i.qty,
         itemDiscountPct: i.itemDiscountPct,
       })),
-      voucherDiscountAmount,
+      voucherDiscountAmount: computedVoucherDiscount,
       taxRatePct,
       taxInclusive,
       serviceChargePct,
       roundingUnit: roundingUnit === 100 || roundingUnit === 500 ? roundingUnit : 0,
     });
-  }, [items, voucherDiscountAmount, taxRatePct, taxInclusive, serviceChargePct, roundingUnit]);
+  }, [items, computedVoucherDiscount, taxRatePct, taxInclusive, serviceChargePct, roundingUnit]);
 
   const liveShift = ops?.activeShift ?? null;
   const shiftIsOpen = demoMode ? demoShift.status === "open" : Boolean(liveShift);
@@ -245,24 +394,10 @@ export default function PosCashierPage() {
     };
   }, []);
 
-  // Keyboard shortcuts kasir (F2 Cari, F4 Hold, F6 Member, F8 Bayar, Esc Tutup Modal)
+  // Tutup modal saat tekan Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "F2") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      } else if (e.key === "F4") {
-        e.preventDefault();
-        handleHoldOrder("");
-      } else if (e.key === "F6" && !demoMode) {
-        e.preventDefault();
-        setMemberModalOpen(true);
-      } else if (e.key === "F8" && items.length > 0) {
-        e.preventDefault();
-        setPayError(null);
-        setCashTendered(totals.netAmount);
-        setPayModalOpen(true);
-      } else if (e.key === "Escape") {
+      if (e.key === "Escape") {
         setPayModalOpen(false);
         setMemberModalOpen(false);
         setPromoInputOpen(false);
@@ -271,7 +406,7 @@ export default function PosCashierPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [items.length, totals.netAmount, demoMode, handleHoldOrder]);
+  }, []);
 
   const filteredProducts = useMemo(() => {
     return catalogItems.filter((p) => {
@@ -287,13 +422,90 @@ export default function PosCashierPage() {
   }, [catalogItems, activeCategory, searchQuery]);
 
   const handleSelectProduct = (p: PosCatalogItem) => {
-    if (p.trackInventory && p.qtyOnHand <= 0) return;
+    if (p.trackInventory && p.qtyOnHand <= 0 && (p.variants?.length ?? 0) === 0) return;
+    if ((p.variants?.length ?? 0) > 0 || (p.uomConversions?.length ?? 0) > 0) {
+      setOptionPickerProduct(p);
+      return;
+    }
     const effectivePrice = orderType === "ojol" ? p.ojolPrice : p.sellPrice;
     addItem({
       productId: p.id,
       name: p.name,
       unitPrice: effectivePrice,
     });
+  };
+
+  const handleBarcodeEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Enter") return;
+    const raw = searchQuery.trim();
+    if (!raw) return;
+    const q = raw.toLowerCase();
+
+    for (const p of catalogItems) {
+      const matchedVariant = p.variants?.find(
+        (v) =>
+          (v.barcode && v.barcode.toLowerCase() === q) || v.sku.toLowerCase() === q
+      );
+      if (matchedVariant) {
+        e.preventDefault();
+        if (p.trackInventory && matchedVariant.qtyOnHand <= 0) return;
+        addItem({
+          productId: p.id,
+          variantId: matchedVariant.id,
+          variantName: matchedVariant.variantName,
+          name: `${p.name} (${matchedVariant.variantName})`,
+          unitPrice: matchedVariant.sellPrice,
+        });
+        playScanBeep();
+        setSearchQuery("");
+        return;
+      }
+
+      if ((p.barcode && p.barcode.toLowerCase() === q) || p.sku.toLowerCase() === q) {
+        e.preventDefault();
+        if (p.trackInventory && p.qtyOnHand <= 0) return;
+        const effectivePrice = orderType === "ojol" ? p.ojolPrice : p.sellPrice;
+        addItem({
+          productId: p.id,
+          name: p.name,
+          unitPrice: effectivePrice,
+        });
+        playScanBeep();
+        setSearchQuery("");
+        return;
+      }
+    }
+  };
+
+  const handleQuickCreateMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newMemberName.trim();
+    const cleanPhone = newMemberPhone.replace(/\D/g, "");
+    if (!cleanName || cleanPhone.length < 8) {
+      setMemberErr("Nama member & nomor WA (minimal 8 digit) wajib diisi.");
+      return;
+    }
+    setMemberErr(null);
+    setSavingMember(true);
+    try {
+      const created = (await lumaposApi.mutatePosOperations({
+        action: "quick_create_customer",
+        name: cleanName,
+        phoneWa: cleanPhone,
+      })) as { id: string; name: string };
+      setSelectedCustomerId(created.id);
+      setCustomerName(created.name);
+      setNewMemberName("");
+      setNewMemberPhone("");
+      setQuickMemberOpen(false);
+      setMemberSearch("");
+      setMemberModalOpen(false);
+      invalidatePos();
+    } catch (err) {
+      setMemberErr((err as Error).message || "Gagal mendaftarkan member baru.");
+    } finally {
+      setSavingMember(false);
+    }
   };
 
   const handleDecreaseItem = (item: CartItem) => {
@@ -308,9 +520,53 @@ export default function PosCashierPage() {
 
   const handleCompletePayment = async () => {
     setPayError(null);
-    const paid = payMethod === "cash" ? Math.max(cashTendered, totals.netAmount) : totals.netAmount;
-    const change = Math.max(0, paid - totals.netAmount);
+    setBtFeedback(null);
+    const methodLabel = (m: string) =>
+      m === "cash"
+        ? "Tunai"
+        : m === "qris"
+        ? "QRIS"
+        : m === "bank_transfer"
+        ? "Transfer/EDC"
+        : "Kasbon";
+
+    if (splitEnabled) {
+      if (payMethod === "kasbon") {
+        setPayError("Split payment tidak bisa digabung dengan Kasbon.");
+        return;
+      }
+      if (splitMethod2 === payMethod) {
+        setPayError("Pilih 2 metode pembayaran yang berbeda untuk Split Payment.");
+        return;
+      }
+      if (splitAmount1 <= 0 || splitAmount1 >= totals.netAmount) {
+        setPayError("Nominal pembayaran pertama harus lebih dari Rp0 dan kurang dari total tagihan.");
+        return;
+      }
+    }
+
+    const splitAmount2 = splitEnabled
+      ? Decimal.max(0, new Decimal(totals.netAmount).minus(splitAmount1)).toNumber()
+      : 0;
+    const paid = splitEnabled
+      ? totals.netAmount
+      : payMethod === "cash"
+      ? Math.max(cashTendered, totals.netAmount)
+      : totals.netAmount;
+    const change = splitEnabled ? 0 : Math.max(0, paid - totals.netAmount);
+    const activePayLabel = splitEnabled
+      ? `${methodLabel(payMethod)} + ${methodLabel(splitMethod2)}`
+      : methodLabel(payMethod);
     const idempotencyKey = crypto.randomUUID();
+
+    const itemSnapshots = items.map((i) => ({
+      name: i.name,
+      qty: i.qty,
+      unitPrice: i.unitPrice,
+      modifiersTotal: i.modifiersTotal,
+      itemDiscountPct: i.itemDiscountPct,
+      kitchenNotes: i.kitchenNotes,
+    }));
 
     if (demoMode) {
       const invoiceNo = isOnline
@@ -343,10 +599,27 @@ export default function PosCashierPage() {
         changeAmount: change,
       });
 
-      setCheckoutSuccess({ invoice: invoiceNo, change, offline: !isOnline });
+      setCheckoutSuccess({
+        invoice: invoiceNo,
+        change,
+        paid,
+        netAmount: totals.netAmount,
+        grossAmount: totals.grossAmount,
+        discountAmount: totals.discountAmount,
+        serviceChargeAmount: totals.serviceChargeAmount,
+        taxAmount: totals.taxAmount,
+        roundingAmount: totals.roundingAmount,
+        payMethod,
+        payLabel: activePayLabel,
+        orderType,
+        items: itemSnapshots,
+        offline: !isOnline,
+      });
       clearCart();
       setSelectedCustomerId(null);
       setCashTendered(0);
+      setSplitEnabled(false);
+      setSplitAmount1(0);
       return;
     }
 
@@ -359,15 +632,37 @@ export default function PosCashierPage() {
       return;
     }
 
-    const matchedAccount = ops?.financialAccounts.find((a) =>
-      payMethod === "cash"
-        ? a.account_type === "cash_drawer"
-        : payMethod === "qris"
-        ? a.account_type === "qris_settlement" || a.account_type === "ewallet"
-        : payMethod === "bank_transfer"
-        ? a.account_type === "bank" || a.account_type === "edc_settlement"
-        : false
-    );
+    const resolveAccountId = (method: string) =>
+      ops?.financialAccounts.find((a) =>
+        method === "cash"
+          ? a.account_type === "cash_drawer"
+          : method === "qris"
+          ? a.account_type === "qris_settlement" || a.account_type === "ewallet"
+          : method === "bank_transfer"
+          ? a.account_type === "bank" || a.account_type === "edc_settlement"
+          : false
+      )?.id ?? null;
+
+    const paymentLegs = splitEnabled
+      ? [
+          {
+            method: payMethod,
+            amount: splitAmount1,
+            financial_account_id: resolveAccountId(payMethod),
+          },
+          {
+            method: splitMethod2,
+            amount: splitAmount2,
+            financial_account_id: resolveAccountId(splitMethod2),
+          },
+        ]
+      : [
+          {
+            method: payMethod,
+            amount: paid,
+            financial_account_id: resolveAccountId(payMethod),
+          },
+        ];
 
     const localCreatedAt = new Date().toISOString();
     const rpcPayload: Record<string, unknown> = {
@@ -377,19 +672,18 @@ export default function PosCashierPage() {
       idempotency_key: idempotencyKey,
       customer_id: selectedCustomerId,
       order_type: orderType,
+      table_number: orderType === "dine_in" && selectedTableNumber.trim() ? selectedTableNumber.trim() : null,
       voucher_code: voucherCode || null,
       items: items.map((i) => ({
         product_id: i.productId,
+        variant_id: i.variantId ?? null,
+        unit_id: i.unitId ?? null,
+        conversion_factor: i.conversionFactor ?? 1,
         qty: i.qty,
         item_discount_pct: i.itemDiscountPct,
+        kitchen_notes: i.kitchenNotes?.trim() || null,
       })),
-      payments: [
-        {
-          method: payMethod,
-          amount: paid,
-          financial_account_id: matchedAccount?.id ?? null,
-        },
-      ],
+      payments: paymentLegs,
     };
 
     const queueOffline = async () => {
@@ -406,10 +700,27 @@ export default function PosCashierPage() {
         retry_count: 0,
         local_created_at: localCreatedAt,
       });
-      setCheckoutSuccess({ invoice: localRef, change, offline: true });
+      setCheckoutSuccess({
+        invoice: localRef,
+        change,
+        paid,
+        netAmount: totals.netAmount,
+        grossAmount: totals.grossAmount,
+        discountAmount: totals.discountAmount,
+        serviceChargeAmount: totals.serviceChargeAmount,
+        taxAmount: totals.taxAmount,
+        roundingAmount: totals.roundingAmount,
+        payMethod,
+        payLabel: activePayLabel,
+        orderType,
+        items: itemSnapshots,
+        offline: true,
+      });
       clearCart();
       setSelectedCustomerId(null);
       setCashTendered(0);
+      setSplitEnabled(false);
+      setSplitAmount1(0);
     };
 
     setSubmittingPay(true);
@@ -421,16 +732,32 @@ export default function PosCashierPage() {
 
       const res = (await lumaposApi.checkoutPos(rpcPayload)) as {
         invoice_number: string;
+        public_receipt_token?: string;
         change_amount: number | string;
       };
       setCheckoutSuccess({
         invoice: res.invoice_number,
+        publicToken: res.public_receipt_token,
         change: Number(res.change_amount ?? change),
+        paid,
+        netAmount: totals.netAmount,
+        grossAmount: totals.grossAmount,
+        discountAmount: totals.discountAmount,
+        serviceChargeAmount: totals.serviceChargeAmount,
+        taxAmount: totals.taxAmount,
+        roundingAmount: totals.roundingAmount,
+        payMethod,
+        payLabel: activePayLabel,
+        orderType,
+        items: itemSnapshots,
         offline: false,
       });
       clearCart();
       setSelectedCustomerId(null);
+      setSelectedTableNumber("");
       setCashTendered(0);
+      setSplitEnabled(false);
+      setSplitAmount1(0);
       invalidatePos();
     } catch (err) {
       if (!navigator.onLine || err instanceof TypeError) {
@@ -443,12 +770,137 @@ export default function PosCashierPage() {
     }
   };
 
+  const buildThermalPayload = (): ThermalReceiptPayload | null => {
+    if (!checkoutSuccess) return null;
+    return {
+      outletName: outletTitle,
+      address: ops?.outlet?.address,
+      phone: ops?.outlet?.phone,
+      invoice: checkoutSuccess.invoice,
+      cashierName: cashierTitle,
+      orderType: checkoutSuccess.orderType,
+      payLabel: checkoutSuccess.payLabel,
+      items: checkoutSuccess.items,
+      grossAmount: checkoutSuccess.grossAmount,
+      discountAmount: checkoutSuccess.discountAmount,
+      serviceChargeAmount: checkoutSuccess.serviceChargeAmount,
+      taxAmount: checkoutSuccess.taxAmount,
+      roundingAmount: checkoutSuccess.roundingAmount,
+      netAmount: checkoutSuccess.netAmount,
+      paidAmount: checkoutSuccess.paid,
+      changeAmount: checkoutSuccess.change,
+      footer: ops?.outlet?.receipt_footer,
+    };
+  };
+
+  const handleBluetoothPrint = async () => {
+    const payload = buildThermalPayload();
+    if (!payload) return;
+    setBtFeedback(null);
+    setBtPrinting(true);
+    try {
+      await printViaWebBluetoothEscPos(payload);
+      setBtFeedback("Struk berhasil dikirim ke printer Bluetooth 58mm.");
+    } catch (err) {
+      setBtFeedback((err as Error).message || "Gagal mencetak via Bluetooth.");
+    } finally {
+      setBtPrinting(false);
+    }
+  };
+
+  const handleShareWhatsappReceipt = () => {
+    const payload = buildThermalPayload();
+    if (!payload || !checkoutSuccess) return;
+    const receiptUrl = checkoutSuccess.publicToken
+      ? `${window.location.origin}/receipt/${checkoutSuccess.publicToken}`
+      : undefined;
+    const msg = buildWhatsappReceiptMessage(payload, receiptUrl);
+    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener,noreferrer");
+  };
+
+  const handlePrintThermalReceipt = () => {
+    if (!checkoutSuccess) return;
+    const win = window.open("", "_blank", "width=340,height=640");
+    if (!win) return;
+    const esc = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const payLabel =
+      checkoutSuccess.payMethod === "cash"
+        ? "Tunai"
+        : checkoutSuccess.payMethod === "qris"
+        ? "QRIS"
+        : checkoutSuccess.payMethod === "bank_transfer"
+        ? "Transfer / EDC"
+        : "Kasbon";
+    const rowsHtml = checkoutSuccess.items
+      .map((it) => {
+        const lineNet = new Decimal(it.unitPrice)
+          .times(it.qty)
+          .times(new Decimal(1).minus(new Decimal(it.itemDiscountPct).div(100)))
+          .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+          .toNumber();
+        return `<tr>
+          <td style="padding:3px 0;">${esc(it.name)}<br/><span style="color:#666;font-size:10px;">${it.qty} x ${formatIDR(it.unitPrice)}${it.itemDiscountPct > 0 ? ` (Disc ${it.itemDiscountPct}%)` : ""}</span>${it.kitchenNotes ? `<br/><span style="color:#444;font-size:10px;font-style:italic;">* ${esc(it.kitchenNotes)}</span>` : ""}</td>
+          <td style="text-align:right;vertical-align:top;padding:3px 0;">${formatIDR(lineNet)}</td>
+        </tr>`;
+      })
+      .join("");
+    const footerText = ops?.outlet?.receipt_footer || "Terima kasih telah berbelanja!";
+    const logoUrl = ops?.outlet?.receipt_logo_path
+      ? `${window.location.origin}${lumaposApi.getUploadUrl(ops.outlet.receipt_logo_path)}`
+      : "";
+    const html = `<!doctype html><html><head><meta charset="utf-8"/><title>Struk ${esc(checkoutSuccess.invoice)}</title>
+      <style>@page{size:58mm auto;margin:4mm;}body{font-family:ui-monospace,monospace;font-size:11px;color:#111;width:54mm;margin:0 auto;}h1{font-size:14px;margin:0 0 2px;text-align:center;}p{margin:2px 0;text-align:center;}hr{border:0;border-top:1px dashed #333;margin:6px 0;}table{width:100%;border-collapse:collapse;}td{font-size:11px;}.logo{display:block;max-height:44px;max-width:44mm;margin:0 auto 5px;object-fit:contain;}</style>
+      </head><body>
+      ${logoUrl ? `<img class="logo" src="${esc(logoUrl)}" alt="Logo"/>` : ""}
+      <h1>${esc(outletTitle)}</h1>
+      ${ops?.outlet?.address ? `<p>${esc(ops.outlet.address)}</p>` : ""}
+      ${ops?.outlet?.phone ? `<p>Telp: ${esc(ops.outlet.phone)}</p>` : ""}
+      <hr/>
+      <p style="text-align:left;">No: ${esc(checkoutSuccess.invoice)}<br/>Kasir: ${esc(cashierTitle)} • ${esc(checkoutSuccess.orderType.toUpperCase())}<br/>Waktu: ${new Date().toLocaleString("id-ID")}</p>
+      <hr/>
+      <table>${rowsHtml}</table>
+      <hr/>
+      <table>
+        <tr><td>Subtotal</td><td style="text-align:right;">${formatIDR(checkoutSuccess.grossAmount)}</td></tr>
+        ${checkoutSuccess.discountAmount > 0 ? `<tr><td>Diskon</td><td style="text-align:right;">-${formatIDR(checkoutSuccess.discountAmount)}</td></tr>` : ""}
+        ${checkoutSuccess.serviceChargeAmount > 0 ? `<tr><td>Service</td><td style="text-align:right;">${formatIDR(checkoutSuccess.serviceChargeAmount)}</td></tr>` : ""}
+        ${checkoutSuccess.taxAmount > 0 ? `<tr><td>Pajak</td><td style="text-align:right;">${formatIDR(checkoutSuccess.taxAmount)}</td></tr>` : ""}
+        ${checkoutSuccess.roundingAmount !== 0 ? `<tr><td>Pembulatan</td><td style="text-align:right;">${formatIDR(checkoutSuccess.roundingAmount)}</td></tr>` : ""}
+        <tr style="font-weight:bold;font-size:12px;"><td style="padding-top:4px;">TOTAL</td><td style="text-align:right;padding-top:4px;">${formatIDR(checkoutSuccess.netAmount)}</td></tr>
+        <tr><td>Bayar (${esc(payLabel)})</td><td style="text-align:right;">${formatIDR(checkoutSuccess.paid)}</td></tr>
+        <tr><td>Kembalian</td><td style="text-align:right;">${formatIDR(checkoutSuccess.change)}</td></tr>
+      </table>
+      <hr/>
+      <p>${esc(footerText)}</p>
+      <script>window.onload=function(){window.print();};</script>
+      </body></html>`;
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+  };
+
   return (
-    <div className="flex flex-1 flex-col lg:flex-row min-h-0">
+    <div className="flex flex-1 flex-col md:flex-row min-h-0 md:overflow-hidden">
       {/* LEFT PANE (65%): Katalog Produk & Filter */}
-      <section className="flex flex-1 flex-col border-b border-white/60 p-4 sm:p-6 lg:border-b-0 lg:border-r min-w-0">
+      <section className="flex flex-1 flex-col min-h-0 min-w-0 border-b border-white/60 p-3 sm:p-4 md:border-b-0 md:border-r">
+        {!shiftIsOpen && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-semantic-warn/30 bg-semantic-warnBg px-3.5 py-2 text-xs font-semibold text-semantic-warn">
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+              <span>Shift kasir belum dibuka. Buka shift terlebih dahulu sebelum memproses pembayaran.</span>
+            </span>
+            <Link
+              href="/pos/shift"
+              className="rounded-full bg-white px-3 py-1 text-[11px] font-bold text-accent-violet shadow-sm hover:bg-pastel-lilac/40"
+            >
+              Buka Shift Sekarang
+            </Link>
+          </div>
+        )}
+
         {/* Header Bar Kasir */}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
           <div>
             <h1 className="text-lg font-bold tracking-tight text-ink-primary">
               POS Kasir — {outletTitle}
@@ -468,7 +920,8 @@ export default function PosCashierPage() {
                 ref={searchInputRef}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Scan barcode / cari produk (F2)..."
+                onKeyDown={handleBarcodeEnter}
+                placeholder="Scan barcode (Enter) / cari produk..."
                 className="h-10 w-full rounded-full border border-white/90 bg-white/85 pl-10 pr-10 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none"
               />
               <ScanBarcode
@@ -495,7 +948,7 @@ export default function PosCashierPage() {
         </div>
 
         {/* Category Filter Pills */}
-        <div className="mb-5 flex items-center gap-2 overflow-x-auto pb-1">
+        <div className="mb-3 flex items-center gap-1.5 overflow-x-auto pb-1">
           {categories.map((cat) => {
             const active = activeCategory === cat;
             return (
@@ -526,8 +979,20 @@ export default function PosCashierPage() {
               <div key={idx} className="pastel-skeleton h-48 rounded-tile" />
             ))}
           </div>
+        ) : filteredProducts.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center rounded-card border border-dashed border-pastel-lavender/70 bg-white/60 px-6 py-12 text-center">
+            <Package className="mb-2.5 h-8 w-8 text-accent-violet/60" strokeWidth={1.6} />
+            <p className="text-sm font-bold text-ink-primary">
+              {searchQuery.trim() ? "Produk tidak ditemukan" : "Katalog cabang masih kosong"}
+            </p>
+            <p className="mt-1 max-w-xs text-xs text-ink-secondary">
+              {searchQuery.trim()
+                ? "Coba kata kunci atau kategori lain."
+                : "Tambahkan produk di Dashboard Owner (menu Produk & BOM) agar tampil di layar kasir."}
+            </p>
+          </div>
         ) : (
-          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 xl:grid-cols-4 overflow-y-auto pr-1">
+          <div className="grid max-h-[52vh] flex-1 grid-cols-2 content-start gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3 md:max-h-none md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {filteredProducts.map((p) => {
               const isOut = p.trackInventory && p.qtyOnHand <= 0;
               const isLow = p.trackInventory && p.qtyOnHand > 0 && p.qtyOnHand <= p.reorderPoint;
@@ -555,10 +1020,24 @@ export default function PosCashierPage() {
                   )}
 
                   <div
-                    className="mb-3 flex aspect-[4/3] w-full items-center justify-center rounded-xl"
+                    className="mb-3 flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl"
                     style={{ backgroundColor: `${p.accentBg}88` }}
                   >
-                    <Package className="h-7 w-7 text-accent-violet/70" strokeWidth={1.6} />
+                    {p.imageUrl ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={
+                          /^https?:\/\//i.test(p.imageUrl)
+                            ? p.imageUrl
+                            : lumaposApi.getUploadUrl(p.imageUrl)
+                        }
+                        alt={p.name}
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <Package className="h-7 w-7 text-accent-violet/70" strokeWidth={1.6} />
+                    )}
                   </div>
 
                   <div className="mb-1.5 flex items-center justify-between gap-1">
@@ -600,20 +1079,9 @@ export default function PosCashierPage() {
           </div>
         )}
 
-        {/* Shortcut Footer Bar */}
-        <div className="mt-4 hidden items-center justify-between border-t border-white/60 pt-3 text-[11px] text-ink-muted sm:flex">
-          <div className="flex items-center gap-4">
-            <span>
-              <strong className="font-mono text-ink-secondary">[F2]</strong> Cari / Barcode
-            </span>
-            <span>
-              <strong className="font-mono text-ink-secondary">[F4]</strong> Hold Order
-            </span>
-            <span>
-              <strong className="font-mono text-ink-secondary">[F8]</strong> Bayar Cepat
-            </span>
-          </div>
-          {heldOrders.length > 0 && (
+        {/* Bar Lanjutkan Hold (hanya tampil jika ada pesanan ditahan) */}
+        {heldOrders.length > 0 && (
+          <div className="mt-auto flex items-center justify-end border-t border-white/60 pt-2.5 text-[11px]">
             <button
               onClick={() => {
                 const target = heldOrders[0];
@@ -632,12 +1100,12 @@ export default function PosCashierPage() {
             >
               Lanjutkan Hold ({heldOrders.length})
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </section>
 
       {/* RIGHT PANE (35%): Frosted Cart Panel */}
-      <aside className="flex w-full flex-col justify-between bg-white/55 p-4 sm:p-5 lg:w-[390px] lg:shrink-0">
+      <aside className="flex w-full flex-col justify-between bg-white/55 p-3.5 sm:p-4 md:w-[320px] lg:w-[375px] md:shrink-0 min-h-0">
         <div className="flex flex-col min-h-0 flex-1">
           {/* Segmented Order Type Control */}
           <div className="mb-3 grid grid-cols-4 rounded-control border border-pastel-lilac bg-white/75 p-1">
@@ -664,6 +1132,35 @@ export default function PosCashierPage() {
             })}
           </div>
 
+          {/* Pilih Meja Cepat untuk Mode Dine-In */}
+          {orderType === "dine_in" && (
+            <div className="mb-3 flex items-center gap-2 rounded-control border border-pastel-lilac bg-white/85 px-3 py-1.5 text-xs">
+              <UtensilsCrossed className="h-3.5 w-3.5 shrink-0 text-accent-violet" strokeWidth={1.75} />
+              {(ops?.tables ?? []).length > 0 ? (
+                <select
+                  value={selectedTableNumber}
+                  onChange={(e) => setSelectedTableNumber(e.target.value)}
+                  className="h-7 flex-1 bg-transparent text-xs font-semibold text-ink-primary focus:outline-none"
+                >
+                  <option value="">Pilih Meja (Opsional)</option>
+                  {(ops?.tables ?? []).map((t) => (
+                    <option key={t.id} value={t.table_number}>
+                      Meja {t.table_number} {t.zone_name ? `(${t.zone_name})` : ""} —{" "}
+                      {t.status === "available" ? "Kosong" : "Terisi"}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  value={selectedTableNumber}
+                  onChange={(e) => setSelectedTableNumber(e.target.value)}
+                  placeholder="Nomor Meja (opsional, misal: M-01)"
+                  className="h-7 flex-1 bg-transparent text-xs font-semibold text-ink-primary placeholder:text-ink-muted focus:outline-none"
+                />
+              )}
+            </div>
+          )}
+
           {/* Member Selector */}
           <button
             type="button"
@@ -680,7 +1177,6 @@ export default function PosCashierPage() {
                   : "Pilih Member / Pelanggan (Poin & Kasbon)"}
               </span>
             </span>
-            <span className="font-mono text-[10px] text-ink-muted">F6</span>
           </button>
 
           {/* Cart Items List */}
@@ -707,40 +1203,96 @@ export default function PosCashierPage() {
                     animate={{ opacity: 1, x: 0 }}
                     exit={{ opacity: 0, x: -12 }}
                     transition={MOTION_SPRINGS.cartItem}
-                    className="bento-card flex items-center justify-between gap-2 rounded-tile p-3"
+                    className="bento-card rounded-tile p-3 space-y-2"
                   >
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-semibold text-ink-primary">{item.name}</p>
-                      <p className="mt-0.5 text-xs font-bold text-accent-violet tabular-nums">
-                        {formatIDR(item.unitPrice * item.qty)}
-                      </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-semibold text-ink-primary">{item.name}</p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <p className="text-xs font-bold text-accent-violet tabular-nums">
+                            {formatIDR(
+                              new Decimal(item.unitPrice)
+                                .times(item.qty)
+                                .times(new Decimal(1).minus(new Decimal(item.itemDiscountPct).div(100)))
+                                .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+                                .toNumber()
+                            )}
+                          </p>
+                          {orderType === "ojol" && (
+                            <span className="rounded bg-pastel-periwinkle/35 px-1.5 py-0.5 text-[9px] font-bold text-accent-periwinkle">
+                              Ojol
+                            </span>
+                          )}
+                          <label className="inline-flex items-center gap-0.5 text-[10px] text-ink-muted">
+                            <span>Disc</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={item.itemDiscountPct || ""}
+                              placeholder="0"
+                              onChange={(e) => setItemDiscount(item.id, Number(e.target.value))}
+                              className="h-5 w-10 rounded border border-pastel-lilac bg-white px-1 text-right font-mono text-[10px] font-bold text-ink-primary tabular-nums"
+                            />
+                            <span>%</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingNoteId(editingNoteId === item.id ? null : item.id)
+                            }
+                            title="Tambah catatan dapur / pesanan"
+                            className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                              item.kitchenNotes
+                                ? "bg-pastel-lilac text-accent-violet"
+                                : "text-ink-muted hover:bg-pastel-lilac/40 hover:text-accent-violet"
+                            }`}
+                          >
+                            <StickyNote className="h-3 w-3" strokeWidth={1.75} />
+                            <span>{item.kitchenNotes ? "Catatan" : "+Catatan"}</span>
+                          </button>
+                        </div>
+                        {item.kitchenNotes && editingNoteId !== item.id && (
+                          <p className="mt-1 truncate text-[10px] italic text-ink-secondary">
+                            Catatan: {item.kitchenNotes}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <motion.button
+                          whileTap={{ scale: 0.92 }}
+                          onClick={() => handleDecreaseItem(item)}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60"
+                        >
+                          <Minus className="h-3.5 w-3.5" strokeWidth={2} />
+                        </motion.button>
+                        <span className="w-5 text-center text-xs font-bold tabular-nums">
+                          {item.qty}
+                        </span>
+                        <motion.button
+                          whileTap={{ scale: 0.92 }}
+                          onClick={() => updateQty(item.id, 1)}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60"
+                        >
+                          <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+                        </motion.button>
+                        <button
+                          onClick={() => handleRemoveItem(item)}
+                          aria-label="Hapus item"
+                          className="ml-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <motion.button
-                        whileTap={{ scale: 0.92 }}
-                        onClick={() => handleDecreaseItem(item)}
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60"
-                      >
-                        <Minus className="h-3.5 w-3.5" strokeWidth={2} />
-                      </motion.button>
-                      <span className="w-6 text-center text-xs font-bold tabular-nums">
-                        {item.qty}
-                      </span>
-                      <motion.button
-                        whileTap={{ scale: 0.92 }}
-                        onClick={() => updateQty(item.id, 1)}
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60"
-                      >
-                        <Plus className="h-3.5 w-3.5" strokeWidth={2} />
-                      </motion.button>
-                      <button
-                        onClick={() => handleRemoveItem(item)}
-                        aria-label="Hapus item"
-                        className="ml-0.5 flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      </button>
-                    </div>
+                    {editingNoteId === item.id && (
+                      <input
+                        value={item.kitchenNotes ?? ""}
+                        onChange={(e) => setItemMeta(item.id, { kitchenNotes: e.target.value })}
+                        placeholder="Catatan dapur / pesanan (misal: less sugar, no ice)..."
+                        className="h-8 w-full rounded-lg border border-pastel-lavender bg-white px-2.5 text-[11px] text-ink-primary focus:border-accent-violet focus:outline-none"
+                      />
+                    )}
                   </motion.div>
                 ))
               )}
@@ -778,46 +1330,100 @@ export default function PosCashierPage() {
               className="flex h-9 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white/85 text-xs font-semibold text-ink-secondary transition hover:border-pastel-lavender disabled:opacity-50"
             >
               <PauseCircle className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Hold (F4)</span>
+              <span>Hold Order</span>
             </button>
           </div>
 
           {promoInputOpen && !demoMode && (
-            <div className="mb-3 flex gap-2">
-              <input
-                value={promoDraft}
-                onChange={(e) => setPromoDraft(e.target.value.toUpperCase())}
-                placeholder="Kode voucher..."
-                className="h-9 flex-1 rounded-control border border-pastel-lavender bg-white px-3 font-mono text-xs uppercase text-ink-primary focus:border-accent-violet focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  if (promoDraft.trim()) setVoucher(promoDraft.trim().toUpperCase(), 0);
-                  setPromoInputOpen(false);
-                }}
-                className="cta-pastel-gradient rounded-control px-3 text-xs font-semibold"
-              >
-                Pakai
-              </button>
+            <div className="mb-3 space-y-2">
+              <div className="flex gap-2">
+                <input
+                  value={promoDraft}
+                  onChange={(e) => {
+                    setPromoError(null);
+                    setPromoDraft(e.target.value.toUpperCase());
+                  }}
+                  placeholder="Kode voucher..."
+                  className="h-9 flex-1 rounded-control border border-pastel-lavender bg-white px-3 font-mono text-xs uppercase text-ink-primary focus:border-accent-violet focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const code = promoDraft.trim().toUpperCase();
+                    if (!code) return;
+                    const found = (ops?.vouchers ?? []).find((v) => v.code.toUpperCase() === code);
+                    if (!found) {
+                      setPromoError(`Voucher "${code}" tidak ditemukan atau sudah tidak aktif.`);
+                      return;
+                    }
+                    if (totals.grossAmount < Number(found.min_order_amount ?? 0)) {
+                      setPromoError(
+                        `Minimal belanja ${formatIDR(Number(found.min_order_amount))} untuk voucher ${code}.`
+                      );
+                      return;
+                    }
+                    setPromoError(null);
+                    setVoucher(code, 0);
+                    setPromoInputOpen(false);
+                  }}
+                  className="cta-pastel-gradient rounded-control px-3 text-xs font-semibold"
+                >
+                  Pakai
+                </button>
+              </div>
+              {promoError && (
+                <p className="text-[11px] font-semibold text-semantic-down">{promoError}</p>
+              )}
+              {(ops?.vouchers ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {(ops?.vouchers ?? []).slice(0, 6).map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => {
+                        setPromoError(null);
+                        setVoucher(v.code.toUpperCase(), 0);
+                        setPromoInputOpen(false);
+                      }}
+                      className="rounded-full border border-pastel-lavender bg-pastel-lilac/40 px-2.5 py-1 font-mono text-[10px] font-bold text-accent-violet hover:bg-pastel-lilac"
+                    >
+                      {v.code} (
+                      {v.discount_type === "percentage"
+                        ? `${Number(v.discount_value)}%`
+                        : formatIDR(Number(v.discount_value))}
+                      )
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
           <div className="space-y-1.5 text-xs">
             <div className="flex justify-between text-ink-secondary">
-              <span>Subtotal</span>
+              <span>Subtotal{orderType === "ojol" ? " (Harga Ojol)" : ""}</span>
               <span className="font-medium tabular-nums">{formatIDR(totals.grossAmount)}</span>
             </div>
             {totals.discountAmount > 0 && (
               <div className="flex justify-between text-semantic-up">
-                <span>Diskon</span>
+                <span>Diskon{voucherCode ? ` (${voucherCode})` : ""}</span>
                 <span className="font-semibold tabular-nums">
                   -{formatIDR(totals.discountAmount)}
                 </span>
               </div>
             )}
+            {totals.serviceChargeAmount > 0 && (
+              <div className="flex justify-between text-ink-secondary">
+                <span>Service Charge ({serviceChargePct}%)</span>
+                <span className="font-medium tabular-nums">
+                  {formatIDR(totals.serviceChargeAmount)}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between text-ink-secondary">
-              <span>Pajak ({taxRatePct}%)</span>
+              <span>
+                Pajak ({taxRatePct}%{taxInclusive ? " Inklusif" : ""})
+              </span>
               <span className="font-medium tabular-nums">{formatIDR(totals.taxAmount)}</span>
             </div>
             {totals.roundingAmount !== 0 && (
@@ -842,7 +1448,7 @@ export default function PosCashierPage() {
             }}
             className="cta-pastel-gradient mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-control text-sm font-bold shadow-bento disabled:opacity-45"
           >
-            <span>Bayar Sekarang (F8)</span>
+            <span>Bayar Sekarang</span>
             <ArrowRight className="h-4 w-4" strokeWidth={2} />
           </motion.button>
         </div>
@@ -866,49 +1472,271 @@ export default function PosCashierPage() {
             >
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-bold text-ink-primary">Pilih Member / Pelanggan</h2>
-                <button
-                  onClick={() => setMemberModalOpen(false)}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
-                >
-                  <X className="h-4 w-4" strokeWidth={1.75} />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMemberErr(null);
+                      setQuickMemberOpen((prev) => !prev);
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-full border border-pastel-lavender bg-pastel-lilac/50 px-2.5 text-[11px] font-bold text-accent-violet hover:bg-pastel-lilac"
+                  >
+                    {!quickMemberOpen && <Plus className="h-3.5 w-3.5" strokeWidth={2} />}
+                    <span>{quickMemberOpen ? "Tutup Form" : "Member Baru"}</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMemberSearch("");
+                      setQuickMemberOpen(false);
+                      setMemberModalOpen(false);
+                    }}
+                    className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  >
+                    <X className="h-4 w-4" strokeWidth={1.75} />
+                  </button>
+                </div>
               </div>
-              <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+
+              {quickMemberOpen && (
+                <form
+                  onSubmit={(e) => void handleQuickCreateMember(e)}
+                  className="space-y-2 rounded-2xl border border-pastel-lavender bg-pastel-lilac/30 p-3"
+                >
+                  <p className="text-[11px] font-bold text-accent-violet">
+                    Daftar Member Baru Cepat
+                  </p>
+                  {memberErr && (
+                    <p className="text-[11px] font-semibold text-semantic-down">{memberErr}</p>
+                  )}
+                  <input
+                    required
+                    value={newMemberName}
+                    onChange={(e) => setNewMemberName(e.target.value)}
+                    placeholder="Nama lengkap member..."
+                    className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      required
+                      value={newMemberPhone}
+                      onChange={(e) => setNewMemberPhone(e.target.value.replace(/[^\d+]/g, ""))}
+                      placeholder="No. WhatsApp (628... / 08...)"
+                      className="h-9 flex-1 rounded-control border border-pastel-lilac bg-white px-3 font-mono text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingMember}
+                      className="cta-pastel-gradient rounded-control px-3.5 text-xs font-bold disabled:opacity-55"
+                    >
+                      {savingMember ? "Menyimpan..." : "Simpan"}
+                    </button>
+                  </div>
+                </form>
+              )}
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                  strokeWidth={1.75}
+                />
+                <input
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  placeholder="Cari nama member atau nomor WA..."
+                  className="h-10 w-full rounded-control border border-pastel-lavender bg-white pl-9 pr-3 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none"
+                />
+              </div>
+              <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedCustomerId(null);
                     setCustomerName(null);
+                    setMemberSearch("");
                     setMemberModalOpen(false);
                   }}
                   className="w-full rounded-tile border border-pastel-lilac bg-white/85 p-3 text-left text-xs font-semibold text-ink-secondary hover:border-pastel-lavender"
                 >
                   Pelanggan Umum (Tanpa Member)
                 </button>
-                {(ops?.customers ?? []).map((c) => (
+                {(() => {
+                  const q = memberSearch.trim().toLowerCase();
+                  const matched = (ops?.customers ?? []).filter(
+                    (c) =>
+                      !q ||
+                      c.name.toLowerCase().includes(q) ||
+                      (c.phone_wa ?? "").toLowerCase().includes(q)
+                  );
+                  if (matched.length === 0) {
+                    return (
+                      <p className="py-6 text-center text-xs text-ink-muted">
+                        Member tidak ditemukan.
+                      </p>
+                    );
+                  }
+                  return matched.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCustomerId(c.id);
+                        setCustomerName(c.name);
+                        setMemberSearch("");
+                        setMemberModalOpen(false);
+                      }}
+                      className={`w-full rounded-tile border p-3 text-left text-xs transition ${
+                        selectedCustomerId === c.id
+                          ? "border-accent-violet bg-pastel-lilac/70"
+                          : "border-pastel-lilac bg-white/90 hover:border-pastel-lavender"
+                      }`}
+                    >
+                      <p className="font-bold text-ink-primary">{c.name}</p>
+                      <p className="mt-0.5 text-[11px] text-ink-secondary tabular-nums">
+                        {c.phone_wa} • Poin: {c.points_balance}
+                        {c.credit_enabled
+                          ? ` • Sisa Limit Kasbon: ${formatIDR(
+                              Math.max(0, Number(c.credit_limit) - Number(c.current_debt))
+                            )}`
+                          : ""}
+                      </p>
+                    </button>
+                  ));
+                })()}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Variant & Multi-UoM Picker Modal */}
+      <AnimatePresence>
+        {optionPickerProduct && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-md space-y-3.5 p-6"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
+                  <div>
+                    <h2 className="text-sm font-bold text-ink-primary">
+                      {optionPickerProduct.name}
+                    </h2>
+                    <p className="text-[11px] text-ink-secondary">
+                      Pilih varian atau satuan grosir
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOptionPickerProduct(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+
+              <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                {(optionPickerProduct.variants?.length ?? 0) === 0 && (
                   <button
-                    key={c.id}
                     type="button"
                     onClick={() => {
-                      setSelectedCustomerId(c.id);
-                      setCustomerName(c.name);
-                      setMemberModalOpen(false);
+                      const basePrice =
+                        orderType === "ojol"
+                          ? optionPickerProduct.ojolPrice
+                          : optionPickerProduct.sellPrice;
+                      addItem({
+                        productId: optionPickerProduct.id,
+                        name: optionPickerProduct.name,
+                        unitPrice: basePrice,
+                      });
+                      setOptionPickerProduct(null);
                     }}
-                    className={`w-full rounded-tile border p-3 text-left text-xs transition ${
-                      selectedCustomerId === c.id
-                        ? "border-accent-violet bg-pastel-lilac/70"
-                        : "border-pastel-lilac bg-white/90 hover:border-pastel-lavender"
-                    }`}
+                    className="flex w-full items-center justify-between rounded-tile border border-pastel-lilac bg-white/90 p-3 text-left text-xs transition hover:border-accent-violet"
                   >
-                    <p className="font-bold text-ink-primary">{c.name}</p>
-                    <p className="mt-0.5 text-[11px] text-ink-secondary tabular-nums">
-                      {c.phone_wa} • Poin: {c.points_balance}
-                      {c.credit_enabled
-                        ? ` • Sisa Limit Kasbon: ${formatIDR(
-                            Math.max(0, Number(c.credit_limit) - Number(c.current_debt))
-                          )}`
-                        : ""}
-                    </p>
+                    <div>
+                      <p className="font-bold text-ink-primary">Satuan Dasar (1x)</p>
+                      <p className="text-[11px] text-ink-muted">Harga normal satuan</p>
+                    </div>
+                    <span className="font-bold text-accent-violet tabular-nums">
+                      {formatIDR(
+                        orderType === "ojol"
+                          ? optionPickerProduct.ojolPrice
+                          : optionPickerProduct.sellPrice
+                      )}
+                    </span>
+                  </button>
+                )}
+
+                {(optionPickerProduct.variants ?? []).map((v) => {
+                  const out = optionPickerProduct.trackInventory && v.qtyOnHand <= 0;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      disabled={out}
+                      onClick={() => {
+                        addItem({
+                          productId: optionPickerProduct.id,
+                          variantId: v.id,
+                          variantName: v.variantName,
+                          name: `${optionPickerProduct.name} (${v.variantName})`,
+                          unitPrice: v.sellPrice,
+                        });
+                        setOptionPickerProduct(null);
+                      }}
+                      className="flex w-full items-center justify-between rounded-tile border border-pastel-lilac bg-white/90 p-3 text-left text-xs transition hover:border-accent-violet disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <div>
+                        <p className="font-bold text-ink-primary">{v.variantName}</p>
+                        <p className="font-mono text-[10px] text-ink-muted">
+                          {v.sku}
+                          {optionPickerProduct.trackInventory ? ` • Stok ${v.qtyOnHand}` : ""}
+                        </p>
+                      </div>
+                      <span className="font-bold text-accent-violet tabular-nums">
+                        {formatIDR(v.sellPrice)}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {(optionPickerProduct.uomConversions ?? []).map((u) => (
+                  <button
+                    key={u.unitId}
+                    type="button"
+                    onClick={() => {
+                      addItem({
+                        productId: optionPickerProduct.id,
+                        unitId: u.unitId,
+                        unitLabel: u.unitShort,
+                        conversionFactor: u.conversionFactor,
+                        name: `${optionPickerProduct.name} (${u.unitShort})`,
+                        unitPrice: u.sellPrice,
+                      });
+                      setOptionPickerProduct(null);
+                    }}
+                    className="flex w-full items-center justify-between rounded-tile border border-pastel-periwinkle/60 bg-pastel-periwinkle/15 p-3 text-left text-xs transition hover:border-accent-periwinkle"
+                  >
+                    <div>
+                      <p className="font-bold text-ink-primary">
+                        Satuan {u.unitShort} (Isi {u.conversionFactor})
+                      </p>
+                      <p className="text-[10px] text-ink-secondary">
+                        Otomatis memotong {u.conversionFactor} satuan dasar
+                      </p>
+                    </div>
+                    <span className="font-bold text-accent-periwinkle tabular-nums">
+                      {formatIDR(u.sellPrice)}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -959,24 +1787,56 @@ export default function PosCashierPage() {
                       {formatIDR(checkoutSuccess.change)}
                     </p>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  {btFeedback && (
+                    <p className="mb-3 rounded-xl bg-pastel-lilac/50 px-3 py-2 text-[11px] font-semibold text-accent-violet">
+                      {btFeedback}
+                    </p>
+                  )}
+                  <div className="grid grid-cols-2 gap-2.5">
                     <button
-                      onClick={() => window.print()}
-                      className="flex h-11 items-center justify-center gap-2 rounded-control border border-pastel-lavender bg-white text-xs font-semibold text-ink-primary"
+                      onClick={handlePrintThermalReceipt}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lavender bg-white text-xs font-semibold text-ink-primary hover:bg-pastel-lilac/30"
                     >
                       <Printer className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
-                      <span>Cetak Struk</span>
+                      <span>Cetak 58mm</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={btPrinting}
+                      onClick={() => void handleBluetoothPrint()}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-periwinkle bg-pastel-periwinkle/20 text-xs font-semibold text-accent-periwinkle hover:bg-pastel-periwinkle/35 disabled:opacity-55"
+                    >
+                      <Bluetooth className="h-4 w-4" strokeWidth={1.75} />
+                      <span>{btPrinting ? "Mencetak..." : "Bluetooth"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleShareWhatsappReceipt}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-semantic-up/30 bg-semantic-upBg text-xs font-semibold text-semantic-up"
+                    >
+                      <MessageCircle className="h-4 w-4" strokeWidth={1.75} />
+                      <span>Kirim WA</span>
                     </button>
                     <button
                       onClick={() => {
                         setCheckoutSuccess(null);
                         setPayModalOpen(false);
                       }}
-                      className="cta-pastel-gradient flex h-11 items-center justify-center rounded-control text-xs font-semibold"
+                      className="cta-pastel-gradient flex h-10 items-center justify-center rounded-control text-xs font-semibold"
                     >
                       Transaksi Baru
                     </button>
                   </div>
+                  {checkoutSuccess.publicToken && (
+                    <a
+                      href={`/receipt/${checkoutSuccess.publicToken}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-3 inline-block text-xs font-semibold text-accent-violet underline"
+                    >
+                      Buka Tautan Struk Digital
+                    </a>
+                  )}
                 </div>
               ) : (
                 <>
@@ -1029,15 +1889,81 @@ export default function PosCashierPage() {
                     })}
                   </div>
 
-                  {payMethod === "cash" && (
+                  <div className="mb-3 flex items-center justify-between rounded-control border border-pastel-lilac bg-white/80 px-3 py-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
+                      <Split className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
+                      Bayar Campuran (Split Payment)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !splitEnabled;
+                        setSplitEnabled(next);
+                        if (next) {
+                          if (payMethod === "kasbon") setPayMethod("cash");
+                          setSplitAmount1(Math.floor(totals.netAmount / 2));
+                          setSplitMethod2(payMethod === "qris" ? "cash" : "qris");
+                        }
+                      }}
+                      className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
+                        splitEnabled
+                          ? "bg-accent-violet text-white"
+                          : "bg-pastel-lilac text-accent-violet"
+                      }`}
+                    >
+                      {splitEnabled ? "Aktif" : "Nonaktif"}
+                    </button>
+                  </div>
+
+                  {splitEnabled && (
+                    <div className="mb-4 space-y-2.5 rounded-tile border border-pastel-lavender bg-pastel-lilac/25 p-3.5 text-xs">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                            Nominal Metode 1 ({payMethod === "cash" ? "Tunai" : payMethod === "qris" ? "QRIS" : "Transfer/EDC"})
+                          </label>
+                          <NumericInput
+                            value={splitAmount1}
+                            onChange={(v) => setSplitAmount1(v)}
+                            placeholder="0"
+                            className="h-10 w-full rounded-control border border-pastel-lavender bg-white px-3 text-sm font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                            Metode 2 (Sisa Otomatis)
+                          </label>
+                          <select
+                            value={splitMethod2}
+                            onChange={(e) =>
+                              setSplitMethod2(e.target.value as "cash" | "qris" | "bank_transfer")
+                            }
+                            className="h-10 w-full rounded-control border border-pastel-lavender bg-white px-2.5 text-xs font-bold text-ink-primary focus:border-accent-violet focus:outline-none"
+                          >
+                            <option value="qris">QRIS (MDR 0.7%)</option>
+                            <option value="bank_transfer">Transfer / EDC</option>
+                            <option value="cash">Tunai</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between border-t border-pastel-lilac pt-2 text-[11px]">
+                        <span className="text-ink-secondary">Sisa dibayar via Metode 2:</span>
+                        <strong className="text-sm text-accent-violet tabular-nums">
+                          {formatIDR(Math.max(0, totals.netAmount - splitAmount1))}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+
+                  {!splitEnabled && payMethod === "cash" && (
                     <div className="mb-5">
                       <label className="mb-1.5 block text-xs font-semibold text-ink-secondary">
                         Uang Diterima (Tunai)
                       </label>
-                      <input
-                        type="number"
+                      <NumericInput
                         value={cashTendered}
-                        onChange={(e) => setCashTendered(Number(e.target.value))}
+                        onChange={(v) => setCashTendered(v)}
+                        placeholder={String(totals.netAmount)}
                         className="h-12 w-full rounded-control border border-pastel-lavender bg-white px-4 text-base font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                       />
                       <div className="mt-2.5 flex flex-wrap gap-2">
@@ -1051,6 +1977,49 @@ export default function PosCashierPage() {
                           </button>
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {payMethod === "qris" && (
+                    <div className="mb-5 rounded-tile border border-pastel-lilac bg-white/85 p-4 text-center">
+                      {ops?.outlet?.qris_image_path ? (
+                        <>
+                          <p className="text-[11px] font-semibold text-ink-secondary">
+                            Tunjukkan QRIS berikut ke pelanggan • Nominal{" "}
+                            <strong className="text-ink-primary tabular-nums">
+                              {formatIDR(totals.netAmount)}
+                            </strong>
+                          </p>
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={lumaposApi.getUploadUrl(ops.outlet.qris_image_path)}
+                            alt="QRIS Statis Toko"
+                            className="mx-auto mt-3 max-h-56 rounded-xl border border-pastel-lilac bg-white object-contain p-1.5"
+                          />
+                          <p className="mt-2 text-[11px] text-ink-muted">
+                            Pastikan notifikasi masuk sesuai nominal sebelum menekan konfirmasi.
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-xs text-ink-secondary">
+                          Gambar QRIS statis cabang belum diunggah. Owner dapat mengunggahnya di{" "}
+                          <strong>Staf &amp; Cabang &rarr; Struk &amp; QRIS</strong>. Anda tetap
+                          dapat menyelesaikan transaksi setelah pembayaran QRIS terverifikasi.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {payMethod === "bank_transfer" && (
+                    <div className="mb-5 rounded-tile border border-pastel-lilac bg-white/85 p-3.5 text-xs text-ink-secondary">
+                      <p className="font-bold text-ink-primary">Mode Transfer Bank / Mesin EDC</p>
+                      <p className="mt-1">
+                        Gesek kartu di mesin EDC toko atau cek mutasi m-Banking sebesar{" "}
+                        <strong className="text-ink-primary tabular-nums">
+                          {formatIDR(totals.netAmount)}
+                        </strong>
+                        , lalu klik Konfirmasi. Pembukuan otomatis masuk ke akun Bank/EDC.
+                      </p>
                     </div>
                   )}
 

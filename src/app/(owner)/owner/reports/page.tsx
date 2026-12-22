@@ -271,6 +271,24 @@ export default function OwnerReportsPage() {
       };
     }
 
+    if (selectedReport.previewKey === "sales") {
+      return {
+        title: `#${selectedReport.no} ${selectedReport.title}`,
+        subtitle: `${periodSubtitle} • Ringkasan Penjualan & Margin`,
+        headers: ["Indikator Penjualan", "Keterangan", "Nilai (Rp)"],
+        numericColumns: [2],
+        rows: [
+          ["Penjualan Bruto (Gross Sales)", "CoA 4101 — Total transaksi sebelum potongan", st.pnl.grossSales],
+          ["Diskon & Voucher Penjualan", "CoA 4102 — Pengurang penjualan", -Math.abs(st.pnl.salesDiscounts)],
+          ["Retur & Void Penjualan", "CoA 4103 — Pengembalian dana / pembatalan", -Math.abs(st.pnl.salesReturns)],
+          ["Penjualan Bersih (Net Sales)", "Omzet bersih yang diakui", st.pnl.netSales],
+          ["Harga Pokok Penjualan (HPP)", "CoA 5101 — Modal bahan/produk terjual", -Math.abs(st.pnl.cogs)],
+          ["Laba Kotor (Gross Profit)", `Margin Kotor ${st.pnl.gpmPct}%`, st.pnl.grossProfit],
+          ["Laba Bersih (Net Profit)", `Margin Bersih ${st.pnl.npmPct}%`, st.pnl.netProfit],
+        ],
+      };
+    }
+
     // Default SAK EMKM Trial Balance / P&L Export
     const activeTb = st.trialBalance.filter((r) => r.totalDebit > 0 || r.totalCredit > 0);
     const sourceRows = activeTb.length > 0 ? activeTb : st.trialBalance;
@@ -341,24 +359,27 @@ export default function OwnerReportsPage() {
       variants={bentoContainerVariants}
       initial="hidden"
       animate="visible"
-      className="grid grid-cols-1 gap-5 xl:grid-cols-12"
+      className="grid grid-cols-1 gap-4 lg:grid-cols-12"
     >
       {/* Left Column: Katalog 23 Laporan */}
-      <motion.section variants={bentoCardVariants} className="bento-card p-5 xl:col-span-5">
-        <div className="mb-3 flex items-center justify-between">
+      <motion.section
+        variants={bentoCardVariants}
+        className="bento-card flex flex-col p-4 lg:col-span-4 lg:h-[calc(100vh-185px)] lg:min-h-[540px] lg:max-h-[740px]"
+      >
+        <div className="mb-2.5 flex items-center justify-between">
           <h2 className="text-sm font-bold text-ink-primary">Katalog 23 Laporan Lengkap</h2>
           <span className="rounded-full bg-pastel-lilac px-2.5 py-0.5 text-[11px] font-bold text-accent-violet">
             {visibleReports.length} Laporan
           </span>
         </div>
 
-        <div className="mb-4 flex flex-wrap gap-1.5">
+        <div className="mb-3 flex flex-wrap gap-1.5">
           {(["Semua", "Penjualan", "Inventaris", "Anti-Fraud", "Akuntansi", "AP/AR & Pajak"] as ReportGroup[]).map(
             (g) => (
               <button
                 key={g}
                 onClick={() => setGroupFilter(g)}
-                className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                   groupFilter === g
                     ? "bg-pastel-lilac text-accent-violet"
                     : "bg-white/80 text-ink-secondary hover:bg-white"
@@ -370,7 +391,7 @@ export default function OwnerReportsPage() {
           )}
         </div>
 
-        <div className="max-h-[540px] space-y-2 overflow-y-auto pr-1">
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
           {visibleReports.map((rep) => {
             const active = selectedReport.no === rep.no;
             return (
@@ -397,9 +418,12 @@ export default function OwnerReportsPage() {
       </motion.section>
 
       {/* Right Column: Live Preview & 1-Click Export */}
-      <motion.section variants={bentoCardVariants} className="bento-card flex flex-col justify-between p-6 xl:col-span-7">
-        <div>
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-pastel-lilac pb-4">
+      <motion.section
+        variants={bentoCardVariants}
+        className="bento-card flex flex-col p-5 lg:col-span-8 lg:h-[calc(100vh-185px)] lg:min-h-[540px] lg:max-h-[740px]"
+      >
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-pastel-lilac pb-3.5">
             <div className="flex items-start gap-3">
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
                 {selectedReport.group === "Akuntansi" ? (
@@ -449,14 +473,14 @@ export default function OwnerReportsPage() {
           </div>
 
           {/* Live Data Preview Table */}
-          <div className="mt-5 overflow-x-auto">
+          <div className="mt-4 min-h-0 flex-1 overflow-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-pastel-lilac bg-pastel-lilac/35 text-[11px] font-bold uppercase text-ink-secondary">
+              <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
                 <tr>
                   {activePayload.headers.map((h, i) => (
                     <th
                       key={h}
-                      className={`px-3.5 py-3 ${
+                      className={`px-3 py-2.5 whitespace-nowrap ${
                         activePayload.numericColumns?.includes(i) ? "text-right" : "text-left"
                       }`}
                     >
@@ -473,9 +497,9 @@ export default function OwnerReportsPage() {
                       return (
                         <td
                           key={cIdx}
-                          className={`px-3.5 py-3 ${
+                          className={`px-3 py-2.5 ${
                             isNum
-                              ? "text-right font-semibold tabular-nums text-ink-primary"
+                              ? "whitespace-nowrap text-right font-semibold tabular-nums text-ink-primary"
                               : "font-medium text-ink-primary"
                           }`}
                         >

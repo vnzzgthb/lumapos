@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import {
@@ -17,28 +17,61 @@ import {
   LayoutDashboard,
   Sparkles,
   Zap,
+  LogOut,
 } from "lucide-react";
 import { MOTION_SPRINGS } from "@/lib/motion/presets";
+import { lumaposApi } from "@/lib/api/client";
 import { usePosCartStore } from "@/stores/usePosCartStore";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { startOfflineSyncEngine } from "@/lib/offline/syncEngine";
+import { SessionIdleGuard } from "@/components/guards/SessionIdleGuard";
+import {
+  resetTenantSessionScope,
+  syncTenantStorageScope,
+} from "@/lib/storage/rehydrateStores";
 
 const POS_RAIL_ITEMS = [
-  { label: "Kasir POS", href: "/pos", icon: ShoppingBag },
-  { label: "Shift & Blind Closing", href: "/pos/shift", icon: Clock },
-  { label: "Meja F&B", href: "/pos/tables", icon: UtensilsCrossed },
-  { label: "KDS Dapur Live", href: "/pos/kds", icon: ChefHat },
-  { label: "Job Board Jasa", href: "/pos/jobs", icon: Wrench },
-  { label: "Riwayat & Void", href: "/pos/history", icon: ReceiptText },
-  { label: "Kasbon & Cicilan", href: "/pos/receivables", icon: CreditCard },
+  { label: "Kasir POS", href: "/pos", icon: ShoppingBag, requiresMode: null },
+  { label: "Shift & Blind Closing", href: "/pos/shift", icon: Clock, requiresMode: null },
+  { label: "Meja F&B", href: "/pos/tables", icon: UtensilsCrossed, requiresMode: "fnb" as const },
+  { label: "KDS Dapur Live", href: "/pos/kds", icon: ChefHat, requiresMode: "fnb" as const },
+  { label: "Job Board Jasa", href: "/pos/jobs", icon: Wrench, requiresMode: "service" as const },
+  { label: "Riwayat & Void", href: "/pos/history", icon: ReceiptText, requiresMode: null },
+  { label: "Kasbon & Cicilan", href: "/pos/receivables", icon: CreditCard, requiresMode: null },
 ];
 
 export default function PosLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { performanceMode, setPerformanceMode } = usePosCartStore();
-  const { demoMode, me } = usePosLiveData();
+  const { demoMode, me, ops } = usePosLiveData();
+  const [busyAction, setBusyAction] = useState(false);
+
+  const enabledModes = ops?.outlet?.enabled_modes;
+  const visibleRailItems = POS_RAIL_ITEMS.filter((item) => {
+    if (!item.requiresMode || demoMode || !enabledModes || enabledModes.length === 0) {
+      return true;
+    }
+    return enabledModes.includes("hybrid") || enabledModes.includes(item.requiresMode);
+  });
+
+  const canAccessOwnerDashboard =
+    me?.role === "owner" || me?.role === "co_owner_finance";
+
+  const staffInitials =
+    (me?.fullName || "KS")
+      .split(" ")
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() ?? "")
+      .join("") || "KS";
+
+  useEffect(() => {
+    if (me?.userId) {
+      syncTenantStorageScope(me.businessId, me.userId);
+    }
+  }, [me?.businessId, me?.userId]);
 
   useRealtimeSync({
     mode: "pos",
@@ -47,42 +80,81 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
   });
 
   useEffect(() => {
-    if (demoMode) return;
-    return startOfflineSyncEngine(() => {
+    if (demoMode || !me?.businessId) return;
+    return startOfflineSyncEngine(me.businessId, () => {
       void queryClient.invalidateQueries({ queryKey: ["pos-catalog"] });
       void queryClient.invalidateQueries({ queryKey: ["pos-operations"] });
     });
-  }, [demoMode, queryClient]);
+  }, [demoMode, me?.businessId, queryClient]);
+
+  const handleLockPin = async () => {
+    if (busyAction) return;
+    setBusyAction(true);
+    try {
+      await lumaposApi.lockShiftPinScreen();
+      router.push("/pin-lock");
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (busyAction) return;
+    setBusyAction(true);
+    try {
+      await lumaposApi.logout();
+    } finally {
+      queryClient.clear();
+      resetTenantSessionScope();
+      window.location.assign("/login");
+    }
+  };
 
   return (
     <div
       data-performance-mode={performanceMode}
-      className="min-h-screen p-2.5 sm:p-4 lg:p-5"
+      className="min-h-screen p-2.5 sm:p-4 lg:px-10 lg:py-5"
     >
-      <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-2.5rem)] max-w-[1520px] flex-col overflow-hidden lg:flex-row">
-        <aside className="flex items-center justify-between border-b border-white/70 bg-white/45 px-3 py-2.5 lg:w-[76px] lg:shrink-0 lg:flex-col lg:border-b-0 lg:border-r lg:py-5">
-          <div className="flex items-center gap-2 lg:flex-col lg:gap-4">
+      <SessionIdleGuard />
+      <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-1.5rem)] max-w-[1360px] flex-col overflow-hidden md:h-[calc(100vh-2rem)] md:flex-row lg:h-[calc(100vh-2.5rem)]">
+        <aside className="flex items-center justify-between gap-2 border-b border-white/70 bg-white/45 px-2.5 py-2 md:w-[64px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-b-0 md:border-r md:py-3">
+          <div className="flex items-center gap-2 overflow-x-auto md:flex-col md:gap-2 md:overflow-visible">
             <Link
               href="/pos"
-              title="LumaPOS Kasir"
-              className="flex h-10 w-10 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet"
+              title="LumaPOS Terminal Kasir"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet"
             >
               <Sparkles className="h-5 w-5" strokeWidth={1.75} />
             </Link>
 
-            <nav className="flex items-center gap-1 lg:flex-col">
-              {POS_RAIL_ITEMS.map((item) => {
+            <nav className="flex items-center gap-1 md:flex-col">
+              {visibleRailItems.map((item) => {
                 const Icon = item.icon;
                 const isActive =
                   item.href === "/pos"
                     ? pathname === "/pos"
                     : pathname.startsWith(item.href);
+                const badgeCount =
+                  item.href === "/pos/kds"
+                    ? (ops?.orders ?? []).filter(
+                        (o) =>
+                          o.status !== "voided" &&
+                          Boolean(o.kds_status) &&
+                          o.kds_status !== "served"
+                      ).length
+                    : item.href === "/pos/jobs"
+                    ? (ops?.jobs ?? []).filter(
+                        (j) => j.status === "queued" || j.status === "in_progress"
+                      ).length
+                    : item.href === "/pos/tables"
+                    ? (ops?.tables ?? []).filter((t) => t.status !== "available").length
+                    : 0;
 
                 return (
                   <Link
                     key={item.label}
                     href={item.href}
-                    title={item.label}
+                    title={badgeCount > 0 ? `${item.label} (${badgeCount} aktif)` : item.label}
                     className={`relative flex h-11 w-11 items-center justify-center rounded-control transition-colors ${
                       isActive
                         ? "text-accent-violet"
@@ -97,18 +169,35 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
                       />
                     )}
                     <Icon className="relative z-10 h-5 w-5" strokeWidth={1.75} />
+                    {badgeCount > 0 && (
+                      <span className="absolute right-1 top-1 z-20 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-semantic-down px-1 text-[9px] font-bold text-white tabular-nums shadow-sm">
+                        {badgeCount > 99 ? "99+" : badgeCount}
+                      </span>
+                    )}
                   </Link>
                 );
               })}
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 lg:flex-col">
+          <div className="flex shrink-0 items-center gap-1.5 md:flex-col">
+            {me && (
+              <div
+                title={`User Aktif: ${me.fullName} (${me.role})`}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-pastel-lavender to-pastel-periwinkle text-[11px] font-bold text-ink-primary shadow-sm"
+              >
+                {staffInitials}
+              </div>
+            )}
+
             <button
+              type="button"
               onClick={() =>
                 setPerformanceMode(performanceMode === "full" ? "lite" : "full")
               }
-              title={`Mode Performa: ${performanceMode === "full" ? "Glass Penuh" : "Mode Ringan Hemat GPU"}`}
+              title={`Mode Performa: ${
+                performanceMode === "full" ? "Glass Penuh" : "Mode Ringan Cepat (Hemat GPU)"
+              }`}
               className={`flex h-10 w-10 items-center justify-center rounded-control border transition ${
                 performanceMode === "lite"
                   ? "border-pastel-peach bg-semantic-warnBg text-semantic-warn"
@@ -117,24 +206,40 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
             >
               <Zap className="h-4 w-4" strokeWidth={1.75} />
             </button>
-            <Link
-              href="/owner"
-              title="Beralih ke Panel Pemilik"
-              className="flex h-10 w-10 items-center justify-center rounded-control border border-white/80 bg-white/75 text-ink-secondary transition hover:text-accent-violet"
-            >
-              <LayoutDashboard className="h-4 w-4" strokeWidth={1.75} />
-            </Link>
-            <Link
-              href="/pin-lock"
+
+            {canAccessOwnerDashboard && (
+              <Link
+                href="/owner"
+                title="Beralih ke Dashboard Admin Utama (Khusus Owner/Finance)"
+                className="flex h-10 w-10 items-center justify-center rounded-control border border-white/80 bg-white/75 text-ink-secondary transition hover:text-accent-violet"
+              >
+                <LayoutDashboard className="h-4 w-4" strokeWidth={1.75} />
+              </Link>
+            )}
+
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => void handleLockPin()}
               title="Kunci Layar PIN Kasir"
-              className="flex h-10 w-10 items-center justify-center rounded-control border border-pastel-lavender/60 bg-pastel-lilac/70 text-accent-violet transition hover:bg-pastel-lilac"
+              className="flex h-10 w-10 items-center justify-center rounded-control border border-pastel-lavender/60 bg-pastel-lilac/70 text-accent-violet transition hover:bg-pastel-lilac disabled:opacity-50"
             >
               <LockKeyhole className="h-4 w-4" strokeWidth={1.75} />
-            </Link>
+            </button>
+
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => void handleLogout()}
+              title="Keluar / Ganti User Kasir"
+              className="flex h-10 w-10 items-center justify-center rounded-control border border-semantic-down/25 bg-semantic-downBg text-semantic-down transition hover:bg-pastel-peach/50 disabled:opacity-50"
+            >
+              <LogOut className="h-4 w-4" strokeWidth={1.75} />
+            </button>
           </div>
         </aside>
 
-        <div className="flex flex-1 flex-col min-w-0">{children}</div>
+        <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-y-auto">{children}</div>
       </div>
     </div>
   );

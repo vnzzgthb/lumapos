@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { createScopedStorage } from "@/lib/storage/tenantStorage";
 
 export type CashLogType = "cash_in" | "petty_cash_out" | "cash_drop";
 
@@ -258,6 +259,9 @@ export const useShiftStore = create<ShiftState>()(
         return result;
       },
     }),
-    { name: "lumapos-shift-storage" }
+    {
+      name: "lumapos-shift-storage",
+      storage: createScopedStorage("user", { demoOnly: true }),
+    }
   )
 );

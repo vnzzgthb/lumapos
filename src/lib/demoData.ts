@@ -75,7 +75,22 @@ export interface PosCatalogItem {
   reorderPoint: number;
   trackInventory: boolean;
   accentBg: string;
+  imageUrl?: string;
   tierHint?: string;
+  variants?: {
+    id: string;
+    sku: string;
+    barcode?: string | null;
+    variantName: string;
+    sellPrice: number;
+    qtyOnHand: number;
+  }[];
+  uomConversions?: {
+    unitId: string;
+    unitShort: string;
+    conversionFactor: number;
+    sellPrice: number;
+  }[];
 }
 
 export const DEMO_POS_CATALOG: PosCatalogItem[] = [

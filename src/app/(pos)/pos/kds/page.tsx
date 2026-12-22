@@ -31,11 +31,14 @@ export default function PosKdsPage() {
           station: isBar ? "Bar" : "Dapur",
           items:
             o.items.length > 0
-              ? o.items.map((it) => ({
-                  name: it.variant ? `${it.name} (${it.variant})` : it.name,
-                  qty: Number(it.qty),
-                  notes: it.kitchen_notes ?? undefined,
-                }))
+              ? o.items.map((it) => {
+                  const suffix = [it.variant, it.unit_short].filter(Boolean).join(" • ");
+                  return {
+                    name: suffix ? `${it.name} (${suffix})` : it.name,
+                    qty: Number(it.qty),
+                    notes: it.kitchen_notes ?? undefined,
+                  };
+                })
               : [{ name: o.invoice_number, qty: 1 }],
           status: o.kds_status ?? "queued",
           minutesAgo: mins,

@@ -2,6 +2,37 @@ import crypto from "crypto";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import { getServerSession, type SessionPayload } from "@/lib/auth/session";
+import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
+import { dbQuery } from "@/lib/db/pool";
+
+const SESSION_CHECK_TTL_MS = 15_000;
+const revokedSessionCache = new Map<string, { expiresAt: number; isRevoked: boolean }>();
+
+export function markSessionRevoked(sessionId: string) {
+  revokedSessionCache.set(sessionId, {
+    expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+    isRevoked: true,
+  });
+}
+
+async function isSessionRevoked(sessionId: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = revokedSessionCache.get(sessionId);
+  if (cached && cached.expiresAt > now) return cached.isRevoked;
+
+  try {
+    const res = await dbQuery<{ is_revoked: boolean }>(
+      "SELECT is_revoked FROM public.active_sessions WHERE id = $1 LIMIT 1",
+      [sessionId]
+    );
+    const isRevoked = res.rows[0]?.is_revoked === true;
+    if (revokedSessionCache.size > 2000) revokedSessionCache.clear();
+    revokedSessionCache.set(sessionId, { expiresAt: now + SESSION_CHECK_TTL_MS, isRevoked });
+    return isRevoked;
+  } catch {
+    return false;
+  }
+}
 
 export type StaffRole = SessionPayload["role"];
 export type AuthedSession = SessionPayload & { businessId: string };
@@ -43,6 +74,28 @@ export async function requireRole(
   if (!allowedRoles.includes(session.role)) {
     return { response: NextResponse.json({ error: "Forbidden" }, { status: 403 }) };
   }
+
+  const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
+  if (!demoMode && process.env.DATABASE_URL) {
+    if (session.sessionId && (await isSessionRevoked(session.sessionId))) {
+      return {
+        response: NextResponse.json(
+          { error: "Sesi perangkat telah dicabut oleh Admin Utama." },
+          { status: 401 }
+        ),
+      };
+    }
+    const tenantAccess = await checkTenantAccessByBusinessId(session.businessId);
+    if (!tenantAccess.ok) {
+      return {
+        response: NextResponse.json(
+          { error: "Akses usaha sedang ditangguhkan atau masa langganan berakhir." },
+          { status: 403 }
+        ),
+      };
+    }
+  }
+
   return { session: { ...session, businessId: session.businessId } };
 }
 

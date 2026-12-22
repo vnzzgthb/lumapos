@@ -66,11 +66,12 @@ export default function PublicReceiptPage({
         ],
         subtotal: 88000,
         discount: 8800,
+        serviceCharge: 0,
         tax: 7920,
         netTotal: 87100,
         method: "QRIS",
         footer: "Terima kasih telah mendukung UMKM lokal!",
-        reviewUrl: "https://maps.google.com",
+        reviewUrl: "",
       }
     : {
         outletName: live.outlet?.name ?? "LumaPOS",
@@ -91,11 +92,15 @@ export default function PublicReceiptPage({
         })),
         subtotal: Number(live.gross_amount),
         discount: Number(live.discount_amount),
+        serviceCharge: Number(live.service_charge_amount ?? 0),
         tax: Number(live.tax_amount),
         netTotal: Number(live.net_amount),
-        method: (live.payments?.[0]?.method ?? "cash").toUpperCase(),
+        method:
+          (live.payments ?? []).length > 0
+            ? (live.payments ?? []).map((p) => p.method.toUpperCase()).join(" + ")
+            : "CASH",
         footer: live.outlet?.footer ?? "Terima kasih telah berbelanja!",
-        reviewUrl: live.outlet?.google_review_url || "https://maps.google.com",
+        reviewUrl: live.outlet?.google_review_url || "",
       };
 
   return (
@@ -161,6 +166,12 @@ export default function PublicReceiptPage({
                 <span className="tabular-nums">-{formatIDR(receipt.discount)}</span>
               </div>
             )}
+            {receipt.serviceCharge > 0 && (
+              <div className="flex justify-between text-ink-secondary">
+                <span>Service Charge</span>
+                <span className="tabular-nums">{formatIDR(receipt.serviceCharge)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-ink-secondary">
               <span>Pajak</span>
               <span className="tabular-nums">{formatIDR(receipt.tax)}</span>
@@ -174,7 +185,7 @@ export default function PublicReceiptPage({
           <p className="text-center text-xs text-ink-secondary">{receipt.footer}</p>
         </div>
 
-        <div className="mt-6 grid grid-cols-2 gap-3">
+        <div className={`mt-6 grid gap-3 ${receipt.reviewUrl ? "grid-cols-2" : "grid-cols-1"}`}>
           <button
             onClick={() => window.print()}
             className="flex h-11 items-center justify-center gap-2 rounded-control border border-pastel-lavender bg-white text-xs font-semibold text-ink-primary"
@@ -182,15 +193,17 @@ export default function PublicReceiptPage({
             <Printer className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
             <span>Simpan / Cetak</span>
           </button>
-          <a
-            href={receipt.reviewUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="cta-pastel-gradient flex h-11 items-center justify-center gap-2 rounded-control text-xs font-bold"
-          >
-            <Star className="h-4 w-4" strokeWidth={2} />
-            <span>Beri Ulasan</span>
-          </a>
+          {receipt.reviewUrl && (
+            <a
+              href={receipt.reviewUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="cta-pastel-gradient flex h-11 items-center justify-center gap-2 rounded-control text-xs font-bold"
+            >
+              <Star className="h-4 w-4" strokeWidth={2} />
+              <span>Beri Ulasan</span>
+            </a>
+          )}
         </div>
       </motion.div>
     </main>

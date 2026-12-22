@@ -41,7 +41,12 @@ export interface LiveOutletRow {
   id: string;
   name: string;
   code: string;
+  phone?: string | null;
   address: string | null;
+  receipt_footer?: string | null;
+  google_review_url?: string | null;
+  qris_image_path?: string | null;
+  receipt_logo_path?: string | null;
   tax_rate: string | number;
   tax_inclusive: boolean;
   service_charge_rate: string | number;
@@ -52,6 +57,15 @@ export interface LiveOutletRow {
 }
 
 export interface LiveStaffPayload {
+  business?: {
+    id: string;
+    name: string;
+    store_code: string | null;
+  } | null;
+  quotas?: {
+    maxOutlets: number;
+    maxStaff: number;
+  };
   outlets: LiveOutletRow[];
   staffMemberships: {
     id: string;
@@ -64,6 +78,9 @@ export interface LiveStaffPayload {
     max_discount_pct: string | number;
     base_salary: string | number;
     is_active: boolean;
+    has_pin?: boolean;
+    last_login_at?: string | null;
+    active_sessions_count?: number;
     created_at: string;
   }[];
   invitations: {
@@ -115,14 +132,13 @@ export function useOwnerSession() {
   const meQuery = useQuery({
     queryKey: ["auth-me"],
     queryFn: lumaposApi.getMe,
-    enabled: !demoMode,
     staleTime: 60_000,
   });
 
   return {
     demoMode,
     me: meQuery.data,
-    meLoading: !demoMode && meQuery.isLoading,
+    meLoading: meQuery.isLoading,
   };
 }
 

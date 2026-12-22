@@ -2,15 +2,26 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { LockKeyhole, Delete, ArrowLeft } from "lucide-react";
+import { LockKeyhole, Delete, LogOut } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
+import { useAdminStore } from "@/stores/useAdminStore";
 import { SILKY_EASE } from "@/lib/motion/presets";
 import { isDemoPreviewEnabled } from "@/lib/utils";
 
 export default function PinLockPage() {
   const router = useRouter();
   const demoMode = isDemoPreviewEnabled();
+  const { staffMembers } = useAdminStore();
+
+  const meQuery = useQuery({
+    queryKey: ["auth-me"],
+    queryFn: lumaposApi.getMe,
+    staleTime: 30_000,
+  });
+  const me = meQuery.data;
+
   const [pin, setPin] = useState("");
   const [shake, setShake] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -23,8 +34,20 @@ export default function PinLockPage() {
     setTimeout(() => {
       setShake(false);
       setPin("");
-    }, 380);
+    }, 340);
   };
+
+  const handleSwitchAccount = async () => {
+    setBusy(true);
+    try {
+      await lumaposApi.logout();
+    } finally {
+      window.location.assign("/login");
+    }
+  };
+
+  const destinationAfterUnlock =
+    me?.role === "owner" || me?.role === "co_owner_finance" ? "/owner" : "/pos";
 
   const handleDigit = async (digit: string) => {
     if (pin.length >= 6 || busy) return;
@@ -33,21 +56,26 @@ export default function PinLockPage() {
     setErrorText(null);
 
     if (nextPin.length === 6) {
-      if (demoMode) {
-        if (nextPin === "123456") {
-          router.push("/pos");
-        } else {
-          triggerFailure("PIN salah. Demo PIN: 123456 (Lockout otomatis setelah 5x gagal).");
-        }
-        return;
-      }
-
       setBusy(true);
       try {
+        if (demoMode) {
+          const staffRecord = staffMembers.find(
+            (s) => s.id === me?.userId || s.email.toLowerCase() === (me?.email ?? "").toLowerCase()
+          );
+          const expectedPin = staffRecord?.loginPin ?? "123456";
+          if (nextPin === expectedPin) {
+            await lumaposApi.unlockDemoPinScreen();
+            router.replace(destinationAfterUnlock);
+          } else {
+            triggerFailure("PIN tidak sesuai dengan akun yang sedang aktif.");
+          }
+          return;
+        }
+
         if (setupMode) {
           const setRes = await lumaposApi.setShiftPin(nextPin);
           if (setRes.ok) {
-            router.push("/pos");
+            router.replace(destinationAfterUnlock);
           } else {
             triggerFailure(setRes.error || "Gagal menyimpan PIN baru.");
           }
@@ -56,7 +84,7 @@ export default function PinLockPage() {
 
         const res = await lumaposApi.verifyShiftPin(nextPin);
         if (res.ok) {
-          router.push("/pos");
+          router.replace(destinationAfterUnlock);
           return;
         }
         if (res.error === "PIN_BELUM_DIATUR") {
@@ -85,26 +113,31 @@ export default function PinLockPage() {
   return (
     <main className="flex min-h-screen items-center justify-center p-4">
       <motion.div
-        initial={{ opacity: 0, scale: 0.97 }}
+        initial={{ opacity: 0, scale: 0.98 }}
         animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.28, ease: SILKY_EASE }}
+        transition={{ duration: 0.2, ease: SILKY_EASE }}
         className="glass-app-shell w-full max-w-sm p-8 text-center"
       >
-        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
+        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
           <LockKeyhole className="h-5 w-5" strokeWidth={1.75} />
         </div>
         <h1 className="text-lg font-bold text-ink-primary">
-          {setupMode ? "Buat PIN Shift Baru" : "Kunci Shift Kasir"}
+          {setupMode ? "Buat PIN Shift Baru" : "Layar Terminal Terkunci"}
         </h1>
-        <p className="mt-1 text-xs text-ink-secondary">
+        {me && (
+          <p className="mt-1 inline-block rounded-full bg-pastel-lilac px-3 py-0.5 text-[11px] font-bold text-accent-violet">
+            {me.fullName} • {me.role}
+          </p>
+        )}
+        <p className="mt-1.5 text-xs text-ink-secondary">
           {setupMode
-            ? "Masukkan 6-digit angka sebagai PIN Shift personal Anda"
-            : "Masukkan 6-digit PIN personal untuk melanjutkan transaksi"}
+            ? "Masukkan 6-digit angka sebagai PIN personal Anda"
+            : "Masukkan 6-digit PIN akun aktif atau klik tombol kiri bawah untuk ganti user kasir"}
         </p>
 
         <motion.div
           animate={shake ? { x: [0, -8, 8, -5, 5, 0] } : { x: 0 }}
-          transition={{ duration: 0.32 }}
+          transition={{ duration: 0.3 }}
           className="my-6 flex items-center justify-center gap-3"
         >
           {Array.from({ length: 6 }).map((_, idx) => {
@@ -135,24 +168,26 @@ export default function PinLockPage() {
               whileTap={{ scale: 0.94 }}
               disabled={busy}
               onClick={() => void handleDigit(d)}
-              className="flex h-16 w-16 items-center justify-center rounded-2xl border border-pastel-lilac bg-white/90 text-lg font-bold text-ink-primary shadow-bento transition hover:border-pastel-lavender disabled:opacity-55"
+              className="flex h-16 w-16 items-center justify-center rounded-2xl border border-pastel-lilac bg-white/90 text-lg font-bold text-ink-primary shadow-bento transition hover:border-pastel-lavender disabled:opacity-55 tabular-nums"
             >
               {d}
             </motion.button>
           ))}
           <motion.button
             whileTap={{ scale: 0.94 }}
-            onClick={() => router.push("/owner")}
-            title="Kembali ke Panel Pemilik"
-            className="flex h-16 w-16 items-center justify-center rounded-2xl border border-pastel-lilac bg-pastel-lilac/50 text-ink-secondary hover:text-accent-violet"
+            disabled={busy}
+            onClick={() => void handleSwitchAccount()}
+            title="Logout / Ganti Akun Kasir"
+            className="flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded-2xl border border-semantic-down/25 bg-semantic-downBg text-[10px] font-bold text-semantic-down"
           >
-            <ArrowLeft className="h-5 w-5" strokeWidth={1.75} />
+            <LogOut className="h-4 w-4" strokeWidth={1.75} />
+            <span>Ganti</span>
           </motion.button>
           <motion.button
             whileTap={{ scale: 0.94 }}
             disabled={busy}
             onClick={() => void handleDigit("0")}
-            className="flex h-16 w-16 items-center justify-center rounded-2xl border border-pastel-lilac bg-white/90 text-lg font-bold text-ink-primary shadow-bento transition hover:border-pastel-lavender disabled:opacity-55"
+            className="flex h-16 w-16 items-center justify-center rounded-2xl border border-pastel-lilac bg-white/90 text-lg font-bold text-ink-primary shadow-bento transition hover:border-pastel-lavender disabled:opacity-55 tabular-nums"
           >
             0
           </motion.button>

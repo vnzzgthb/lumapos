@@ -2,6 +2,8 @@ import crypto from "crypto";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import {
+  getSessionCookieOptions,
+  LAST_ACTIVE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   getServerSession,
   signSessionToken,
@@ -151,11 +153,13 @@ export async function POST(request: Request) {
 
       // Generate UUID upfront so INSERT avoids RETURNING before AFTER INSERT trigger seeds owner membership for RLS.
       const businessId = crypto.randomUUID();
+      const codePrefix = outletCode.replace(/[^A-Z0-9]/g, "").slice(0, 3) || "LMP";
+      const storeCode = `${codePrefix}${crypto.randomBytes(2).toString("hex").toUpperCase().slice(0, 3)}`;
       await client.query(
         `INSERT INTO public.businesses
-           (id, name, business_type, tax_entity_type, costing_method, owner_user_id)
-         VALUES ($1, $2, $3, $4, $5::public.costing_method, $6)`,
-        [businessId, businessName, businessType, taxEntityType, costingMethod, session.userId]
+           (id, name, store_code, business_type, tax_entity_type, costing_method, owner_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6::public.costing_method, $7)`,
+        [businessId, businessName, storeCode, businessType, taxEntityType, costingMethod, session.userId]
       );
 
       const outletRes = await client.query<{ id: string }>(
@@ -237,16 +241,13 @@ export async function POST(request: Request) {
       businessId: result.businessId,
       outletId: result.outletId,
       sessionId: session.sessionId ?? null,
+      isPlatformAdmin: session.isPlatformAdmin === true,
     });
 
+    const cookieOpts = getSessionCookieOptions(request);
     const response = NextResponse.json({ data: result }, { status: 201 });
-    response.cookies.set(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 60 * 60 * 24 * 7,
-      path: "/",
-    });
+    response.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
+    response.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
     return response;
   } catch (err) {
     console.error("Onboarding Error:", err);

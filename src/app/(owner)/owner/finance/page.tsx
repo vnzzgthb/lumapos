@@ -108,7 +108,14 @@ export default function OwnerFinancePage() {
       coaCode: r.coa_code,
       name: r.name,
       accountType: r.account_type,
-      accountNumber: r.account_number || r.bank_or_provider || r.account_type,
+      accountNumber:
+        r.account_number ||
+        r.bank_or_provider ||
+        (r.account_type === "cash_drawer"
+          ? "Kas Laci"
+          : r.account_type === "bank"
+          ? "Rekening Bank"
+          : "Settlement E-Wallet"),
       mdrRatePct: Number(r.mdr_rate_pct ?? 0),
       currentBalance: Number(r.current_balance ?? 0),
     }));
@@ -582,13 +589,13 @@ export default function OwnerFinancePage() {
 
       {/* TAB 1: MULTI-KAS & TRANSFER / PENCAIRAN QRIS */}
       {tab === "accounts" && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-7">
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+          <div className="grid grid-cols-1 content-start gap-4 sm:grid-cols-2 lg:col-span-7">
             {accounts.map((acc) => (
               <motion.div
                 key={acc.id}
                 variants={bentoCardVariants}
-                className="account-card-pastel flex flex-col justify-between rounded-card p-5 text-white shadow-bento min-h-[164px]"
+                className="account-card-pastel flex h-[168px] flex-col justify-between rounded-card p-5 text-white shadow-bento"
               >
                 <div className="flex items-start justify-between">
                   <div>
@@ -811,7 +818,7 @@ export default function OwnerFinancePage() {
 
           <motion.section variants={bentoCardVariants} className="bento-card p-6 lg:col-span-7">
             <h3 className="mb-4 text-sm font-bold text-ink-primary">Riwayat OPEX, Prive &amp; Modal</h3>
-            <div className="space-y-3">
+            <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
               {expenses.map((ex) => (
                 <div
                   key={ex.id}
@@ -885,9 +892,9 @@ export default function OwnerFinancePage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="max-h-[calc(100vh-340px)] overflow-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-pastel-lilac bg-pastel-lilac/35 text-[11px] font-bold uppercase text-ink-secondary">
+              <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
                 <tr>
                   <th className="px-4 py-3">Kode &amp; Nama Aset</th>
                   <th className="px-4 py-3 text-right">Harga Perolehan</th>
@@ -898,6 +905,13 @@ export default function OwnerFinancePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-pastel-lilac/70">
+                {assets.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-ink-muted">
+                      Belum ada aset tetap terdaftar. Klik &ldquo;Tambah Aset Tetap&rdquo; untuk mulai mencatat penyusutan otomatis.
+                    </td>
+                  </tr>
+                )}
                 {assets.map((a) => {
                   const monthly = new Decimal(a.acquisitionCost)
                     .minus(a.salvageValue)
@@ -950,6 +964,7 @@ export default function OwnerFinancePage() {
       {tab === "payables" && (
         <motion.div variants={bentoCardVariants} className="bento-card p-6 space-y-3.5">
           <h3 className="text-sm font-bold text-ink-primary">Daftar Hutang Usaha Supplier (AP 2101)</h3>
+          <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
           {payables.map((ap) => {
             const remaining = Math.max(0, ap.originalAmount - ap.paidAmount);
             const paid = remaining === 0;
@@ -1004,6 +1019,7 @@ export default function OwnerFinancePage() {
               Belum ada hutang usaha supplier (AP) yang tercatat.
             </p>
           )}
+          </div>
         </motion.div>
       )}
 

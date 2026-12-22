@@ -45,21 +45,34 @@ export default function PosHistoryPage() {
         o.order_type === "dine_in" || o.order_type === "ojol" || o.order_type === "service"
           ? o.order_type
           : "retail";
-      const mappedMethod: ShiftOrderRecord["paymentMethod"] =
-        o.payment_method === "qris" ||
-        o.payment_method === "bank_transfer" ||
-        o.payment_method === "kasbon"
-          ? o.payment_method
-          : "cash";
+      const formatMethod = (raw: string) =>
+        raw
+          .split(" + ")
+          .map((m) =>
+            m === "cash"
+              ? "Tunai"
+              : m === "qris"
+              ? "QRIS"
+              : m === "bank_transfer"
+              ? "Transfer Bank"
+              : m === "kasbon"
+              ? "Kasbon"
+              : m.replace(/_/g, " ")
+          )
+          .join(" + ");
 
       return {
         id: o.id,
         invoiceNumber: o.invoice_number,
         orderType: mappedOrderType,
-        paymentMethod: mappedMethod,
+        paymentMethod: formatMethod(o.payment_method || "cash") as ShiftOrderRecord["paymentMethod"],
         itemsSummary:
-          o.items.map((it) => `${Number(it.qty)}x ${it.name}`).join(", ") ||
-          o.order_type.toUpperCase(),
+          o.items
+            .map((it) => {
+              const tag = [it.variant, it.unit_short].filter(Boolean).join(" ");
+              return `${Number(it.qty)}x ${it.name}${tag ? ` (${tag})` : ""}`;
+            })
+            .join(", ") || o.order_type.toUpperCase(),
         itemCount: o.items.reduce((s, it) => s + Number(it.qty), 0),
         netAmount: Number(o.net_amount),
         paidAmount: Number(o.paid_amount),
@@ -204,7 +217,7 @@ export default function PosHistoryPage() {
       </div>
 
       {/* Orders List */}
-      <div className="space-y-3">
+      <div className="max-h-[calc(100vh-230px)] space-y-3 overflow-y-auto pr-1">
         {filtered.length === 0 ? (
           <div className="bento-card p-10 text-center text-xs text-ink-muted">
             Tidak ada transaksi yang cocok dengan filter saat ini.

@@ -197,6 +197,10 @@ export default function OwnerInventoryPage() {
 
     const fromId = trFrom && liveOutlets.some((o) => o.id === trFrom) ? trFrom : liveOutlets[0]?.id;
     const toId = trTo && liveOutlets.some((o) => o.id === trTo) ? trTo : liveOutlets[1]?.id;
+    if (!fromId || !toId || fromId === toId) {
+      setErrorMsg("Pilih 2 cabang asal dan tujuan yang berbeda (minimal 2 cabang aktif).");
+      return;
+    }
     const selectedInv = inventory.find((i) => i.productId === trItem) ?? inventory[0];
 
     if (!fromId || !toId || fromId === toId) {
@@ -406,9 +410,9 @@ export default function OwnerInventoryPage() {
       {/* TAB 1: STOK & BATCH EXPIRY */}
       {tab === "stock" && (
         <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="max-h-[calc(100vh-330px)] overflow-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-pastel-lilac bg-pastel-lilac/35 text-[11px] font-bold uppercase text-ink-secondary">
+              <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
                 <tr>
                   <th className="px-5 py-3.5">SKU &amp; Bahan / Produk</th>
                   <th className="px-4 py-3.5">Cabang &amp; Batch</th>
@@ -554,7 +558,7 @@ export default function OwnerInventoryPage() {
 
           <motion.section variants={bentoCardVariants} className="bento-card p-6 lg:col-span-8">
             <h3 className="mb-4 text-sm font-bold text-ink-primary">Daftar Transfer Stok</h3>
-            <div className="space-y-3">
+            <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
               {transfers.length === 0 ? (
                 <p className="py-8 text-center text-xs text-ink-muted">Belum ada riwayat transfer antar cabang.</p>
               ) : (
@@ -642,9 +646,9 @@ export default function OwnerInventoryPage() {
             </div>
           )}
 
-          <div className="overflow-x-auto">
+          <div className="max-h-[calc(100vh-370px)] overflow-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-pastel-lilac bg-pastel-lilac/35 text-[11px] font-bold uppercase text-ink-secondary">
+              <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
                 <tr>
                   <th className="px-4 py-3">Item</th>
                   <th className="px-4 py-3 text-right">Stok Sistem</th>
@@ -654,6 +658,13 @@ export default function OwnerInventoryPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-pastel-lilac/70">
+                {inventory.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-xs text-ink-muted">
+                      Belum ada produk terlacak stok di cabang ini. Tambahkan produk di menu Produk &amp; BOM terlebih dahulu.
+                    </td>
+                  </tr>
+                )}
                 {inventory.map((i) => {
                   const counted = opnameCounts[i.id] ?? i.qtyOnHand;
                   const diffQty = Number((counted - i.qtyOnHand).toFixed(2));

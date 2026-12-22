@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
 import {
   isUuid,
+  markSessionRevoked,
   pgErrorResponse,
   readJson,
   requireRole,
@@ -137,6 +138,7 @@ export async function POST(request: Request) {
       if (!revoked) {
         return NextResponse.json({ error: "Sesi perangkat tidak ditemukan." }, { status: 404 });
       }
+      markSessionRevoked(body.sessionId);
       return NextResponse.json({ data: revoked });
     } catch (err) {
       return pgErrorResponse(err, "POST /api/owner/security revoke_session");

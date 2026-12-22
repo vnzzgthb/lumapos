@@ -9,10 +9,16 @@ export interface LiveOutletInfo {
   id: string;
   name: string;
   code: string;
+  address?: string | null;
+  phone?: string | null;
   tax_rate: string | number;
   tax_inclusive: boolean;
   service_charge_rate: string | number;
   geofence_enabled: boolean;
+  enabled_modes?: string[] | null;
+  receipt_footer?: string | null;
+  qris_image_path?: string | null;
+  receipt_logo_path?: string | null;
   rounding_unit: string | number;
 }
 
@@ -99,6 +105,7 @@ export interface LivePosOrderRow {
     product_id: string;
     name: string;
     variant: string | null;
+    unit_short?: string | null;
     qty: string | number;
     unit_price: string | number;
     line_total: string | number;
@@ -156,6 +163,14 @@ export interface LivePosOperationsData {
     credit_limit: string | number;
     current_debt: string | number;
   }[];
+  vouchers?: {
+    id: string;
+    code: string;
+    discount_type: "percentage" | "fixed_amount";
+    discount_value: string | number;
+    max_discount_amount: string | number | null;
+    min_order_amount: string | number;
+  }[];
 }
 
 export function usePosLiveData() {
@@ -165,7 +180,6 @@ export function usePosLiveData() {
   const meQuery = useQuery({
     queryKey: ["auth-me"],
     queryFn: lumaposApi.getMe,
-    enabled: !demoMode,
     staleTime: 60_000,
   });
 

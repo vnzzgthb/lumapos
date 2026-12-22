@@ -17,11 +17,27 @@ import {
   Lock,
   TrendingUp,
   AlertCircle,
+  Download,
+  Upload,
+  CheckCircle2,
+  ImagePlus,
+  Package,
+  Printer,
 } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
 import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
+import { NumericInput } from "@/components/ui/NumericInput";
 import { bentoCardVariants, bentoContainerVariants, modalVariants } from "@/lib/motion/presets";
+
+const PASTEL_SWATCHES = [
+  { hex: "#F4E7F8", label: "Lilac" },
+  { hex: "#F2DDDC", label: "Rose" },
+  { hex: "#F6BCBA", label: "Peach" },
+  { hex: "#E3AADD", label: "Orchid" },
+  { hex: "#C8A8E9", label: "Lavender" },
+  { hex: "#C3C7F4", label: "Periwinkle" },
+];
 
 interface BomIngredient {
   id: string;
@@ -46,6 +62,15 @@ interface UomConversion {
   sellPrice: number;
 }
 
+interface ProductVariantDraft {
+  id?: string;
+  sku: string;
+  barcode?: string;
+  variantName: string;
+  sellPrice: number;
+  ojolPrice?: number;
+}
+
 interface OwnerProductItem {
   id: string;
   isNew?: boolean;
@@ -53,6 +78,8 @@ interface OwnerProductItem {
   barcode: string;
   name: string;
   category: string;
+  categoryColor?: string;
+  imageUrl?: string;
   productType: "single" | "variant" | "bundle" | "service";
   sellPrice: number;
   ojolPrice: number;
@@ -62,14 +89,18 @@ interface OwnerProductItem {
   bomItems: BomIngredient[];
   priceTiers: PriceTier[];
   uomConversions: UomConversion[];
+  variants?: ProductVariantDraft[];
 }
 
 interface LiveProductsPayload {
+  categories?: { id: string; name: string; color_token: string | null }[];
   products: {
     id: string;
     sku: string;
     barcode: string | null;
     name: string;
+    image_url?: string | null;
+    category_id?: string | null;
     category_name: string | null;
     base_unit_short: string | null;
     product_type: string;
@@ -91,6 +122,14 @@ interface LiveProductsPayload {
       unit_short: string;
       conversion_factor: string | number;
       sell_price: string | number | null;
+    }[];
+    variants?: {
+      id: string;
+      sku: string;
+      barcode: string | null;
+      variant_name: string;
+      sell_price: string | number;
+      ojol_price: string | number | null;
     }[];
   }[];
 }
@@ -180,9 +219,190 @@ export default function OwnerProductsPage() {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "single" | "variant" | "bundle" | "service">("all");
   const [editing, setEditing] = useState<OwnerProductItem | null>(null);
-  const [editorTab, setEditorTab] = useState<"basic" | "bom" | "tiers" | "uom">("basic");
+  const [editorTab, setEditorTab] = useState<"basic" | "variants" | "bom" | "tiers" | "uom">("basic");
   const [busy, setBusy] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [catModalOpen, setCatModalOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatColor, setNewCatColor] = useState("#C8A8E9");
+  const [demoCategories, setDemoCategories] = useState<
+    { id: string; name: string; color: string }[]
+  >([
+    { id: "cat-1", name: "Minuman", color: "#C3C7F4" },
+    { id: "cat-2", name: "Makanan", color: "#F6BCBA" },
+    { id: "cat-3", name: "Grosir", color: "#C8A8E9" },
+    { id: "cat-4", name: "Jasa", color: "#E3AADD" },
+  ]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const handlePrintBarcodeLabels = (targets: OwnerProductItem[]) => {
+    if (targets.length === 0) return;
+    const win = window.open("", "_blank", "width=760,height=680");
+    if (!win) return;
+    const esc = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const renderBarsSvg = (code: string) => {
+      const seed = (code || "0000").replace(/\s+/g, "");
+      let x = 4;
+      const rects: string[] = [];
+      for (let i = 0; i < seed.length; i += 1) {
+        const v = seed.charCodeAt(i);
+        const w1 = (v % 2) + 1;
+        const w2 = ((v >> 1) % 2) + 1;
+        const w3 = ((v >> 2) % 2) + 1;
+        rects.push(`<rect x="${x}" y="0" width="${w1}" height="28" fill="#111"/>`);
+        x += w1 + w2;
+        rects.push(`<rect x="${x}" y="0" width="${w3}" height="28" fill="#111"/>`);
+        x += w3 + 2;
+      }
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.max(80, x + 4)} 28" style="width:100%;height:28px;">${rects.join("")}</svg>`;
+    };
+    const cardsHtml = targets
+      .map((p) => {
+        const code = p.barcode || p.sku;
+        return `<div class="lbl">
+          <div class="name">${esc(p.name)}</div>
+          <div class="price">${formatIDR(p.sellPrice)}</div>
+          ${renderBarsSvg(code)}
+          <div class="code">${esc(code)}</div>
+        </div>`;
+      })
+      .join("");
+    const html = `<!doctype html><html><head><meta charset="utf-8"/><title>Label Barcode & Harga Rak</title>
+      <style>@page{margin:8mm;}body{font-family:system-ui,sans-serif;margin:0;color:#111;}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}.lbl{border:1px dashed #999;border-radius:8px;padding:8px 10px;text-align:center;page-break-inside:avoid;}.name{font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.price{font-size:14px;font-weight:800;margin:3px 0 4px;}.code{font-family:ui-monospace,monospace;font-size:10px;letter-spacing:1px;margin-top:2px;}</style>
+      </head><body><div class="grid">${cardsHtml}</div><script>window.onload=function(){window.print();};</script></body></html>`;
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    const csv = [
+      "SKU,Nama Produk,Kategori,Tipe,Harga Jual,HPP Modal,Stok Awal,Barcode",
+      "RTL-101,Teh Botol 350ml,Minuman,single,6000,3800,48,8991002001",
+      "FNB-201,Nasi Goreng Spesial,Makanan,single,25000,12000,20,",
+      "SRV-301,Cuci Motor Express,Jasa,service,15000,3000,0,",
+    ].join("\r\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "template-produk-lumapos.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const parseCsvLine = (line: string, delim: string): string[] => {
+    const out: string[] = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delim && !inQuotes) {
+        out.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
+
+  const handleImportCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setErrorMsg(null);
+    setFeedback(null);
+
+    try {
+      const text = (await file.text()).replace(/^\uFEFF/, "");
+      const lines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length < 2) {
+        setErrorMsg("File CSV kosong atau belum memiliki baris data produk.");
+        return;
+      }
+      const delim = lines[0].includes(";") && !lines[0].includes(",") ? ";" : ",";
+      const parsedItems = lines.slice(1).map((line, idx) => {
+        const cols = parseCsvLine(line, delim);
+        const sku = cols[0] || `SKU-${Date.now()}-${idx}`;
+        const name = cols[1] || "";
+        const categoryName = cols[2] || "Umum";
+        const rawType = (cols[3] || "single").toLowerCase();
+        const productType: OwnerProductItem["productType"] =
+          rawType === "service" || rawType === "variant" || rawType === "bundle"
+            ? rawType
+            : "single";
+        const sellPrice = Number((cols[4] || "0").replace(/[^\d.]/g, "")) || 0;
+        const directHpp = Number((cols[5] || "0").replace(/[^\d.]/g, "")) || 0;
+        const stockQty = Number((cols[6] || "0").replace(/[^\d.]/g, "")) || 0;
+        const barcode = cols[7] || "";
+        return { sku, name, categoryName, productType, sellPrice, directHpp, stockQty, barcode };
+      }).filter((r) => r.name.length > 0);
+
+      if (parsedItems.length === 0) {
+        setErrorMsg("Tidak ada baris produk valid yang dapat diimpor.");
+        return;
+      }
+
+      if (demoMode) {
+        setDemoProducts((prev) => [
+          ...parsedItems.map((it, i) => ({
+            id: `csv-${Date.now()}-${i}`,
+            sku: it.sku,
+            barcode: it.barcode,
+            name: it.name,
+            category: it.categoryName,
+            productType: it.productType,
+            sellPrice: it.sellPrice,
+            ojolPrice: it.sellPrice,
+            directHpp: it.directHpp,
+            stockQty: it.stockQty,
+            hasBom: false,
+            bomItems: [],
+            priceTiers: [],
+            uomConversions: [],
+          })),
+          ...prev,
+        ]);
+        setFeedback(`Berhasil mengimpor ${parsedItems.length} produk dari CSV.`);
+        return;
+      }
+
+      setBusy(true);
+      const res = (await lumaposApi.createOwnerProduct({
+        action: "bulk_import",
+        outletId: selectedOutletId || undefined,
+        items: parsedItems,
+      })) as { importedCount?: number; skippedCount?: number };
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
+      ]);
+      setFeedback(
+        `Import selesai: ${res.importedCount ?? parsedItems.length} produk tersimpan ke PostgreSQL${
+          res.skippedCount ? ` (${res.skippedCount} baris dilewati)` : ""
+        }.`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message || "Gagal mengimpor file CSV.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const productsQuery = useQuery({
     queryKey: ["owner-products", selectedOutletId],
@@ -200,6 +420,13 @@ export default function OwnerProductsPage() {
       costByProductId.set(r.id, { cost: avg, unit: r.base_unit_short ?? "pcs" });
     }
 
+    const catColorByName = new Map(
+      (productsQuery.data?.categories ?? []).map((c) => [
+        c.name.toLowerCase(),
+        c.color_token || "#C8A8E9",
+      ])
+    );
+
     return rawList.map((r) => {
       const stockSum = (r.inventory_balances ?? []).reduce(
         (s, b) => s + Number(b.qty_on_hand ?? 0),
@@ -212,13 +439,16 @@ export default function OwnerProductsPage() {
         r.product_type === "service"
           ? r.product_type
           : "single";
+      const catName = r.category_name ?? "Umum";
 
       return {
         id: r.id,
         sku: r.sku,
         barcode: r.barcode ?? "",
         name: r.name,
-        category: r.category_name ?? "Umum",
+        category: catName,
+        categoryColor: catColorByName.get(catName.toLowerCase()) ?? "#C8A8E9",
+        imageUrl: r.image_url ?? undefined,
         productType: pType,
         sellPrice: Number(r.sell_price),
         ojolPrice: Number(r.ojol_price ?? r.sell_price),
@@ -248,6 +478,14 @@ export default function OwnerProductsPage() {
           factor: Number(u.conversion_factor),
           sellPrice: Number(u.sell_price ?? r.sell_price),
         })),
+        variants: (r.variants ?? []).map((v) => ({
+          id: v.id,
+          sku: v.sku,
+          barcode: v.barcode ?? "",
+          variantName: v.variant_name,
+          sellPrice: Number(v.sell_price),
+          ojolPrice: v.ojol_price !== null ? Number(v.ojol_price) : undefined,
+        })),
       };
     });
   }, [demoMode, demoProducts, productsQuery.data]);
@@ -261,24 +499,121 @@ export default function OwnerProductsPage() {
     });
   }, [products, search, typeFilter]);
 
+  const availableCategories = useMemo(() => {
+    if (demoMode) return demoCategories;
+    return (productsQuery.data?.categories ?? []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      color: c.color_token || "#C8A8E9",
+    }));
+  }, [demoMode, demoCategories, productsQuery.data?.categories]);
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newCatName.trim();
+    if (!clean) return;
+    setErrorMsg(null);
+    if (demoMode) {
+      setDemoCategories((prev) => {
+        const exists = prev.some((c) => c.name.toLowerCase() === clean.toLowerCase());
+        return exists
+          ? prev.map((c) =>
+              c.name.toLowerCase() === clean.toLowerCase()
+                ? { ...c, name: clean, color: newCatColor }
+                : c
+            )
+          : [...prev, { id: `cat-${Date.now()}`, name: clean, color: newCatColor }];
+      });
+      setNewCatName("");
+      setFeedback(`Kategori "${clean}" tersimpan.`);
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.createOwnerProduct({
+        action: "create_category",
+        name: clean,
+        colorToken: newCatColor,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
+      ]);
+      setNewCatName("");
+      setFeedback(`Kategori "${clean}" tersimpan dan siap dipilih di dropdown produk.`);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteCategory = async (cat: { id: string; name: string }) => {
+    setErrorMsg(null);
+    if (demoMode) {
+      setDemoCategories((prev) => prev.filter((c) => c.id !== cat.id));
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.createOwnerProduct({
+        action: "delete_category",
+        categoryId: cat.id,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
+      ]);
+      setFeedback(`Kategori "${cat.name}" dihapus.`);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUploadProductPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !editing) return;
+    if (demoMode) {
+      setErrorMsg("Upload foto produk hanya tersedia pada mode PostgreSQL live.");
+      return;
+    }
+    try {
+      setUploadingPhoto(true);
+      setErrorMsg(null);
+      const uploaded = await lumaposApi.uploadFile(file, "products");
+      setEditing((prev) => (prev ? { ...prev, imageUrl: uploaded.path } : null));
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const startCreateProduct = () => {
     setErrorMsg(null);
+    const defaultCat = availableCategories[0];
     setEditing({
       id: `prod-${Date.now()}`,
       isNew: true,
       sku: `PRD-${Math.floor(100 + Math.random() * 899)}`,
       barcode: "",
       name: "",
-      category: "Minuman",
+      category: defaultCat?.name ?? "Minuman",
+      categoryColor: defaultCat?.color ?? "#C8A8E9",
+      imageUrl: "",
       productType: "single",
-      sellPrice: 25000,
-      ojolPrice: 30000,
-      directHpp: 12000,
+      sellPrice: 0,
+      ojolPrice: 0,
+      directHpp: 0,
       stockQty: 0,
       hasBom: false,
       bomItems: [],
       priceTiers: [],
       uomConversions: [],
+      variants: [],
     });
     setEditorTab("basic");
   };
@@ -325,9 +660,11 @@ export default function OwnerProductsPage() {
       barcode: editing.barcode.trim() || null,
       name: editing.name.trim(),
       categoryName: editing.category.trim() || "Umum",
+      categoryColor: editing.categoryColor || "#C8A8E9",
+      imageUrl: editing.imageUrl?.trim() || null,
       productType: editing.productType,
       sellPrice: editing.sellPrice,
-      ojolPrice: editing.ojolPrice,
+      ojolPrice: editing.ojolPrice > 0 ? editing.ojolPrice : editing.sellPrice,
       trackInventory: editing.productType !== "service",
       hasBomRecipe: editing.hasBom && recipesBom.length > 0,
       directHpp: editing.directHpp,
@@ -343,6 +680,20 @@ export default function OwnerProductsPage() {
           conversionFactor: u.factor,
           sellPrice: u.sellPrice,
         })),
+      ...(editing.variants && editing.variants.length > 0
+        ? {
+            variants: editing.variants
+              .filter((v) => v.variantName.trim() && v.sku.trim())
+              .map((v) => ({
+                id: v.id,
+                sku: v.sku.trim(),
+                barcode: v.barcode?.trim() || null,
+                variantName: v.variantName.trim(),
+                sellPrice: v.sellPrice,
+                ojolPrice: v.ojolPrice && v.ojolPrice > 0 ? v.ojolPrice : null,
+              })),
+          }
+        : {}),
     };
 
     setBusy(true);
@@ -376,47 +727,110 @@ export default function OwnerProductsPage() {
       variants={bentoContainerVariants}
       initial="hidden"
       animate="visible"
-      className="flex flex-col gap-5"
+      className="flex flex-col gap-3.5"
     >
       {/* Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div>
           <div className="flex items-center gap-2">
-            <h2 className="text-lg font-bold tracking-tight text-ink-primary">
-              Master Produk, Multi-Satuan &amp; Resep BOM
+            <h2 className="text-base font-bold tracking-tight text-ink-primary">
+              Master Produk, Kategori &amp; Resep BOM
             </h2>
-            <span className="inline-flex items-center gap-1 rounded-full bg-pastel-lilac px-2.5 py-0.5 text-[10px] font-bold text-accent-violet">
+            <span className="inline-flex items-center gap-1 rounded-full bg-pastel-lilac px-2 py-0.5 text-[10px] font-bold text-accent-violet">
               <Lock className="h-3 w-3" strokeWidth={2} />
               HPP Khusus Owner
             </span>
           </div>
-          <p className="text-xs text-ink-secondary">
-            Kelola katalog universal (Ritel, Grosir, F&amp;B BOM, Jasa) dengan kalkulasi HPP &amp; Margin otomatis
+          <p className="text-[11px] text-ink-secondary">
+            Kelola katalog universal (Ritel, Grosir, F&amp;B BOM, Jasa) dengan kategori warna &amp; kalkulasi HPP otomatis
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search
-              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
               strokeWidth={1.75}
             />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Cari produk atau SKU..."
-              className="h-10 w-52 rounded-full border border-white/90 bg-white/85 pl-10 pr-4 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
+              className="h-9 w-48 rounded-full border border-white/90 bg-white/85 pl-9 pr-3 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
             />
           </div>
           <button
-            onClick={startCreateProduct}
-            className="cta-pastel-gradient flex h-10 items-center gap-1.5 rounded-full px-4 text-xs font-bold shadow-bento"
+            type="button"
+            onClick={() => {
+              setErrorMsg(null);
+              setCatModalOpen(true);
+            }}
+            className="flex h-9 items-center gap-1.5 rounded-full border border-pastel-lavender bg-white px-3 text-xs font-bold text-accent-violet hover:bg-pastel-lilac/40"
           >
-            <Plus className="h-4 w-4" strokeWidth={2} />
+            <Tag className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>Kategori ({availableCategories.length})</span>
+          </button>
+          <button
+            type="button"
+            disabled={filtered.length === 0}
+            onClick={() => handlePrintBarcodeLabels(filtered)}
+            className="flex h-9 items-center gap-1.5 rounded-full border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-secondary hover:border-pastel-lavender hover:text-accent-violet disabled:opacity-45"
+          >
+            <Printer className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>Cetak Label</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadCsvTemplate}
+            className="flex h-9 items-center gap-1.5 rounded-full border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-secondary hover:border-pastel-lavender hover:text-accent-violet"
+          >
+            <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>Template CSV</span>
+          </button>
+          <label className="flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-pastel-lavender bg-pastel-lilac/50 px-3 text-xs font-bold text-accent-violet hover:bg-pastel-lilac">
+            <Upload className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>{busy ? "Mengimpor..." : "Import CSV"}</span>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              disabled={busy}
+              onChange={(e) => void handleImportCsv(e)}
+              className="hidden"
+            />
+          </label>
+          <button
+            onClick={startCreateProduct}
+            className="cta-pastel-gradient flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold shadow-bento"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={2} />
             <span>Tambah Produk</span>
           </button>
         </div>
       </div>
+
+      {feedback && (
+        <div className="flex items-center justify-between rounded-2xl border border-semantic-up/30 bg-semantic-upBg px-4 py-3 text-xs font-semibold text-semantic-up">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={2} />
+            {feedback}
+          </span>
+          <button onClick={() => setFeedback(null)} className="underline">
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {errorMsg && !editing && (
+        <div className="flex items-center justify-between rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={2} />
+            {errorMsg}
+          </span>
+          <button onClick={() => setErrorMsg(null)} className="underline">
+            Tutup
+          </button>
+        </div>
+      )}
 
       {/* Type Filter Pills */}
       <div className="flex flex-wrap gap-2">
@@ -443,9 +857,9 @@ export default function OwnerProductsPage() {
 
       {/* Products Table Card */}
       <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="max-h-[calc(100vh-280px)] overflow-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-pastel-lilac bg-pastel-lilac/35 text-[11px] font-bold uppercase tracking-wider text-ink-secondary">
+            <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase tracking-wider text-ink-secondary">
               <tr>
                 <th className="px-5 py-3.5">Produk &amp; SKU</th>
                 <th className="px-4 py-3.5">Tipe &amp; Fitur</th>
@@ -471,42 +885,83 @@ export default function OwnerProductsPage() {
                   const gpm = p.sellPrice > 0 ? ((p.sellPrice - hpp) / p.sellPrice) * 100 : 0;
                   return (
                     <tr key={p.id} className="transition hover:bg-pastel-lilac/25">
-                      <td className="px-5 py-4">
-                        <p className="font-bold text-ink-primary">{p.name}</p>
-                        <p className="mt-0.5 font-mono text-[11px] text-ink-muted">
-                          {p.sku} • {p.category}
-                        </p>
+                      <td className="px-3.5 py-3">
+                        <div className="flex items-center gap-3">
+                          {p.imageUrl ? (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={
+                                /^https?:\/\//i.test(p.imageUrl)
+                                  ? p.imageUrl
+                                  : lumaposApi.getUploadUrl(p.imageUrl)
+                              }
+                              alt={p.name}
+                              className="h-10 w-10 shrink-0 rounded-xl border border-pastel-lilac object-cover"
+                            />
+                          ) : (
+                            <span
+                              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-accent-violet"
+                              style={{ backgroundColor: `${p.categoryColor || "#F4E7F8"}99` }}
+                            >
+                              <Package className="h-4 w-4" strokeWidth={1.75} />
+                            </span>
+                          )}
+                          <div>
+                            <p className="font-bold text-ink-primary">{p.name}</p>
+                            <p className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-ink-muted">
+                              <span>{p.sku}</span>
+                              <span>•</span>
+                              <span className="inline-flex items-center gap-1">
+                                <span
+                                  className="inline-block h-2 w-2 rounded-full border border-ink-primary/15"
+                                  style={{ backgroundColor: p.categoryColor || "#C8A8E9" }}
+                                />
+                                {p.category}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
                       </td>
-                      <td className="px-4 py-4">
-                        <div className="flex flex-wrap gap-1.5">
-                          <span className="rounded-full bg-pastel-periwinkle/35 px-2.5 py-0.5 text-[10px] font-semibold capitalize text-accent-periwinkle">
+                      <td className="px-3 py-3">
+                        <div className="flex flex-wrap gap-1">
+                          <span className="rounded-full bg-pastel-periwinkle/35 px-2 py-0.5 text-[10px] font-semibold capitalize text-accent-periwinkle">
                             {p.productType}
                           </span>
+                          {(p.variants?.length ?? 0) > 0 && (
+                            <span className="rounded-full bg-pastel-lilac px-2 py-0.5 text-[10px] font-semibold text-accent-violet">
+                              {p.variants?.length} Varian
+                            </span>
+                          )}
+                          {p.uomConversions.length > 0 && (
+                            <span className="rounded-full bg-pastel-lilac/80 px-2 py-0.5 text-[10px] font-semibold text-accent-violet">
+                              UoM ({p.uomConversions.length})
+                            </span>
+                          )}
                           {p.hasBom && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-pastel-lilac px-2.5 py-0.5 text-[10px] font-semibold text-accent-violet">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-pastel-lilac px-2 py-0.5 text-[10px] font-semibold text-accent-violet">
                               <ChefHat className="h-3 w-3" strokeWidth={1.75} />
                               BOM ({p.bomItems.length})
                             </span>
                           )}
                           {p.priceTiers.length > 0 && (
-                            <span className="rounded-full bg-pastel-rose/70 px-2.5 py-0.5 text-[10px] font-semibold text-semantic-warn">
+                            <span className="rounded-full bg-pastel-rose/70 px-2 py-0.5 text-[10px] font-semibold text-semantic-warn">
                               Grosir ({p.priceTiers.length})
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-4 text-right font-bold text-ink-primary tabular-nums">
+                      <td className="whitespace-nowrap px-3 py-3 text-right font-bold text-ink-primary tabular-nums">
                         {formatIDR(p.sellPrice)}
                         <p className="text-[10px] font-normal text-ink-muted">
                           Ojol: {formatIDR(p.ojolPrice)}
                         </p>
                       </td>
-                      <td className="px-4 py-4 text-right font-semibold text-ink-secondary tabular-nums">
+                      <td className="whitespace-nowrap px-3 py-3 text-right font-semibold text-ink-secondary tabular-nums">
                         {formatIDR(hpp)}
                       </td>
-                      <td className="px-4 py-4 text-right tabular-nums">
+                      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
                         <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${
                             gpm >= 45
                               ? "bg-semantic-upBg text-semantic-up"
                               : gpm >= 25
@@ -518,21 +973,31 @@ export default function OwnerProductsPage() {
                           {gpm.toFixed(1)}%
                         </span>
                       </td>
-                      <td className="px-4 py-4 text-right font-semibold text-ink-primary tabular-nums">
+                      <td className="whitespace-nowrap px-3 py-3 text-right font-semibold text-ink-primary tabular-nums">
                         {p.productType === "service" ? "Non-Stok" : p.stockQty}
                       </td>
-                      <td className="px-5 py-4 text-right">
-                        <button
-                          onClick={() => {
-                            setErrorMsg(null);
-                            setEditing(JSON.parse(JSON.stringify(p)));
-                            setEditorTab(p.hasBom ? "bom" : "basic");
-                          }}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-accent-violet transition hover:border-pastel-lavender hover:bg-pastel-lilac/40"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                          <span>Edit &amp; BOM</span>
-                        </button>
+                      <td className="whitespace-nowrap px-3.5 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handlePrintBarcodeLabels([p])}
+                            title="Cetak label barcode & harga rak"
+                            className="inline-flex h-8 items-center gap-1 rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-semibold text-ink-secondary transition hover:border-pastel-lavender hover:text-accent-violet"
+                          >
+                            <Printer className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          </button>
+                          <button
+                            onClick={() => {
+                              setErrorMsg(null);
+                              setEditing(JSON.parse(JSON.stringify(p)));
+                              setEditorTab(p.hasBom ? "bom" : "basic");
+                            }}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-accent-violet transition hover:border-pastel-lavender hover:bg-pastel-lilac/40"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            <span>Edit &amp; BOM</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -542,6 +1007,123 @@ export default function OwnerProductsPage() {
           </table>
         </div>
       </motion.div>
+
+      {/* Modal Kelola Kategori Manual & Warna Pastel */}
+      <AnimatePresence>
+        {catModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-md space-y-4 p-5"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-ink-primary">Kelola Kategori &amp; Warna</h3>
+                  <p className="text-[11px] text-ink-secondary">
+                    Tambahkan kategori di sini agar muncul di dropdown saat tambah produk
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCatModalOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+
+              <form onSubmit={(e) => void handleSaveCategory(e)} className="space-y-3">
+                <input
+                  required
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder="Nama kategori baru (misal: Kopi, Snack, Paket)"
+                  className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
+                />
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-ink-secondary">
+                    Warna Kartu Kasir:
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {PASTEL_SWATCHES.map((sw) => {
+                      const active = newCatColor === sw.hex;
+                      return (
+                        <button
+                          key={sw.hex}
+                          type="button"
+                          title={sw.label}
+                          onClick={() => setNewCatColor(sw.hex)}
+                          className={`h-6 w-6 rounded-full border-2 transition ${
+                            active
+                              ? "scale-110 border-accent-violet ring-2 ring-accent-violet/30"
+                              : "border-white shadow-sm"
+                          }`}
+                          style={{ backgroundColor: sw.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="cta-pastel-gradient h-9 w-full rounded-control text-xs font-bold disabled:opacity-60"
+                >
+                  Simpan Kategori
+                </button>
+              </form>
+
+              <div className="max-h-52 space-y-1.5 overflow-y-auto border-t border-pastel-lilac pt-3">
+                {availableCategories.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-ink-muted">
+                    Belum ada kategori tersimpan.
+                  </p>
+                ) : (
+                  availableCategories.map((cat) => (
+                    <div
+                      key={cat.id}
+                      className="flex items-center justify-between rounded-xl border border-pastel-lilac bg-white/90 px-3 py-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewCatName(cat.name);
+                          setNewCatColor(cat.color);
+                        }}
+                        className="flex items-center gap-2 text-xs font-semibold text-ink-primary"
+                        title="Klik untuk ubah warna kategori"
+                      >
+                        <span
+                          className="h-3.5 w-3.5 rounded-full border border-ink-primary/15"
+                          style={{ backgroundColor: cat.color }}
+                        />
+                        <span>{cat.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleDeleteCategory(cat)}
+                        className="rounded-lg p-1 text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
+                        aria-label={`Hapus kategori ${cat.name}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Slide-Over / Glass Editor Modal */}
       <AnimatePresence>
@@ -586,9 +1168,10 @@ export default function OwnerProductsPage() {
               <div className="flex flex-wrap gap-2 border-b border-white/70 bg-white/50 px-6 py-3">
                 {[
                   { id: "basic" as const, label: "Info & Harga", icon: Layers },
+                  { id: "variants" as const, label: `Varian (${editing.variants?.length ?? 0})`, icon: Package },
                   { id: "bom" as const, label: "Resep BOM & HPP", icon: ChefHat },
                   { id: "tiers" as const, label: "Harga Grosir", icon: Tag },
-                  { id: "uom" as const, label: "Multi-Satuan (UoM)", icon: Scale },
+                  { id: "uom" as const, label: `Multi-Satuan (${editing.uomConversions.length})`, icon: Scale },
                 ].map((t) => {
                   const Icon = t.icon;
                   const active = editorTab === t.id;
@@ -624,6 +1207,59 @@ export default function OwnerProductsPage() {
 
                 {editorTab === "basic" && (
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    {/* Foto Produk */}
+                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-pastel-lilac bg-white/80 p-3.5 sm:col-span-2">
+                      <div className="flex items-center gap-3">
+                        {editing.imageUrl ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={
+                              /^https?:\/\//i.test(editing.imageUrl)
+                                ? editing.imageUrl
+                                : lumaposApi.getUploadUrl(editing.imageUrl)
+                            }
+                            alt="Foto produk"
+                            className="h-14 w-14 rounded-xl border border-pastel-lilac object-cover"
+                          />
+                        ) : (
+                          <span
+                            className="flex h-14 w-14 items-center justify-center rounded-xl text-accent-violet"
+                            style={{ backgroundColor: `${editing.categoryColor || "#F4E7F8"}99` }}
+                          >
+                            <ImagePlus className="h-6 w-6" strokeWidth={1.6} />
+                          </span>
+                        )}
+                        <div>
+                          <p className="text-xs font-bold text-ink-primary">Foto Produk (Opsional)</p>
+                          <p className="text-[11px] text-ink-secondary">
+                            Otomatis dikompresi ringan agar katalog kasir tetap cepat
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {editing.imageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setEditing({ ...editing, imageUrl: "" })}
+                            className="rounded-full px-2.5 py-1 text-[11px] font-semibold text-semantic-down hover:bg-semantic-downBg"
+                          >
+                            Hapus
+                          </button>
+                        )}
+                        <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-pastel-lavender bg-white px-3.5 text-xs font-bold text-accent-violet hover:bg-pastel-lilac/40">
+                          <Upload className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          <span>{uploadingPhoto ? "Mengunggah..." : "Upload Foto"}</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            disabled={uploadingPhoto}
+                            onChange={handleUploadProductPhoto}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
                     <div className="sm:col-span-2">
                       <label className="mb-1 block text-xs font-semibold text-ink-secondary">
                         Nama Produk / Layanan
@@ -632,6 +1268,7 @@ export default function OwnerProductsPage() {
                         required
                         value={editing.name}
                         onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                        placeholder="Contoh: Kopi Susu Gula Aren"
                         className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
                       />
                     </div>
@@ -646,15 +1283,56 @@ export default function OwnerProductsPage() {
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                        Kategori
+                        Barcode (Opsional)
                       </label>
                       <input
-                        value={editing.category}
-                        onChange={(e) => setEditing({ ...editing, category: e.target.value })}
-                        placeholder="Minuman / Makanan / Grosir / Jasa"
-                        className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
+                        value={editing.barcode}
+                        onChange={(e) => setEditing({ ...editing, barcode: e.target.value })}
+                        className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 font-mono text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
                       />
                     </div>
+
+                    {/* Kategori Dropdown + Tambah Cepat */}
+                    <div>
+                      <div className="mb-1 flex items-center justify-between">
+                        <label className="text-xs font-semibold text-ink-secondary">
+                          Kategori Produk
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setCatModalOpen(true)}
+                          className="text-[11px] font-bold text-accent-violet hover:underline"
+                        >
+                          + Kelola Kategori
+                        </button>
+                      </div>
+                      <select
+                        value={editing.category}
+                        onChange={(e) => {
+                          const chosen = availableCategories.find((c) => c.name === e.target.value);
+                          setEditing({
+                            ...editing,
+                            category: e.target.value,
+                            categoryColor: chosen?.color ?? editing.categoryColor ?? "#C8A8E9",
+                          });
+                        }}
+                        className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
+                      >
+                        {!availableCategories.some(
+                          (c) => c.name.toLowerCase() === (editing.category || "").toLowerCase()
+                        ) && (
+                          <option value={editing.category || "Umum"}>
+                            {editing.category || "Umum"}
+                          </option>
+                        )}
+                        {availableCategories.map((cat) => (
+                          <option key={cat.id} value={cat.name}>
+                            {cat.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-ink-secondary">
                         Tipe Produk
@@ -677,48 +1355,35 @@ export default function OwnerProductsPage() {
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                        Barcode (Opsional)
-                      </label>
-                      <input
-                        value={editing.barcode}
-                        onChange={(e) => setEditing({ ...editing, barcode: e.target.value })}
-                        className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 font-mono text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-ink-secondary">
                         Harga Jual Normal (Rp)
                       </label>
-                      <input
-                        type="number"
-                        min={0}
+                      <NumericInput
                         value={editing.sellPrice}
-                        onChange={(e) => setEditing({ ...editing, sellPrice: Number(e.target.value) })}
+                        onChange={(v) => setEditing({ ...editing, sellPrice: v })}
+                        placeholder="Contoh: 25000"
                         className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                       />
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                        Harga Channel Ojol (Markup)
+                        Harga Channel Ojol (Kosongkan jika sama)
                       </label>
-                      <input
-                        type="number"
-                        min={0}
+                      <NumericInput
                         value={editing.ojolPrice}
-                        onChange={(e) => setEditing({ ...editing, ojolPrice: Number(e.target.value) })}
+                        onChange={(v) => setEditing({ ...editing, ojolPrice: v })}
+                        placeholder="Contoh: 30000"
                         className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                       />
                     </div>
                     {!editing.hasBom && (
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                          HPP Langsung / Moving Avg (Rp)
+                          HPP Langsung / Modal (Rp)
                         </label>
-                        <input
-                          type="number"
-                          min={0}
+                        <NumericInput
                           value={editing.directHpp}
-                          onChange={(e) => setEditing({ ...editing, directHpp: Number(e.target.value) })}
+                          onChange={(v) => setEditing({ ...editing, directHpp: v })}
+                          placeholder="Contoh: 12000"
                           className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                         />
                       </div>
@@ -728,15 +1393,101 @@ export default function OwnerProductsPage() {
                         <label className="mb-1 block text-xs font-semibold text-ink-secondary">
                           Saldo Stok Awal
                         </label>
-                        <input
-                          type="number"
-                          min={0}
+                        <NumericInput
+                          allowDecimal
                           value={editing.stockQty}
-                          onChange={(e) => setEditing({ ...editing, stockQty: Number(e.target.value) })}
+                          onChange={(v) => setEditing({ ...editing, stockQty: v })}
+                          placeholder="Contoh: 50"
                           className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                         />
                       </div>
                     )}
+                  </div>
+                )}
+
+                {editorTab === "variants" && (
+                  <div className="space-y-3">
+                    <p className="text-xs text-ink-secondary">
+                      Tambahkan variasi ukuran, rasa, atau warna (misal: Reguler, Large, Hot/Ice). Kasir akan diminta memilih varian saat produk diklik.
+                    </p>
+                    {(editing.variants ?? []).map((v, idx) => (
+                      <div key={v.id ?? idx} className="grid grid-cols-12 items-end gap-2 rounded-xl border border-pastel-lilac bg-white p-3">
+                        <div className="col-span-4">
+                          <label className="text-[10px] font-semibold text-ink-muted">Nama Varian</label>
+                          <input
+                            value={v.variantName}
+                            placeholder="Large / Pedas"
+                            onChange={(e) => {
+                              const next = [...(editing.variants ?? [])];
+                              next[idx] = { ...v, variantName: e.target.value };
+                              setEditing({ ...editing, variants: next });
+                            }}
+                            className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2.5 text-xs font-medium"
+                          />
+                        </div>
+                        <div className="col-span-3">
+                          <label className="text-[10px] font-semibold text-ink-muted">SKU Varian</label>
+                          <input
+                            value={v.sku}
+                            placeholder={`${editing.sku}-V${idx + 1}`}
+                            onChange={(e) => {
+                              const next = [...(editing.variants ?? [])];
+                              next[idx] = { ...v, sku: e.target.value };
+                              setEditing({ ...editing, variants: next });
+                            }}
+                            className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2.5 font-mono text-xs"
+                          />
+                        </div>
+                        <div className="col-span-4">
+                          <label className="text-[10px] font-semibold text-ink-muted">Harga Jual (Rp)</label>
+                          <NumericInput
+                            value={v.sellPrice}
+                            onChange={(val) => {
+                              const next = [...(editing.variants ?? [])];
+                              next[idx] = { ...v, sellPrice: val };
+                              setEditing({ ...editing, variants: next });
+                            }}
+                            className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2.5 text-xs font-bold tabular-nums"
+                          />
+                        </div>
+                        <div className="col-span-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditing({
+                                ...editing,
+                                variants: (editing.variants ?? []).filter((_, i) => i !== idx),
+                              })
+                            }
+                            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
+                          >
+                            <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = editing.variants ?? [];
+                        setEditing({
+                          ...editing,
+                          productType: "variant",
+                          variants: [
+                            ...cur,
+                            {
+                              sku: `${editing.sku}-V${cur.length + 1}`,
+                              variantName: "",
+                              sellPrice: editing.sellPrice || 0,
+                            },
+                          ],
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-control border border-dashed border-pastel-lavender bg-pastel-lilac/35 px-3.5 py-2 text-xs font-semibold text-accent-violet"
+                    >
+                      <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+                      <span>Tambah Varian Produk</span>
+                    </button>
                   </div>
                 )}
 
@@ -938,39 +1689,59 @@ export default function OwnerProductsPage() {
                       Definisikan konversi satuan beli/jual (misal 1 Karton = 24 Pcs) agar stok dasar terkonversi otomatis.
                     </p>
                     {editing.uomConversions.map((u, idx) => (
-                      <div key={idx} className="grid grid-cols-3 gap-2.5 rounded-xl border border-pastel-lilac bg-white p-3">
-                        <input
-                          value={u.unitName}
-                          placeholder="Nama Satuan (Karton)"
-                          onChange={(e) => {
-                            const next = [...editing.uomConversions];
-                            next[idx] = { ...u, unitName: e.target.value };
-                            setEditing({ ...editing, uomConversions: next });
-                          }}
-                          className="h-9 rounded-lg border border-pastel-lilac px-2.5 text-xs font-medium"
-                        />
-                        <input
-                          type="number"
-                          value={u.factor}
-                          placeholder="Isi Base Unit"
-                          onChange={(e) => {
-                            const next = [...editing.uomConversions];
-                            next[idx] = { ...u, factor: Number(e.target.value) };
-                            setEditing({ ...editing, uomConversions: next });
-                          }}
-                          className="h-9 rounded-lg border border-pastel-lilac px-2.5 text-xs font-bold tabular-nums"
-                        />
-                        <input
-                          type="number"
-                          value={u.sellPrice}
-                          placeholder="Harga Jual Satuan"
-                          onChange={(e) => {
-                            const next = [...editing.uomConversions];
-                            next[idx] = { ...u, sellPrice: Number(e.target.value) };
-                            setEditing({ ...editing, uomConversions: next });
-                          }}
-                          className="h-9 rounded-lg border border-pastel-lilac px-2.5 text-xs font-bold tabular-nums"
-                        />
+                      <div key={idx} className="grid grid-cols-12 items-end gap-2 rounded-xl border border-pastel-lilac bg-white p-3">
+                        <div className="col-span-4">
+                          <label className="text-[10px] font-semibold text-ink-muted">Nama Satuan</label>
+                          <input
+                            value={u.unitName}
+                            placeholder="Karton / Box"
+                            onChange={(e) => {
+                              const next = [...editing.uomConversions];
+                              next[idx] = { ...u, unitName: e.target.value };
+                              setEditing({ ...editing, uomConversions: next });
+                            }}
+                            className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2.5 text-xs font-medium"
+                          />
+                        </div>
+                        <div className="col-span-3">
+                          <label className="text-[10px] font-semibold text-ink-muted">Isi Base Unit</label>
+                          <NumericInput
+                            allowDecimal
+                            value={u.factor}
+                            onChange={(val) => {
+                              const next = [...editing.uomConversions];
+                              next[idx] = { ...u, factor: val };
+                              setEditing({ ...editing, uomConversions: next });
+                            }}
+                            className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2.5 text-xs font-bold tabular-nums"
+                          />
+                        </div>
+                        <div className="col-span-4">
+                          <label className="text-[10px] font-semibold text-ink-muted">Harga Jual Satuan (Rp)</label>
+                          <NumericInput
+                            value={u.sellPrice}
+                            onChange={(val) => {
+                              const next = [...editing.uomConversions];
+                              next[idx] = { ...u, sellPrice: val };
+                              setEditing({ ...editing, uomConversions: next });
+                            }}
+                            className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2.5 text-xs font-bold tabular-nums"
+                          />
+                        </div>
+                        <div className="col-span-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditing({
+                                ...editing,
+                                uomConversions: editing.uomConversions.filter((_, i) => i !== idx),
+                              })
+                            }
+                            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
+                          >
+                            <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                          </button>
+                        </div>
                       </div>
                     ))}
                     <button

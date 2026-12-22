@@ -25,24 +25,54 @@ const PRODUCT_TYPES = [
 type ProductType = (typeof PRODUCT_TYPES)[number];
 
 const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+const PASTEL_CATEGORY_COLORS = new Set([
+  "#F4E7F8",
+  "#F2DDDC",
+  "#F6BCBA",
+  "#E3AADD",
+  "#C8A8E9",
+  "#C3C7F4",
+]);
 
 async function resolveCategoryId(
   client: PoolClient,
   businessId: string,
   categoryId: unknown,
-  categoryName: unknown
+  categoryName: unknown,
+  categoryColor?: unknown
 ): Promise<string | null> {
-  if (isUuid(categoryId)) return categoryId;
+  const validColor =
+    typeof categoryColor === "string" && PASTEL_CATEGORY_COLORS.has(categoryColor.toUpperCase())
+      ? categoryColor.toUpperCase()
+      : null;
+
+  if (isUuid(categoryId)) {
+    if (validColor) {
+      await client.query(
+        "UPDATE public.categories SET color_token = $1 WHERE id = $2 AND business_id = $3",
+        [validColor, categoryId, businessId]
+      );
+    }
+    return categoryId;
+  }
   const name = strField(categoryName, 80);
   if (!name) return null;
   const found = await client.query<{ id: string }>(
     "SELECT id FROM public.categories WHERE business_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1",
     [businessId, name]
   );
-  if (found.rows[0]) return found.rows[0].id;
+  if (found.rows[0]) {
+    if (validColor) {
+      await client.query(
+        "UPDATE public.categories SET color_token = $1 WHERE id = $2 AND business_id = $3",
+        [validColor, found.rows[0].id, businessId]
+      );
+    }
+    return found.rows[0].id;
+  }
   const created = await client.query<{ id: string }>(
-    "INSERT INTO public.categories (business_id, name) VALUES ($1, $2) RETURNING id",
-    [businessId, name]
+    "INSERT INTO public.categories (business_id, name, color_token) VALUES ($1, $2, COALESCE($3, '#C8A8E9')) RETURNING id",
+    [businessId, name, validColor]
   );
   return created.rows[0].id;
 }
@@ -393,6 +423,139 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
+  // Kelola Kategori Manual (Tambah / Update Warna / Hapus)
+  if (body.action === "create_category") {
+    const catName = strField(body.name, 80);
+    const rawColor = typeof body.colorToken === "string" ? body.colorToken.toUpperCase() : "#C8A8E9";
+    const colorToken = PASTEL_CATEGORY_COLORS.has(rawColor) ? rawColor : "#C8A8E9";
+    if (!catName) {
+      return NextResponse.json({ error: "Nama kategori wajib diisi." }, { status: 400 });
+    }
+    try {
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const found = await client.query<{ id: string }>(
+          "SELECT id FROM public.categories WHERE business_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1",
+          [session.businessId, catName]
+        );
+        if (found.rows[0]) {
+          const upd = await client.query(
+            `UPDATE public.categories SET name = $1, color_token = $2, is_active = TRUE
+             WHERE id = $3 AND business_id = $4 RETURNING id, name, color_token`,
+            [catName, colorToken, found.rows[0].id, session.businessId]
+          );
+          return upd.rows[0];
+        }
+        const ins = await client.query(
+          `INSERT INTO public.categories (business_id, name, color_token)
+           VALUES ($1, $2, $3) RETURNING id, name, color_token`,
+          [session.businessId, catName, colorToken]
+        );
+        return ins.rows[0];
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    } catch (err) {
+      return pgErrorResponse(err, "POST /api/owner/products create_category");
+    }
+  }
+
+  if (body.action === "delete_category") {
+    if (!isUuid(body.categoryId)) {
+      return NextResponse.json({ error: "categoryId tidak valid." }, { status: 400 });
+    }
+    try {
+      await withUserDbContext(session.userId, async (client) => {
+        await client.query(
+          "UPDATE public.products SET category_id = NULL WHERE business_id = $1 AND category_id = $2",
+          [session.businessId, body.categoryId]
+        );
+        await client.query(
+          "DELETE FROM public.categories WHERE id = $1 AND business_id = $2",
+          [body.categoryId, session.businessId]
+        );
+      });
+      return NextResponse.json({ data: { deleted: true } });
+    } catch (err) {
+      return pgErrorResponse(err, "POST /api/owner/products delete_category");
+    }
+  }
+
+  // Import Produk Massal (CSV/Excel hingga 500 baris dalam 1 transaksi)
+  if (body.action === "bulk_import") {
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0 || rawItems.length > 500) {
+      return NextResponse.json(
+        { error: "Jumlah baris import wajib antara 1 hingga 500 produk." },
+        { status: 400 }
+      );
+    }
+    const targetOutletId = isUuid(body.outletId) ? body.outletId : session.outletId ?? null;
+    try {
+      const data = await withUserDbContext(session.userId, async (client) => {
+        let importedCount = 0;
+        let skippedCount = 0;
+
+        for (const raw of rawItems) {
+          if (!raw || typeof raw !== "object") {
+            skippedCount += 1;
+            continue;
+          }
+          const item = raw as Record<string, unknown>;
+          const sku = strField(item.sku, 80);
+          const name = strField(item.name, 160);
+          const pType = PRODUCT_TYPES.includes(item.productType as ProductType)
+            ? (item.productType as ProductType)
+            : "single";
+          const sellPrice = parseDecimal(item.sellPrice ?? 0);
+          if (!sku || !name || !sellPrice) {
+            skippedCount += 1;
+            continue;
+          }
+
+          const resolvedCatId = await resolveCategoryId(
+            client,
+            session.businessId,
+            null,
+            item.categoryName
+          );
+          const res = await client.query<{ id: string }>(
+            `INSERT INTO public.products
+               (business_id, category_id, sku, barcode, name, product_type, sell_price,
+                track_inventory, has_bom_recipe, is_sellable, is_active)
+             VALUES ($1, $2, $3, $4, $5, $6::public.product_type, $7, $8, FALSE, TRUE, TRUE)
+             ON CONFLICT (business_id, sku) DO UPDATE
+             SET category_id = COALESCE(EXCLUDED.category_id, public.products.category_id),
+                 barcode = COALESCE(EXCLUDED.barcode, public.products.barcode),
+                 name = EXCLUDED.name,
+                 product_type = EXCLUDED.product_type,
+                 sell_price = EXCLUDED.sell_price,
+                 updated_at = NOW()
+             RETURNING id`,
+            [
+              session.businessId,
+              resolvedCatId,
+              sku,
+              strField(item.barcode, 80) || null,
+              name,
+              pType,
+              sellPrice.toFixed(2),
+              pType !== "service",
+            ]
+          );
+          await syncDirectHpp(client, session.businessId, res.rows[0].id, {
+            directHpp: item.directHpp ?? 0,
+            stockQty: item.stockQty ?? 0,
+            outletId: targetOutletId,
+          });
+          importedCount += 1;
+        }
+        return { importedCount, skippedCount };
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    } catch (err) {
+      return pgErrorResponse(err, "POST /api/owner/products bulk_import");
+    }
+  }
+
   const sku = strField(body.sku, 80);
   const name = strField(body.name, 160);
   const productType = (body.productType ?? "single") as ProductType;
@@ -418,8 +581,13 @@ export async function POST(request: Request) {
         client,
         session.businessId,
         body.categoryId,
-        body.categoryName
+        body.categoryName,
+        body.categoryColor
       );
+      const rawImg = strField(body.imageUrl, 500) || null;
+      if (rawImg && !rawImg.startsWith(`${session.businessId}/`) && !/^https?:\/\//i.test(rawImg)) {
+        throw { code: "P0001", message: "Path foto produk tidak valid untuk bisnis ini." };
+      }
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO public.products
            (business_id, category_id, base_unit_id, sku, barcode, name, description, image_url,
@@ -505,7 +673,8 @@ export async function PATCH(request: Request) {
           client,
           session.businessId,
           body.categoryId,
-          body.categoryName
+          body.categoryName,
+          body.categoryColor
         );
         push("category_id", resolvedCategoryId);
       }
@@ -522,7 +691,13 @@ export async function PATCH(request: Request) {
         push("name", name);
       }
       if (body.description !== undefined) push("description", strField(body.description, 500) || null);
-      if (body.imageUrl !== undefined) push("image_url", strField(body.imageUrl, 500) || null);
+      if (body.imageUrl !== undefined) {
+        const rawImg = strField(body.imageUrl, 500) || null;
+        if (rawImg && !rawImg.startsWith(`${session.businessId}/`) && !/^https?:\/\//i.test(rawImg)) {
+          throw { code: "P0001", message: "Path foto produk tidak valid untuk bisnis ini." };
+        }
+        push("image_url", rawImg);
+      }
       if (body.productType !== undefined) push("product_type", body.productType, "::public.product_type");
       if (sellPrice) push("sell_price", sellPrice.toFixed(2));
       if (hasOjolInput) push("ojol_price", ojolPrice ? ojolPrice.toFixed(2) : null);

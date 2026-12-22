@@ -13,6 +13,9 @@ import {
   AlertTriangle,
   X,
   Gift,
+  Trash2,
+  Edit3,
+  Search,
 } from "lucide-react";
 import {
   useAdminStore,
@@ -50,6 +53,7 @@ interface LiveCrmResponse {
   vouchers?: {
     id: string;
     code: string;
+    name?: string | null;
     discount_type: "percentage" | "fixed_amount";
     discount_value: string | number;
     min_order_amount: string | number;
@@ -98,9 +102,10 @@ export default function OwnerCrmPage() {
         id: r.id,
         code: r.code,
         name:
-          r.discount_type === "percentage"
+          r.name ||
+          (r.discount_type === "percentage"
             ? `Promo Voucher ${r.code} (${discVal}%)`
-            : `Promo Voucher ${r.code} (${formatIDR(discVal)})`,
+            : `Promo Voucher ${r.code} (${formatIDR(discVal)})`),
         discountType: r.discount_type,
         discountValue: discVal,
         minOrder: Number(r.min_order_amount ?? 0),
@@ -114,6 +119,7 @@ export default function OwnerCrmPage() {
 
   const [tab, setTab] = useState<"customers" | "vouchers">("customers");
   const [rfmFilter, setRfmFilter] = useState<"all" | RfmSegment>("all");
+  const [memberSearch, setMemberSearch] = useState("");
   const [custModal, setCustModal] = useState(false);
   const [voucherModal, setVoucherModal] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -133,7 +139,15 @@ export default function OwnerCrmPage() {
   const [vMinOrder, setVMinOrder] = useState(50000);
   const [vLimit, setVLimit] = useState(100);
 
-  const visibleCustomers = customers.filter((c) => rfmFilter === "all" || c.rfmSegment === rfmFilter);
+  const visibleCustomers = customers.filter((c) => {
+    const matchSeg = rfmFilter === "all" || c.rfmSegment === rfmFilter;
+    const q = memberSearch.trim().toLowerCase();
+    const matchQ =
+      !q ||
+      c.name.toLowerCase().includes(q) ||
+      c.phoneWa.toLowerCase().includes(q);
+    return matchSeg && matchQ;
+  });
 
   const handleAddCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,6 +215,7 @@ export default function OwnerCrmPage() {
       await lumaposApi.mutateOwnerCrm({
         action: "create_voucher",
         code: vCode.trim().toUpperCase(),
+        name: vName.trim() || undefined,
         discountType: vType,
         discountValue: vValue,
         minOrderAmount: vMinOrder,
@@ -232,12 +247,62 @@ export default function OwnerCrmPage() {
     }
   };
 
+  const [customWaOpen, setCustomWaOpen] = useState(false);
+  const [waTemplate, setWaTemplate] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      const saved = window.localStorage.getItem("lumapos-crm-wa-template");
+      if (saved) return saved;
+    }
+    return "Halo Kak {nama}! Terima kasih telah menjadi pelanggan setia kami. Gunakan kode voucher *{kode_voucher}* pada kunjungan berikutnya ya!";
+  });
+  const [selectedPromoCode, setSelectedPromoCode] = useState("");
+
+  const handleSaveWaTemplate = (next: string) => {
+    setWaTemplate(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("lumapos-crm-wa-template", next);
+    }
+  };
+
+  const handleDeleteVoucher = async (v: PromoVoucher) => {
+    setErrorMsg(null);
+    if (demoMode) {
+      demoStore.toggleVoucher(v.id);
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.mutateOwnerCrm({
+        action: "delete_voucher",
+        voucherId: v.id,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-crm"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
+      ]);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const sendRetentionWa = (name: string, phone: string, seg: RfmSegment) => {
-    const promo = seg === "at_risk" ? "COMEBACK20 (Diskon 20%)" : "MATCHA15K (Potongan Rp15.000)";
-    const text = encodeURIComponent(
-      `Halo Kak ${name}! Terima kasih telah menjadi pelanggan setia kami. Gunakan kode voucher *${promo}* pada kunjungan berikutnya ya!`
+    const activeVouchers = vouchers.filter((v) => v.isActive);
+    const chosenCode =
+      selectedPromoCode ||
+      activeVouchers[0]?.code ||
+      (seg === "at_risk" ? "COMEBACK20" : "PROMO15K");
+    const filled = waTemplate
+      .replace(/\{nama\}/gi, name)
+      .replace(/\{kode_voucher\}/gi, chosenCode);
+    const rawPhone = phone.replace(/\D/g, "");
+    const cleanPhone = rawPhone.startsWith("0") ? `62${rawPhone.slice(1)}` : rawPhone;
+    window.open(
+      `https://wa.me/${cleanPhone}?text=${encodeURIComponent(filled)}`,
+      "_blank",
+      "noopener,noreferrer"
     );
-    window.open(`https://wa.me/${phone}?text=${text}`, "_blank", "noopener,noreferrer");
   };
 
   return (
@@ -315,28 +380,89 @@ export default function OwnerCrmPage() {
           ))}
         </div>
 
-        <button
-          onClick={() => (tab === "customers" ? setCustModal(true) : setVoucherModal(true))}
-          className="cta-pastel-gradient inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-xs font-bold shadow-bento"
-        >
-          <Plus className="h-4 w-4" strokeWidth={2} />
-          <span>{tab === "customers" ? "Tambah Member" : "Buat Kode Voucher"}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {tab === "customers" && (
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+                strokeWidth={1.75}
+              />
+              <input
+                value={memberSearch}
+                onChange={(e) => setMemberSearch(e.target.value)}
+                placeholder="Cari nama / WA member..."
+                className="h-10 w-52 rounded-full border border-pastel-lilac bg-white pl-9 pr-3 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
+              />
+            </div>
+          )}
+          {tab === "customers" && (
+            <button
+              type="button"
+              onClick={() => setCustomWaOpen((prev) => !prev)}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full border border-pastel-lavender bg-white px-3.5 text-xs font-bold text-accent-violet hover:bg-pastel-lilac/40"
+            >
+              <Edit3 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Template Chat WA</span>
+            </button>
+          )}
+          <button
+            onClick={() => (tab === "customers" ? setCustModal(true) : setVoucherModal(true))}
+            className="cta-pastel-gradient inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-xs font-bold shadow-bento"
+          >
+            <Plus className="h-4 w-4" strokeWidth={2} />
+            <span>{tab === "customers" ? "Tambah Member" : "Buat Kode Voucher"}</span>
+          </button>
+        </div>
       </div>
+
+      {customWaOpen && tab === "customers" && (
+        <motion.div variants={bentoCardVariants} className="bento-card space-y-2.5 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-ink-primary">
+                Template Custom Chat Promo WhatsApp
+              </p>
+              <p className="text-[11px] text-ink-secondary">
+                Gunakan variabel <code>{"{nama}"}</code> dan <code>{"{kode_voucher}"}</code> — otomatis tersimpan di browser ini.
+              </p>
+            </div>
+            <select
+              value={selectedPromoCode}
+              onChange={(e) => setSelectedPromoCode(e.target.value)}
+              className="h-8 rounded-control border border-pastel-lilac bg-white px-2.5 font-mono text-[11px] font-bold text-accent-violet"
+            >
+              <option value="">Otomatis (Voucher Aktif Pertama)</option>
+              {vouchers
+                .filter((v) => v.isActive)
+                .map((v) => (
+                  <option key={v.id} value={v.code}>
+                    {v.code}
+                  </option>
+                ))}
+            </select>
+          </div>
+          <textarea
+            rows={3}
+            value={waTemplate}
+            onChange={(e) => handleSaveWaTemplate(e.target.value)}
+            className="w-full rounded-control border border-pastel-lavender bg-white p-3 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
+          />
+        </motion.div>
+      )}
 
       {/* TAB 1: CUSTOMERS RFM TABLE */}
       {tab === "customers" && (
         <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="max-h-[calc(100vh-360px)] overflow-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-pastel-lilac bg-pastel-lilac/35 text-[11px] font-bold uppercase text-ink-secondary">
+              <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
                 <tr>
                   <th className="px-5 py-3.5">Pelanggan &amp; WhatsApp</th>
                   <th className="px-4 py-3.5">Segmen RFM</th>
                   <th className="px-4 py-3.5 text-right">Total Belanja</th>
                   <th className="px-4 py-3.5 text-right">Poin Loyalti</th>
                   <th className="px-4 py-3.5 text-right">Limit Kasbon</th>
-                  <th className="px-5 py-3.5 text-right">Retensi WA</th>
+                  <th className="whitespace-nowrap px-5 py-3.5 text-right">Retensi WA</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-pastel-lilac/70">
@@ -347,7 +473,7 @@ export default function OwnerCrmPage() {
                       <td className="px-5 py-4">
                         <p className="font-bold text-ink-primary">{c.name}</p>
                         <p className="font-mono text-[11px] text-ink-muted">
-                          +{c.phoneWa} • {c.visitCount} kunjungan ({c.lastVisit})
+                          {c.phoneWa.startsWith("62") ? `+${c.phoneWa}` : c.phoneWa} • {c.visitCount} kunjungan ({c.lastVisit})
                         </p>
                       </td>
                       <td className="px-4 py-4">
@@ -397,7 +523,12 @@ export default function OwnerCrmPage() {
 
       {/* TAB 2: VOUCHERS & PROMOTIONS */}
       {tab === "vouchers" && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid max-h-[calc(100vh-360px)] grid-cols-1 gap-4 overflow-y-auto pr-1 md:grid-cols-3">
+          {vouchers.length === 0 && (
+            <div className="bento-card col-span-full p-8 text-center text-xs text-ink-muted">
+              Belum ada kode voucher promo aktif. Klik &ldquo;Buat Kode Voucher&rdquo; di atas untuk membuat kampanye diskon pertama.
+            </div>
+          )}
           {vouchers.map((v) => (
             <motion.div
               key={v.id}
@@ -410,16 +541,28 @@ export default function OwnerCrmPage() {
                     <Tag className="h-3.5 w-3.5" strokeWidth={1.75} />
                     {v.code}
                   </span>
-                  <button
-                    onClick={() => handleToggleVoucher(v)}
-                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                      v.isActive
-                        ? "bg-semantic-upBg text-semantic-up"
-                        : "bg-pastel-rose/70 text-ink-secondary"
-                    }`}
-                  >
-                    {v.isActive ? "Aktif" : "Nonaktif"}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => handleToggleVoucher(v)}
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                        v.isActive
+                          ? "bg-semantic-upBg text-semantic-up"
+                          : "bg-pastel-rose/70 text-ink-secondary"
+                      }`}
+                    >
+                      {v.isActive ? "Aktif" : "Nonaktif"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteVoucher(v)}
+                      title="Hapus kupon permanen"
+                      aria-label={`Hapus kupon ${v.code}`}
+                      className="flex h-6 w-6 items-center justify-center rounded-full text-ink-muted transition hover:bg-semantic-downBg hover:text-semantic-down disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </button>
+                  </div>
                 </div>
 
                 <h3 className="mt-3 text-sm font-bold text-ink-primary">{v.name}</h3>
@@ -533,15 +676,29 @@ export default function OwnerCrmPage() {
               <input required value={vCode} onChange={(e) => setVCode(e.target.value)} placeholder="Kode Voucher (Misal: HEMAT15)" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3.5 font-mono text-xs uppercase" />
               <input required={demoMode} value={vName} onChange={(e) => setVName(e.target.value)} placeholder="Nama Kampanye Promo" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs" />
               <div className="grid grid-cols-2 gap-3">
-                <select value={vType} onChange={(e) => setVType(e.target.value as "percentage" | "fixed_amount")} className="h-10 rounded-control border border-pastel-lilac bg-white px-3 text-xs">
-                  <option value="percentage">Persentase (%)</option>
-                  <option value="fixed_amount">Nominal Tetap (Rp)</option>
-                </select>
-                <input type="number" min={1} value={vValue} onChange={(e) => setVValue(Number(e.target.value))} className="h-10 rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums" />
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">Tipe Diskon</label>
+                  <select value={vType} onChange={(e) => setVType(e.target.value as "percentage" | "fixed_amount")} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs">
+                    <option value="percentage">Persentase (%)</option>
+                    <option value="fixed_amount">Nominal Tetap (Rp)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                    {vType === "percentage" ? "Nilai Diskon (%)" : "Nominal Diskon (Rp)"}
+                  </label>
+                  <input type="number" min={1} value={vValue} onChange={(e) => setVValue(Number(e.target.value))} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums" />
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <input type="number" value={vMinOrder} onChange={(e) => setVMinOrder(Number(e.target.value))} placeholder="Min. Belanja" className="h-10 rounded-control border border-pastel-lilac bg-white px-3 text-xs tabular-nums" />
-                <input type="number" value={vLimit} onChange={(e) => setVLimit(Number(e.target.value))} placeholder="Kuota Klaim" className="h-10 rounded-control border border-pastel-lilac bg-white px-3 text-xs tabular-nums" />
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">Min. Belanja (Rp)</label>
+                  <input type="number" value={vMinOrder} onChange={(e) => setVMinOrder(Number(e.target.value))} placeholder="Min. Belanja" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs tabular-nums" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">Kuota Klaim</label>
+                  <input type="number" value={vLimit} onChange={(e) => setVLimit(Number(e.target.value))} placeholder="Kuota Klaim" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs tabular-nums" />
+                </div>
               </div>
               <button
                 type="submit"

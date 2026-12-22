@@ -154,7 +154,7 @@ export default function PosReceivablesPage() {
           Belum ada catatan piutang kasbon pelanggan pada cabang ini.
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="grid max-h-[calc(100vh-230px)] grid-cols-1 gap-4 overflow-y-auto pr-1 lg:grid-cols-2">
           {receivables.map((ar) => {
             const remaining = Math.max(0, ar.originalAmount - ar.paidAmount);
             const isPaid = remaining === 0;

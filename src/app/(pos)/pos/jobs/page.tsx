@@ -37,7 +37,7 @@ const COLUMNS: {
 ];
 
 export default function PosJobsPage() {
-  const { demoMode, ops, effectiveOutletId, invalidatePos } = usePosLiveData();
+  const { demoMode, me, ops, effectiveOutletId, invalidatePos } = usePosLiveData();
   const demoStore = useOperationsStore();
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -48,10 +48,13 @@ export default function PosJobsPage() {
   const [phoneWa, setPhoneWa] = useState("628");
   const [serviceName, setServiceName] = useState("");
   const [objectLabel, setObjectLabel] = useState("");
-  const [assignedStaff, setAssignedStaff] = useState("Mekanik Hendra");
+  const [assignedStaff, setAssignedStaff] = useState("");
   const [commissionPct, setCommissionPct] = useState(10);
   const [amount, setAmount] = useState(50000);
   const [estimatedDone, setEstimatedDone] = useState("Besok 14:00");
+
+  const effectiveAssignedStaff =
+    assignedStaff.trim() || (demoMode ? "Mekanik Hendra" : me?.fullName || "Staf Jasa");
 
   const jobs: ServiceJobOrder[] = useMemo(() => {
     if (demoMode) return demoStore.jobs;
@@ -100,7 +103,7 @@ export default function PosJobsPage() {
         phoneWa: phoneWa.replace(/\D/g, ""),
         serviceName: serviceName.trim(),
         objectLabel: objectLabel.trim() || "-",
-        assignedStaff,
+        assignedStaff: effectiveAssignedStaff,
         commissionPct,
         amount,
         estimatedDone,
@@ -127,7 +130,7 @@ export default function PosJobsPage() {
           customerName: customerName.trim(),
           phoneWa: phoneWa.replace(/\D/g, ""),
           serviceName: serviceName.trim(),
-          assignedStaff,
+          assignedStaff: effectiveAssignedStaff,
           commissionPct,
           amount,
           estimatedDone,
@@ -389,12 +392,12 @@ export default function PosJobsPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">Staf Pelaksana (Komisi)</label>
-                  <select value={assignedStaff} onChange={(e) => setAssignedStaff(e.target.value)} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-medium">
-                    <option>Mekanik Hendra</option>
-                    <option>Kapster Bella</option>
-                    <option>Staf Ayu</option>
-                    <option>Terapis Dini</option>
-                  </select>
+                  <input
+                    value={assignedStaff}
+                    onChange={(e) => setAssignedStaff(e.target.value)}
+                    placeholder={demoMode ? "Mekanik Hendra" : me?.fullName || "Nama staf pelaksana"}
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-medium"
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">Komisi Staf (%)</label>

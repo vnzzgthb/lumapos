@@ -4,35 +4,46 @@ import { offlineDb } from "@/lib/offline/dexieDb";
 let isFlushing = false;
 
 /**
- * Menyinkronkan antrean transaksi offline (Dexie IndexedDB) secara FIFO ke POST /api/pos/checkout.
- * Mengandalkan idempotency_key UUID v4 di sisi PostgreSQL agar 100% bebas duplikasi.
+ * Menyinkronkan antrean transaksi offline (Dexie IndexedDB) secara FIFO ke POST /api/pos/checkout
+ * KHUSUS untuk business_id yang sedang login (isolasi tenant lintas akun di 1 browser).
  */
-export async function syncOfflineOrdersQueue(): Promise<{
+export async function syncOfflineOrdersQueue(businessId?: string | null): Promise<{
   synced: number;
   remaining: number;
 }> {
-  if (typeof window === "undefined" || !navigator.onLine || isFlushing) {
-    const pending =
-      typeof window === "undefined"
-        ? 0
-        : await offlineDb.offlineOrders.where("sync_status").equals("pending").count();
-    return { synced: 0, remaining: pending };
+  if (typeof window === "undefined" || !businessId) {
+    return { synced: 0, remaining: 0 };
+  }
+
+  const countPendingForTenant = async () =>
+    offlineDb.offlineOrders
+      .where("business_id")
+      .equals(businessId)
+      .filter((r) => r.sync_status === "pending")
+      .count();
+
+  if (!navigator.onLine || isFlushing) {
+    return { synced: 0, remaining: await countPendingForTenant() };
   }
 
   isFlushing = true;
   let synced = 0;
 
   try {
-    // Pulihkan record yang sempat terputus saat status 'syncing'
+    // Pulihkan record milik tenant ini yang sempat terputus saat status 'syncing'
     await offlineDb.offlineOrders
-      .where("sync_status")
-      .equals("syncing")
+      .where("business_id")
+      .equals(businessId)
+      .filter((r) => r.sync_status === "syncing")
       .modify({ sync_status: "pending" });
 
-    const queue = await offlineDb.offlineOrders
-      .where("sync_status")
-      .equals("pending")
-      .sortBy("local_created_at");
+    const queue = (
+      await offlineDb.offlineOrders
+        .where("business_id")
+        .equals(businessId)
+        .filter((r) => r.sync_status === "pending")
+        .toArray()
+    ).sort((a, b) => a.local_created_at.localeCompare(b.local_created_at));
 
     for (const record of queue) {
       if (!navigator.onLine) break;
@@ -69,20 +80,17 @@ export async function syncOfflineOrdersQueue(): Promise<{
     isFlushing = false;
   }
 
-  const remaining = await offlineDb.offlineOrders
-    .where("sync_status")
-    .equals("pending")
-    .count();
-  return { synced, remaining };
+  return { synced, remaining: await countPendingForTenant() };
 }
 
 export function startOfflineSyncEngine(
+  businessId: string | null | undefined,
   onSynced?: (result: { synced: number; remaining: number }) => void
 ): () => void {
-  if (typeof window === "undefined") return () => {};
+  if (typeof window === "undefined" || !businessId) return () => {};
 
   const triggerSync = () => {
-    void syncOfflineOrdersQueue().then((res) => {
+    void syncOfflineOrdersQueue(businessId).then((res) => {
       if (res.synced > 0 && onSynced) onSynced(res);
     });
   };

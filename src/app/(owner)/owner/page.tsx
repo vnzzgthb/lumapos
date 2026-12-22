@@ -73,6 +73,26 @@ interface RawOverviewResponse {
     }[];
   };
   cash_flow_bars?: { date: string; inflow: number | string; outflow: number | string }[];
+  live_operations?: {
+    kds_pending_count: number;
+    jobs_pending_count: number;
+    kds_orders: {
+      id: string;
+      invoice_number: string;
+      order_type: string;
+      table_number: string | null;
+      kds_status: string;
+      created_at: string;
+      items_summary: string | null;
+    }[];
+    service_jobs: {
+      id: string;
+      job_number: string;
+      object_label: string;
+      status: string;
+      created_at: string;
+    }[];
+  };
 }
 
 function shortDateLabel(dateStr: string): string {
@@ -83,7 +103,7 @@ function shortDateLabel(dateStr: string): string {
 
 export default function OwnerOverviewPage() {
   const [chartMetric, setChartMetric] = useState<"revenue" | "gross_profit">("revenue");
-  const [watchlistTab, setWatchlistTab] = useState<"top" | "low">("top");
+  const [watchlistTab, setWatchlistTab] = useState<"top" | "low" | "ops">("top");
   const [activeCardIdx, setActiveCardIdx] = useState(0);
 
   const { demoMode, me } = useOwnerSession();
@@ -288,10 +308,10 @@ export default function OwnerOverviewPage() {
       variants={bentoContainerVariants}
       initial="hidden"
       animate="visible"
-      className="flex flex-col gap-5"
+      className="flex flex-col gap-3.5"
     >
       {/* ROW 1: 5 KPI Summary Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {kpiCards.map((kpi) => {
           const Icon = kpi.icon;
           const isPositive = kpi.delta >= 0;
@@ -299,18 +319,20 @@ export default function OwnerOverviewPage() {
             <motion.div
               key={kpi.label}
               variants={bentoCardVariants}
-              className="bento-card bento-card-interactive p-5"
+              className="bento-card bento-card-interactive p-3.5"
             >
-              <div className="flex items-start gap-3">
+              <div className="flex items-start gap-2.5">
                 <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
                   style={{ backgroundColor: `${kpi.iconBg}66`, color: kpi.iconInk }}
                 >
-                  <Icon className="h-5 w-5" strokeWidth={1.75} />
+                  <Icon className="h-4 w-4" strokeWidth={1.75} />
                 </div>
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-ink-secondary">{kpi.label}</p>
-                  <p className="mt-1 text-lg font-bold tracking-tight text-ink-primary">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[11px] font-medium leading-tight text-ink-secondary">
+                    {kpi.label}
+                  </p>
+                  <p className="mt-1 whitespace-nowrap text-[14px] xl:text-[15px] font-bold tracking-tight text-ink-primary tabular-nums">
                     <AnimatedNumber value={kpi.value} />
                   </p>
                 </div>
@@ -381,29 +403,31 @@ export default function OwnerOverviewPage() {
         </motion.section>
 
         {/* Donut Chart */}
-        <motion.section variants={bentoCardVariants} className="bento-card p-5 xl:col-span-4">
-          <div className="mb-4 flex items-center justify-between">
+        <motion.section variants={bentoCardVariants} className="bento-card flex flex-col p-4 xl:col-span-4">
+          <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-bold text-ink-primary">Komposisi Biaya &amp; Kategori</h2>
             <span className="rounded-full bg-pastel-lilac px-2.5 py-1 text-[11px] font-semibold text-accent-violet">
               {demoMode ? "Minggu Ini" : "Periode Aktif"}
             </span>
           </div>
-          {data.category_breakdown.length === 0 ? (
-            <p className="py-12 text-center text-xs text-ink-muted">
-              Belum ada komposisi penjualan pada periode terpilih.
-            </p>
-          ) : (
-            <PastelDonutChart data={data.category_breakdown} total={donutTotal} />
-          )}
+          <div className="my-auto flex flex-1 items-center justify-center">
+            {data.category_breakdown.length === 0 ? (
+              <p className="py-10 text-center text-xs text-ink-muted">
+                Belum ada komposisi penjualan pada periode terpilih.
+              </p>
+            ) : (
+              <PastelDonutChart data={data.category_breakdown} total={donutTotal} />
+            )}
+          </div>
         </motion.section>
 
         {/* Recent Live Transactions */}
         <motion.section
           id="transactions"
           variants={bentoCardVariants}
-          className="bento-card p-5 xl:col-span-3"
+          className="bento-card flex flex-col p-4 xl:col-span-3"
         >
-          <div className="mb-4 flex items-center justify-between">
+          <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-bold text-ink-primary">Transaksi Live</h2>
               <span className="h-2 w-2 rounded-full bg-semantic-up" />
@@ -412,7 +436,7 @@ export default function OwnerOverviewPage() {
               Lihat Semua
             </Link>
           </div>
-          <div className="flex flex-col gap-3">
+          <div className="flex max-h-[250px] flex-col gap-2 overflow-y-auto pr-1">
             {data.recent_transactions.length === 0 ? (
               <p className="py-8 text-center text-xs text-ink-muted">
                 Transaksi baru dari POS akan tampil real-time di sini.
@@ -442,12 +466,12 @@ export default function OwnerOverviewPage() {
       </div>
 
       {/* ROW 3: Account Cards Carousel (4) + Top Products & Low Stock (4) + Cash Flow Bars (4) */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* Account Cards Carousel */}
         <motion.section
           id="accounts"
           variants={bentoCardVariants}
-          className="bento-card p-5 xl:col-span-4"
+          className="bento-card flex flex-col justify-between p-4 xl:col-span-4"
         >
           <div className="mb-4 flex items-center justify-between">
             <h2 className="text-sm font-bold text-ink-primary">Rekening &amp; Kas</h2>
@@ -499,18 +523,18 @@ export default function OwnerOverviewPage() {
           </div>
         </motion.section>
 
-        {/* Top Products & Low Stock Watchlist */}
+        {/* Top Products, Low Stock & Live KDS/Jobs Queue */}
         <motion.section
           id="products"
           variants={bentoCardVariants}
-          className="bento-card p-5 xl:col-span-4"
+          className="bento-card flex flex-col p-4 xl:col-span-4"
         >
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-ink-primary">Produk &amp; Watchlist Stok</h2>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-ink-primary">Watchlist &amp; Antrean Live</h2>
             <div className="flex rounded-full border border-pastel-lilac bg-pastel-lilac/40 p-0.5 text-[11px] font-semibold">
               <button
                 onClick={() => setWatchlistTab("top")}
-                className={`rounded-full px-2.5 py-1 transition ${
+                className={`rounded-full px-2 py-1 transition ${
                   watchlistTab === "top"
                     ? "bg-white text-accent-violet shadow-sm"
                     : "text-ink-secondary"
@@ -520,20 +544,97 @@ export default function OwnerOverviewPage() {
               </button>
               <button
                 onClick={() => setWatchlistTab("low")}
-                className={`rounded-full px-2.5 py-1 transition ${
+                className={`rounded-full px-2 py-1 transition ${
                   watchlistTab === "low"
                     ? "bg-white text-semantic-warn shadow-sm"
                     : "text-ink-secondary"
                 }`}
               >
-                Stok Kritis
+                Kritis
+              </button>
+              <button
+                onClick={() => setWatchlistTab("ops")}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition ${
+                  watchlistTab === "ops"
+                    ? "bg-white text-accent-periwinkle shadow-sm"
+                    : "text-ink-secondary"
+                }`}
+              >
+                <span>Dapur/Jasa</span>
+                {((overviewQuery.data?.live_operations?.kds_pending_count ?? 0) +
+                  (overviewQuery.data?.live_operations?.jobs_pending_count ?? 0)) > 0 && (
+                  <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-semantic-down px-1 text-[9px] font-bold text-white tabular-nums">
+                    {(overviewQuery.data?.live_operations?.kds_pending_count ?? 0) +
+                      (overviewQuery.data?.live_operations?.jobs_pending_count ?? 0)}
+                  </span>
+                )}
               </button>
             </div>
           </div>
 
-          <div className="flex flex-col gap-3">
-            {(watchlistTab === "top" ? data.top_products : data.low_stock).length === 0 ? (
-              <p className="py-8 text-center text-xs text-ink-muted">
+          <div className="flex max-h-[155px] flex-1 flex-col gap-2 overflow-y-auto pr-1">
+            {watchlistTab === "ops" ? (
+              (() => {
+                const kdsList = overviewQuery.data?.live_operations?.kds_orders ?? [];
+                const jobsList = overviewQuery.data?.live_operations?.service_jobs ?? [];
+                if (kdsList.length === 0 && jobsList.length === 0) {
+                  return (
+                    <p className="my-auto py-8 text-center text-xs text-ink-muted">
+                      Belum ada antrean dapur (KDS) atau job jasa tercatat.
+                    </p>
+                  );
+                }
+                return (
+                  <>
+                    {kdsList.map((k) => {
+                      const done = k.kds_status === "served";
+                      return (
+                        <div key={k.id} className="flex items-center justify-between gap-2 rounded-xl border border-pastel-lilac/80 bg-white/80 px-2.5 py-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-ink-primary">
+                              {k.invoice_number} {k.table_number ? `• Meja ${k.table_number}` : ""}
+                            </p>
+                            <p className="truncate text-[10px] text-ink-secondary">
+                              {(k.items_summary || k.order_type.toUpperCase()).replace(/(\d+)\.0+x\b/g, "$1x")}
+                            </p>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                              done
+                                ? "bg-semantic-upBg text-semantic-up"
+                                : "bg-semantic-warnBg text-semantic-warn"
+                            }`}
+                          >
+                            {done ? "Selesai" : k.kds_status}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {jobsList.map((j) => {
+                      const done = j.status === "completed" || j.status === "picked_up";
+                      return (
+                        <div key={j.id} className="flex items-center justify-between gap-2 rounded-xl border border-pastel-lilac/80 bg-white/80 px-2.5 py-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-ink-primary">{j.job_number}</p>
+                            <p className="truncate text-[10px] text-ink-secondary">{j.object_label}</p>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                              done
+                                ? "bg-semantic-upBg text-semantic-up"
+                                : "bg-pastel-periwinkle/35 text-accent-periwinkle"
+                            }`}
+                          >
+                            {done ? "Selesai" : j.status}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </>
+                );
+              })()
+            ) : (watchlistTab === "top" ? data.top_products : data.low_stock).length === 0 ? (
+              <p className="my-auto py-8 text-center text-xs text-ink-muted">
                 {watchlistTab === "top"
                   ? "Belum ada data produk terlaris di periode ini."
                   : "Seluruh stok berada di atas batas minimum ROP."}
@@ -583,7 +684,7 @@ export default function OwnerOverviewPage() {
         </motion.section>
 
         {/* Diverging Cash Flow Bar Chart */}
-        <motion.section variants={bentoCardVariants} className="bento-card p-5 xl:col-span-4">
+        <motion.section variants={bentoCardVariants} className="bento-card p-4 xl:col-span-4">
           <div className="mb-2 flex items-center justify-between">
             <div>
               <h2 className="text-sm font-bold text-ink-primary">Arus Kas (Cash Flow)</h2>

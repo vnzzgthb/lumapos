@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import Decimal from "decimal.js";
+import { createScopedStorage } from "@/lib/storage/tenantStorage";
 
 // --- F&B TABLES ---
 export type TableStatus = "available" | "occupied" | "awaiting_payment";
@@ -531,6 +532,9 @@ export const useOperationsStore = create<OperationsState>()(
         };
       },
     }),
-    { name: "lumapos-operations-storage" }
+    {
+      name: "lumapos-operations-storage",
+      storage: createScopedStorage("business", { demoOnly: true }),
+    }
   )
 );

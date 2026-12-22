@@ -1,3 +1,5 @@
+import { compressImageIfNeeded } from "@/lib/uploads/compressImage";
+
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
   const isFormData = typeof FormData !== "undefined" && options?.body instanceof FormData;
   const res = await fetch(url, {
@@ -21,6 +23,9 @@ export interface ApiSessionUser {
   role: "owner" | "co_owner_finance" | "outlet_manager" | "cashier" | "warehouse_staff";
   businessId: string | null;
   outletId: string | null;
+  isPlatformAdmin?: boolean;
+  mustChangePassword?: boolean;
+  licenseExpiresAt?: string | null;
 }
 
 export interface UploadResult {
@@ -158,6 +163,45 @@ export const lumaposApi = {
       method: "POST",
       body: JSON.stringify({ pin, action: "set" }),
     }),
+  lockShiftPinScreen: () =>
+    apiFetch<{ ok: boolean }>("/api/pos/pin", {
+      method: "POST",
+      body: JSON.stringify({ action: "lock" }),
+    }),
+  unlockDemoPinScreen: () =>
+    apiFetch<{ ok: boolean }>("/api/pos/pin", {
+      method: "POST",
+      body: JSON.stringify({ action: "verify", demoVerified: true }),
+    }),
+  loginWithCredentials: (payload: Record<string, unknown>) =>
+    apiFetch<{
+      role: ApiSessionUser["role"];
+      fullName: string;
+      destination: string;
+    }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  changeInitialPassword: (newPassword: string) =>
+    apiFetch<{ ok: boolean; destination: string }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ newPassword }),
+    }),
+  getSuperAdminTenants: () => apiFetch("/api/superadmin/tenants"),
+  upsertSuperAdminTenant: (payload: Record<string, unknown>) =>
+    apiFetch("/api/superadmin/tenants", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateSuperAdminTenant: (payload: Record<string, unknown>) =>
+    apiFetch("/api/superadmin/tenants", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteSuperAdminTenant: (id: string) =>
+    apiFetch(`/api/superadmin/tenants?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   getPublicReceipt: (publicToken: string) =>
     apiFetch<{
       invoice_number: string;
@@ -190,12 +234,13 @@ export const lumaposApi = {
         | null;
       payments: { method: string; amount: number | string }[] | null;
     }>(`/api/receipt/${encodeURIComponent(publicToken)}`),
-  uploadFile: (
+  uploadFile: async (
     file: File,
     category: "receipts" | "selfies" | "products" | "expenses" | "voids" | "general" = "general"
   ) => {
+    const optimized = await compressImageIfNeeded(file);
     const form = new FormData();
-    form.set("file", file);
+    form.set("file", optimized);
     form.set("category", category);
     return apiFetch<UploadResult>("/api/uploads", { method: "POST", body: form });
   },

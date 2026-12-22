@@ -382,9 +382,9 @@ export default function OwnerAccountingPage() {
       {/* TAB 4: NERACA SALDO (29 COA) */}
       {tab === "trial" && (
         <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="max-h-[calc(100vh-320px)] overflow-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-pastel-lilac bg-pastel-lilac/35 text-[11px] font-bold uppercase text-ink-secondary">
+              <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
                 <tr>
                   <th className="px-5 py-3.5">Kode</th>
                   <th className="px-4 py-3.5">Nama Akun (SAK EMKM)</th>
@@ -419,7 +419,7 @@ export default function OwnerAccountingPage() {
 
       {/* TAB 5: JURNAL UMUM */}
       {tab === "journals" && (
-        <div className="space-y-3.5">
+        <div className="max-h-[calc(100vh-310px)] space-y-3.5 overflow-y-auto pr-1">
           {journals.length === 0 && (
             <div className="bento-card p-6 text-center text-xs text-ink-muted">
               Belum ada entri jurnal pada rentang tanggal ini.

@@ -1,39 +1,152 @@
-# LumaPOS — Standalone PostgreSQL 16 Edition (Port 3200, Zero Supabase)
+# LumaPOS — Standalone Multi-Tenant UMKM POS & Accounting (PostgreSQL 16)
 
-Versi mandiri **100% bebas Supabase** dan **tidak pernah terkena auto-pause 7 hari**.
-Database PostgreSQL 16, Google OAuth 2.0 (PKCE), Row Level Security (RLS), dan Real-Time (`LISTEN/NOTIFY` SSE) berjalan langsung di VPS Anda dalam 2 container ringan (~256MB DB + ~512MB Web).
+Aplikasi kasir (POS) dan manajemen bisnis UMKM mandiri berbasis **Next.js 15** dan **PostgreSQL 16** tanpa ketergantungan cloud/SaaS pihak ketiga. Mendukung banyak tenant UMKM dalam satu server dengan isolasi **Row Level Security (RLS)**, akuntansi otomatis **SAK EMKM**, dan mode kasir **offline-first**.
 
-## 1. Jalankan di Laptop (Pengembangan via Antigravity)
+## Fitur Utama
 
-```bash
-npm install
-cp .env.example .env.local
-npm run dev
-```
+- **Super Admin Panel (`/superadmin`)**: Pendaftaran akun Owner UMKM, kontrol masa aktif lisensi (custom hari atau lifetime), kuota cabang/staf, suspend/aktifkan akun, dan reset password.
+- **Dashboard Admin Utama / Owner (`/owner`)**:
+  - **Overview Live**: KPI Kas/Bank, Omzet, HPP & OPEX, Laba Bersih, Arus Kas, Watchlist Produk & Antrean Dapur/Jasa, serta Transaksi Live real-time via PostgreSQL `LISTEN/NOTIFY` SSE.
+  - **Produk, Kategori & BOM (`/owner/products`)**: Produk tunggal, varian, paket bundling, jasa, resep BOM otomatis hitung HPP, harga grosir bertingkat, konversi Multi-Satuan (UoM), upload foto produk, import CSV massal, dan cetak label barcode rak.
+  - **Stok & Opname (`/owner/inventory`)**: Saldo stok per cabang, batch/FEFO, transfer antar cabang, dan stock opname dengan jurnal selisih otomatis.
+  - **Pembelian & Supplier (`/owner/purchases`)**: Purchase Order (PO) dan penerimaan barang otomatis update stok + HPP Moving Average/FIFO.
+  - **Kas & Keuangan (`/owner/finance`)**: Multi-akun kas/bank/e-wallet, transfer antar akun, catat OPEX/Prive/Modal, aset tetap + penyusutan bulanan, dan pelunasan Hutang/Piutang (AP/AR).
+  - **Akuntansi & 23 Laporan (`/owner/accounting`, `/owner/reports`)**: Laba Rugi, Neraca, Arus Kas, Neraca Saldo, Jurnal Umum, estimasi PPh Final 0,5% UMKM, serta ekspor **CSV, Excel Formula, dan PDF**.
+  - **CRM & Promo (`/owner/crm`)**: Segmentasi RFM member, pencarian member, template chat promo WhatsApp kustom, dan manajemen kode voucher (buat, aktif/nonaktif, hapus permanen).
+  - **SDM & Cabang (`/owner/staff`)**: Buat akun kasir pegawai (Username + PIN 6 digit), batas diskon per kasir, pengaturan cabang (logo struk, QRIS statis, footer struk, pajak PB1/PPN, service charge, mode POS aktif, geofencing).
+  - **Security Hub (`/owner/security`)**: Remote Approval void/refund, Active Devices & Remote Kill Switch (logout paksa perangkat kasir), Immutable Audit Trail, log Anti-Fraud Cart Cancel, serta **Backup & Restore JSON** per usaha.
+- **Panel Kasir Omni-Mode (`/pos`)**:
+  - Mode **Ritel, Dine-In, Ojol, dan Jasa** dengan penyesuaian harga channel otomatis.
+  - Scan barcode (`Enter` + beep), pemilih Varian & Multi-Satuan (UoM), pilih meja Dine-In, catatan dapur, Hold/Resume pesanan, tambah member cepat (`+ Member Baru`), dan validasi voucher.
+  - **Split Payment** (kombinasi Tunai/QRIS/Transfer), cetak struk via **Web Bluetooth Thermal ESC/POS** & browser print, kirim struk via WhatsApp, serta antrean **Offline Sync** (`IndexedDB/Dexie`).
+  - **Shift & Blind Closing (`/pos/shift`)**: Modal awal laci, selfie check-in + GPS, mutasi Petty Cash/Cash Drop, tutup shift buta anti-fraud, dan rekap tutup shift via WhatsApp.
+  - **KDS Dapur (`/pos/kds`)**, **Meja F&B (`/pos/tables`)**, **Job Board Jasa (`/pos/jobs`)**, **Riwayat & Void (`/pos/history`)**, dan **Kasbon & Cicilan (`/pos/receivables`)**.
 
-Buka browser di port **3200**:
-- **Panel Pemilik:** `http://localhost:3200/owner`
-- **Panel Kasir:** `http://localhost:3200/pos`
-- **Login Google:** `http://localhost:3200/login`
-- **Kunci Shift PIN (Demo: `123456`):** `http://localhost:3200/pin-lock`
+---
 
-## 2. Deploy Produksi di VPS (Docker Compose + PostgreSQL 16)
+## Prasyarat
 
-1. Salin `.env.example` ke `.env.local`, lalu isi `POSTGRES_PASSWORD`, `AUTH_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, dan `NEXT_PUBLIC_SITE_URL=https://pos.domain-anda.com` (ubah `NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false`).
-2. Di Google Cloud Console, tambahkan **Authorized Redirect URI**:
-   `https://pos.domain-anda.com/api/auth/google/callback`
-3. Jalankan container Web & PostgreSQL 16:
+- **Node.js 20+** dan **npm** (untuk jalankan lokal tanpa Docker web)
+- **Docker & Docker Compose** (disarankan untuk PostgreSQL 16 lokal maupun deploy produksi di VPS)
+
+---
+
+## Cara Penginstalan
+
+### A. Instalasi Lokal (Laptop / PC)
+
+1. **Clone repository dan masuk ke folder proyek:**
+   ```bash
+   git clone https://github.com/vnzzgthb/lumapos.git
+   cd lumapos
+   ```
+
+2. **Salin file environment dan sesuaikan kredensial:**
+   - macOS / Linux:
+     ```bash
+     cp .env.example .env.local
+     ```
+   - Windows (PowerShell / CMD):
+     ```powershell
+     copy .env.example .env.local
+     ```
+   Edit `.env.local` dan ubah minimal:
+   - `POSTGRES_PASSWORD` (samakan juga password di dalam `DATABASE_URL`)
+   - `AUTH_SECRET` (string acak minimal 32 karakter)
+   - `PLATFORM_ADMIN_USERNAME` & `PLATFORM_ADMIN_PASSWORD` (kredensial login `/superadmin`)
+   - `NEXT_PUBLIC_ADMIN_WHATSAPP` (nomor WA admin untuk tombol perpanjangan lisensi, format `628...`)
+
+3. **Jalankan database PostgreSQL 16 via Docker:**
+   ```bash
+   docker compose up -d lumapos-db
+   ```
+   > Saat pertama kali dijalankan, Docker otomatis mengeksekusi seluruh file SQL di folder `db/init/` (`01-lumapos-schema.sql` dan `02-saas-hardening.sql`) ke database `lumapos_db`.
+
+   *(Jika volume database sudah pernah ada sebelumnya dan ingin menerapkan pembaruan skema `02-saas-hardening.sql` secara manual)*:
+   - Linux / macOS:
+     ```bash
+     docker exec -i lumapos-db psql -v ON_ERROR_STOP=1 -U lumapos -d lumapos_db < db/init/02-saas-hardening.sql
+     ```
+   - Windows PowerShell:
+     ```powershell
+     Get-Content -Raw "db\init\02-saas-hardening.sql" | docker exec -i lumapos-db psql -v ON_ERROR_STOP=1 -U lumapos -d lumapos_db
+     ```
+
+4. **Install dependensi, build, dan jalankan aplikasi (Port 3200):**
+   ```bash
+   npm install
+   npm run build
+   npm run start
+   ```
+   *(Untuk mode pengembangan dengan hot-reload, gunakan `npm run dev`.)*
+
+5. **Buka di browser:**
+   - Super Admin: `http://localhost:3200/superadmin`
+   - Login Owner & Kasir: `http://localhost:3200/login`
+
+---
+
+### B. Deploy Produksi di VPS (Docker Compose)
+
+1. Clone repo di VPS, salin `.env.example` menjadi `.env.local`, lalu isi semua variabel produksi:
+   - `POSTGRES_PASSWORD` kuat & sinkron dengan `DATABASE_URL`
+   - `AUTH_SECRET` acak 32+ karakter (`openssl rand -hex 32`)
+   - `PLATFORM_ADMIN_USERNAME` & `PLATFORM_ADMIN_PASSWORD` kuat
+   - `NEXT_PUBLIC_SITE_URL=https://pos.domain-anda.com`
+   - `NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false`
+2. Build dan jalankan kedua container (`lumapos-db` + `lumapos-web`):
    ```bash
    docker compose --env-file .env.local up -d --build
    ```
-4. Import file skema **`lumapos_postgres_standalone.sql`** (1 kali saja di awal):
+3. Cek status kesehatan server:
    ```bash
-   docker exec -i lumapos-db psql -U lumapos -d lumapos_db < lumapos_postgres_standalone.sql
+   curl http://127.0.0.1:3200/api/health
    ```
-5. Arahkan **Cloudflare Tunnel** / Reverse Proxy ke **`http://127.0.0.1:3200`**, lalu cek kesehatan sistem di `/api/health`.
+4. Arahkan **Reverse Proxy (Nginx / Caddy / Cloudflare Tunnel)** ke `http://127.0.0.1:3200` dengan HTTPS aktif.
 
-## 3. Backup Harian Otomatis di VPS (Cron)
+---
 
+## Tata Cara Penggunaan
+
+### 1. Pemilik Platform (Super Admin)
+1. Buka `/superadmin` dan login menggunakan `PLATFORM_ADMIN_USERNAME` & `PLATFORM_ADMIN_PASSWORD` dari `.env.local`.
+2. Klik buat akun **Owner UMKM Baru**: isi nama pemilik, username login, password sementara, kuota cabang/staf, dan durasi aktif (custom hari atau **Lifetime**).
+3. Berikan **Username** dan **Password Sementara** kepada pemilik UMKM. Dari halaman yang sama, Super Admin dapat memperpanjang masa aktif, menangguhkan akun, atau mereset password.
+
+### 2. Setup Pertama Pemilik Usaha (Owner)
+1. Buka `/login`, pilih tab **Admin Utama**, lalu masuk dengan username & password dari Super Admin.
+2. Pada login pertama, sistem otomatis mengarahkan ke `/change-password` untuk mengganti password sementara dengan password pribadi.
+3. Lanjutkan wizard `/onboarding`: isi nama usaha, tipe bisnis, entitas pajak, metode HPP (`Moving Average` / `FIFO`), nama & kode cabang pertama, tarif pajak, dan saldo kas/bank awal.
+4. Setelah masuk ke `/owner`, lengkapi pengaturan awal:
+   - **Produk & Kategori (`/owner/products`)**: Tambah kategori warna, produk (atau import CSV), varian, konversi Multi-Satuan (UoM), resep BOM, dan cetak label barcode.
+   - **Pengaturan Cabang & Akun Kasir (`/owner/staff`)**:
+     - Klik ikon pengaturan pada cabang untuk mengunggah **Logo Struk**, **QRIS Statis**, footer struk, serta memilih mode POS aktif.
+     - Catat **Kode Toko** (tampil di kartu atas `/owner/staff`).
+     - Buat akun pegawai kasir (Nama, Username, **PIN 6 digit**, Role, Cabang, batas diskon). Akun kasir otomatis terkunci hanya untuk Panel Kasir dan tidak bisa membuka Dashboard Owner.
+
+### 3. Operasional Harian Kasir (`/pos`)
+1. Buka `/login`, pilih tab **Pegawai / Kasir**, masukkan **Kode Toko**, **Username Pegawai**, dan **PIN 6 digit**.
+2. **Buka Shift (`/pos/shift`)**: Masukkan modal awal laci, aktifkan GPS/selfie bila diperlukan, lalu klik **Buka Shift**.
+3. **Transaksi di Kasir (`/pos`)**:
+   - Klik produk atau scan barcode lalu tekan `Enter`.
+   - Produk dengan Varian atau Multi-Satuan (misal `box`/`karton`) otomatis membuka jendela pilihan satuan/varian.
+   - Pilih tipe order (**Ritel**, **Dine-In** + pilih meja, **Ojol**, atau **Jasa**).
+   - Opsional: pilih atau tambah member baru (`+ Member Baru`), pasang kode voucher, atau tahan transaksi (`Hold`).
+   - Klik **Bayar Sekarang**: pilih Tunai, QRIS, Transfer Bank, Kasbon, atau aktifkan **Split Payment**.
+   - Setelah lunas, cetak struk (browser / printer thermal Bluetooth ESC/POS) atau kirim struk via WhatsApp.
+4. **KDS & Antrean (`/pos/kds`, `/pos/tables`, `/pos/jobs`)**: Pantau pesanan dapur (`Mulai Siapkan` -> `Siap Saji` -> `Selesai Diantar`), status meja, atau antrean job jasa.
+5. **Void Transaksi (`/pos/history`)**: Kasir mengajukan void dengan alasan; Owner menyetujui/menolak dari `/owner/security` (jurnal pembalik & stok otomatis diproses).
+6. **Tutup Shift (`/pos/shift`)**: Buka tab **Blind Closing Shift**, hitung uang fisik di laci, lalu selesaikan tutup shift. Selisih kas otomatis tercatat untuk Owner dan dapat dibagikan via WhatsApp.
+
+### 4. Monitoring, Laporan & Backup (Owner)
+- Pantau performa real-time di `/owner`, kelola stok/PO/keuangan, dan unduh 23 jenis laporan di `/owner/reports` (CSV, Excel, PDF).
+- Untuk cadangan data mandiri per usaha, buka `/owner/security` -> tab **Backup & Restore DB**.
+
+---
+
+## Backup Database Otomatis (VPS Cron)
+
+Tambahkan cron job harian di VPS untuk backup seluruh database PostgreSQL:
 ```bash
 0 2 * * * docker exec lumapos-db pg_dump -U lumapos lumapos_db | gzip > ~/backup-lumapos-$(date +\%F).sql.gz
 ```

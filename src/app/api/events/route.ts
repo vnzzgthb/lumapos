@@ -1,5 +1,5 @@
 import { getServerSession } from "@/lib/auth/session";
-import { getDbPool } from "@/lib/db/pool";
+import { subscribeBusinessEvents } from "@/lib/db/realtimeHub";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,52 +11,48 @@ export async function GET(request: Request) {
   }
 
   const encoder = new TextEncoder();
-  const pool = getDbPool();
-  const client = await pool.connect();
+  const businessId = session.businessId;
 
   const stream = new ReadableStream({
-    async start(controller) {
+    start(controller) {
+      let closed = false;
+
       const send = (payload: unknown) => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
-      };
-
-      await client.query("LISTEN lumapos_events");
-      send({ event: "connected", businessId: session.businessId });
-
-      const onNotification = (msg: { payload?: string }) => {
-        if (!msg.payload) return;
+        if (closed) return;
         try {
-          const parsed = JSON.parse(msg.payload) as { business_id?: string };
-          // Isolasi tenant: hanya teruskan event milik bisnis pengguna ini
-          if (parsed.business_id === session.businessId) {
-            send(parsed);
-          }
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
         } catch {
-          // Abaikan payload non-JSON
+          cleanup();
         }
       };
 
-      client.on("notification", onNotification);
+      const unsubscribe = subscribeBusinessEvents(businessId, (payload) => {
+        send(payload);
+      });
 
       const heartbeat = setInterval(() => {
+        if (closed) return;
         try {
           controller.enqueue(encoder.encode(": ping\n\n"));
         } catch {
-          clearInterval(heartbeat);
+          cleanup();
         }
       }, 25_000);
 
-      request.signal.addEventListener("abort", () => {
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
         clearInterval(heartbeat);
-        client.removeListener("notification", onNotification);
-        client.query("UNLISTEN lumapos_events").catch(() => {});
-        client.release();
+        unsubscribe();
         try {
           controller.close();
         } catch {
           // already closed
         }
-      });
+      };
+
+      send({ event: "connected", businessId });
+      request.signal.addEventListener("abort", cleanup);
     },
   });
 

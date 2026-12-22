@@ -18,8 +18,12 @@ export function AnimatedNumber({ value, currency = true, className }: AnimatedNu
       duration: 0.36,
       ease: [0.22, 1, 0.36, 1],
       onUpdate: (latest) => setDisplay(Math.round(latest)),
+      onComplete: () => setDisplay(value),
     });
-    return () => controls.stop();
+    return () => {
+      controls.stop();
+      setDisplay(value);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 

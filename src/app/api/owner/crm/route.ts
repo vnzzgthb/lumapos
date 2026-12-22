@@ -32,7 +32,7 @@ export async function GET() {
           [session.businessId]
         ),
         client.query(
-          `SELECT id, promotion_id, code, discount_type, discount_value, max_discount_amount,
+          `SELECT id, promotion_id, code, name, discount_type, discount_value, max_discount_amount,
                   min_order_amount, usage_limit, usage_count, starts_at, ends_at, is_active, created_at
            FROM public.vouchers
            WHERE business_id = $1
@@ -94,6 +94,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
       const code = strField(body.code, 40).toUpperCase();
+      const name = strField(body.name, 140) || null;
       const discountType = body.discountType === "percentage" ? "percentage" : body.discountType === "fixed_amount" ? "fixed_amount" : null;
       const discountValue = parseDecimal(body.discountValue, {
         allowZero: false,
@@ -129,12 +130,13 @@ export async function POST(request: Request) {
       const data = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
           `INSERT INTO public.vouchers
-             (business_id, code, discount_type, discount_value, max_discount_amount, min_order_amount, usage_limit, starts_at, ends_at, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE)
+             (business_id, code, name, discount_type, discount_value, max_discount_amount, min_order_amount, usage_limit, starts_at, ends_at, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE)
            RETURNING *`,
           [
             session.businessId,
             code,
+            name,
             discountType,
             discountValue.toFixed(2),
             maxDiscountAmount ? maxDiscountAmount.toFixed(2) : null,
@@ -147,6 +149,28 @@ export async function POST(request: Request) {
         return res.rows[0];
       });
       return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (body.action === "delete_voucher") {
+      if (!VOUCHER_ROLES.includes(session.role as (typeof VOUCHER_ROLES)[number])) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      if (!isUuid(body.voucherId)) {
+        return NextResponse.json({ error: "voucherId tidak valid." }, { status: 400 });
+      }
+      const deleted = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `DELETE FROM public.vouchers
+           WHERE id = $1 AND business_id = $2
+           RETURNING id, code`,
+          [body.voucherId, session.businessId]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (!deleted) {
+        return NextResponse.json({ error: "Voucher tidak ditemukan." }, { status: 404 });
+      }
+      return NextResponse.json({ data: deleted });
     }
 
     return NextResponse.json({ error: "Action tidak dikenali." }, { status: 400 });

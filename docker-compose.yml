@@ -3,6 +3,10 @@ services:
     image: postgres:16-alpine
     container_name: lumapos-db
     restart: unless-stopped
+    env_file:
+      - .env.local
+    ports:
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-lumapos}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ganti_password_kuat_disini}
@@ -10,6 +14,7 @@ services:
       TZ: Asia/Jakarta
     volumes:
       - lumapos_pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lumapos} -d ${POSTGRES_DB:-lumapos_db}"]
       interval: 10s

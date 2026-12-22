@@ -42,6 +42,7 @@ export function PastelSplineChart({ data, metric }: SplineProps) {
             tick={{ fill: "#9B96B3", fontSize: 11 }}
           />
           <YAxis
+            width={56}
             axisLine={false}
             tickLine={false}
             tickFormatter={(v) => formatCompactIDR(v)}
@@ -148,6 +149,7 @@ export function PastelCashFlowBars({ data }: CashFlowProps) {
             tick={{ fill: "#9B96B3", fontSize: 10 }}
           />
           <YAxis
+            width={56}
             axisLine={false}
             tickLine={false}
             tickFormatter={(v) => formatCompactIDR(v)}

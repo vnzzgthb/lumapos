@@ -21,6 +21,9 @@ class LumaPosOfflineDB extends Dexie {
     this.version(1).stores({
       offlineOrders: "idempotency_key, sync_status, local_created_at",
     });
+    this.version(2).stores({
+      offlineOrders: "idempotency_key, business_id, sync_status, local_created_at",
+    });
   }
 }
 

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { createScopedStorage } from "@/lib/storage/tenantStorage";
 
 export type RfmSegment = "vip" | "loyal" | "potential" | "new" | "at_risk";
 export type StaffRole = "owner" | "co_owner_finance" | "outlet_manager" | "cashier" | "warehouse_staff";
@@ -48,7 +49,12 @@ export interface OutletConfig {
 export interface StaffMember {
   id: string;
   fullName: string;
+  username?: string;
   email: string;
+  loginPin?: string;
+  hasPin?: boolean;
+  lastLoginAt?: string;
+  activeSessionCount?: number;
   role: StaffRole;
   outletName: string;
   maxDiscountPct: number;
@@ -140,6 +146,7 @@ interface AdminState {
   auditLogs: AuditLogEntry[];
   cartCancellations: CartCancellationEntry[];
   kdsTickets: KdsTicket[];
+  ownerPassword: string;
 
   addCustomer: (c: Omit<CrmCustomer, "id" | "pointsBalance" | "currentDebt" | "totalSpent" | "visitCount" | "lastVisit" | "rfmSegment">) => void;
   addVoucher: (v: Omit<PromoVoucher, "id" | "usageCount" | "isActive">) => void;
@@ -147,6 +154,18 @@ interface AdminState {
   addOutlet: (o: Omit<OutletConfig, "id" | "isActive">) => void;
   toggleOutletGeofence: (id: string) => void;
   inviteStaff: (inv: Omit<StaffInvitation, "id" | "status" | "invitedAt">) => void;
+  createStaffAccount: (payload: {
+    fullName: string;
+    username: string;
+    loginPin: string;
+    role: Exclude<StaffRole, "owner">;
+    outletName: string;
+    maxDiscountPct: number;
+    baseSalary: number;
+  }) => void;
+  resetStaffPin: (id: string, newPin: string) => void;
+  updateOwnerPassword: (newPassword: string) => void;
+  recordStaffLogin: (staffId: string, deviceName: string) => string;
   revokeInvitation: (id: string) => void;
   toggleStaffActive: (id: string) => void;
   decideApproval: (id: string, decision: "approved" | "rejected") => void;
@@ -175,10 +194,10 @@ const INITIAL_OUTLETS: OutletConfig[] = [
 ];
 
 const INITIAL_STAFF: StaffMember[] = [
-  { id: "st-1", fullName: "Rina Kartika", email: "rina.kasir@gmail.com", role: "cashier", outletName: "Cabang Pusat", maxDiscountPct: 5, baseSalary: 2400000, accruedCommission: 385000, deductions: 0, shiftsThisMonth: 18, lastSelfieCheckin: "Hari ini 08:58 WIB", isActive: true },
-  { id: "st-2", fullName: "Hendra Wijaya", email: "hendra.teknisi@gmail.com", role: "outlet_manager", outletName: "Cabang Pusat", maxDiscountPct: 15, baseSalary: 3200000, accruedCommission: 740000, deductions: 100000, shiftsThisMonth: 19, lastSelfieCheckin: "Hari ini 08:45 WIB", isActive: true },
-  { id: "st-3", fullName: "Ayu Lestari", email: "ayu.pos2@gmail.com", role: "cashier", outletName: "Cabang Timur", maxDiscountPct: 5, baseSalary: 2300000, accruedCommission: 290000, deductions: 0, shiftsThisMonth: 16, lastSelfieCheckin: "Hari ini 09:02 WIB", isActive: true },
-  { id: "st-4", fullName: "Bambang Gudang", email: "bambang.stok@gmail.com", role: "warehouse_staff", outletName: "Cabang Pusat", maxDiscountPct: 0, baseSalary: 2500000, accruedCommission: 0, deductions: 0, shiftsThisMonth: 18, lastSelfieCheckin: "Hari ini 08:30 WIB", isActive: true },
+  { id: "st-1", fullName: "Rina Kartika", username: "rina.kasir", email: "rina.kasir@gmail.com", loginPin: "123456", hasPin: true, lastLoginAt: "Hari ini 08:58", activeSessionCount: 1, role: "cashier", outletName: "Cabang Pusat", maxDiscountPct: 5, baseSalary: 2400000, accruedCommission: 385000, deductions: 0, shiftsThisMonth: 18, lastSelfieCheckin: "Hari ini 08:58 WIB", isActive: true },
+  { id: "st-2", fullName: "Hendra Wijaya", username: "hendra.mgr", email: "hendra.teknisi@gmail.com", loginPin: "333333", hasPin: true, lastLoginAt: "Hari ini 08:45", activeSessionCount: 1, role: "outlet_manager", outletName: "Cabang Pusat", maxDiscountPct: 15, baseSalary: 3200000, accruedCommission: 740000, deductions: 100000, shiftsThisMonth: 19, lastSelfieCheckin: "Hari ini 08:45 WIB", isActive: true },
+  { id: "st-3", fullName: "Ayu Lestari", username: "ayu.pos2", email: "ayu.pos2@gmail.com", loginPin: "222222", hasPin: true, lastLoginAt: "Hari ini 09:02", activeSessionCount: 1, role: "cashier", outletName: "Cabang Timur", maxDiscountPct: 5, baseSalary: 2300000, accruedCommission: 290000, deductions: 0, shiftsThisMonth: 16, lastSelfieCheckin: "Hari ini 09:02 WIB", isActive: true },
+  { id: "st-4", fullName: "Bambang Gudang", username: "bambang.stok", email: "bambang.stok@gmail.com", loginPin: "444444", hasPin: true, lastLoginAt: "Hari ini 08:30", activeSessionCount: 0, role: "warehouse_staff", outletName: "Cabang Pusat", maxDiscountPct: 0, baseSalary: 2500000, accruedCommission: 0, deductions: 0, shiftsThisMonth: 18, lastSelfieCheckin: "Hari ini 08:30 WIB", isActive: true },
 ];
 
 const INITIAL_INVITATIONS: StaffInvitation[] = [
@@ -226,6 +245,7 @@ export const useAdminStore = create<AdminState>()(
       auditLogs: INITIAL_AUDIT_LOGS,
       cartCancellations: INITIAL_CART_CANCELS,
       kdsTickets: INITIAL_KDS,
+      ownerPassword: "Admin123!",
 
       addCustomer: (c) =>
         set((state) => ({
@@ -297,6 +317,188 @@ export const useAdminStore = create<AdminState>()(
           ],
         })),
 
+      createStaffAccount: (payload) =>
+        set((state) => {
+          const cleanLogin = payload.username.trim().toLowerCase();
+          const email = cleanLogin.includes("@")
+            ? cleanLogin
+            : `${cleanLogin}@staff.lumapos.local`;
+          const username = cleanLogin.includes("@") ? cleanLogin.split("@")[0] : cleanLogin;
+          const nowLabel = new Date().toLocaleString("id-ID", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          const newId = `st-${Date.now()}`;
+          return {
+            staffMembers: [
+              {
+                id: newId,
+                fullName: payload.fullName.trim(),
+                username,
+                email,
+                loginPin: payload.loginPin,
+                hasPin: true,
+                lastLoginAt: "Belum pernah login",
+                activeSessionCount: 0,
+                role: payload.role,
+                outletName: payload.outletName,
+                maxDiscountPct: payload.maxDiscountPct,
+                baseSalary: payload.baseSalary,
+                accruedCommission: 0,
+                deductions: 0,
+                shiftsThisMonth: 0,
+                lastSelfieCheckin: "Menunggu shift pertama",
+                isActive: true,
+              },
+              ...state.staffMembers,
+            ],
+            auditLogs: [
+              {
+                id: `aud-${Date.now()}`,
+                actorName: "Admin Utama (Owner)",
+                actorRole: "owner",
+                action: "STAFF_ACCOUNT_CREATED",
+                entityName: "staff_memberships",
+                entityId: username,
+                oldData: null,
+                newData: {
+                  fullName: payload.fullName.trim(),
+                  username,
+                  role: payload.role,
+                  outlet: payload.outletName,
+                },
+                ipAddress: "127.0.0.1",
+                createdAt: nowLabel,
+              },
+              ...state.auditLogs,
+            ],
+          };
+        }),
+
+      resetStaffPin: (id, newPin) =>
+        set((state) => {
+          const target = state.staffMembers.find((s) => s.id === id);
+          const nowLabel = new Date().toLocaleString("id-ID", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          return {
+            staffMembers: state.staffMembers.map((s) =>
+              s.id === id ? { ...s, loginPin: newPin, hasPin: true } : s
+            ),
+            auditLogs: target
+              ? [
+                  {
+                    id: `aud-${Date.now()}`,
+                    actorName: "Admin Utama (Owner)",
+                    actorRole: "owner",
+                    action: "STAFF_PIN_RESET",
+                    entityName: "staff_memberships",
+                    entityId: target.username || target.email,
+                    oldData: null,
+                    newData: { staff: target.fullName, pin_reset: true },
+                    ipAddress: "127.0.0.1",
+                    createdAt: nowLabel,
+                  },
+                  ...state.auditLogs,
+                ]
+              : state.auditLogs,
+          };
+        }),
+
+      updateOwnerPassword: (newPassword) =>
+        set((state) => ({
+          ownerPassword: newPassword,
+          auditLogs: [
+            {
+              id: `aud-${Date.now()}`,
+              actorName: "Admin Utama (Owner)",
+              actorRole: "owner",
+              action: "OWNER_PASSWORD_UPDATED",
+              entityName: "staff_memberships",
+              entityId: "owner",
+              oldData: null,
+              newData: { password_updated: true },
+              ipAddress: "127.0.0.1",
+              createdAt: new Date().toLocaleString("id-ID", {
+                day: "2-digit",
+                month: "short",
+                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+              }),
+            },
+            ...state.auditLogs,
+          ],
+        })),
+
+      recordStaffLogin: (staffId, deviceName) => {
+        const sessionId = `ses-${Date.now()}`;
+        const nowLabel = new Date().toLocaleString("id-ID", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        set((state) => {
+          const st = state.staffMembers.find((s) => s.id === staffId);
+          if (!st) return state;
+          return {
+            staffMembers: state.staffMembers.map((s) =>
+              s.id === staffId
+                ? {
+                    ...s,
+                    lastLoginAt: nowLabel,
+                    activeSessionCount: (s.activeSessionCount ?? 0) + 1,
+                  }
+                : s
+            ),
+            activeSessions: [
+              {
+                id: sessionId,
+                userName: st.fullName,
+                role: st.role,
+                outletName: st.outletName,
+                deviceName,
+                ipAddress: "127.0.0.1",
+                lastActive: `Login ${nowLabel}`,
+                isTrusted: true,
+                isRevoked: false,
+              },
+              ...state.activeSessions,
+            ],
+            auditLogs: [
+              {
+                id: `aud-${Date.now()}`,
+                actorName: st.fullName,
+                actorRole: st.role,
+                action: "STAFF_LOGIN_SUCCESS",
+                entityName: "active_sessions",
+                entityId: sessionId,
+                oldData: null,
+                newData: {
+                  username: st.username || st.email,
+                  role: st.role,
+                  outlet: st.outletName,
+                  device: deviceName,
+                },
+                ipAddress: "127.0.0.1",
+                createdAt: nowLabel,
+              },
+              ...state.auditLogs,
+            ],
+          };
+        });
+        return sessionId;
+      },
+
       revokeInvitation: (id) =>
         set((state) => ({
           invitations: state.invitations.map((i) => (i.id === id ? { ...i, status: "revoked" } : i)),
@@ -366,6 +568,9 @@ export const useAdminStore = create<AdminState>()(
           kdsTickets: state.kdsTickets.map((t) => (t.id === id ? { ...t, status: nextStatus } : t)),
         })),
     }),
-    { name: "lumapos-admin-storage" }
+    {
+      name: "lumapos-admin-storage",
+      storage: createScopedStorage("business", { demoOnly: true }),
+    }
   )
 );

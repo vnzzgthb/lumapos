@@ -8,19 +8,19 @@ export const MOTION_SPRINGS = {
 };
 
 export const bentoContainerVariants = {
-  hidden: { opacity: 0 },
+  hidden: { opacity: 1 },
   visible: {
     opacity: 1,
-    transition: { staggerChildren: 0.04, delayChildren: 0.02 },
+    transition: { staggerChildren: 0, delayChildren: 0 },
   },
 };
 
 export const bentoCardVariants = {
-  hidden: { opacity: 0, y: 10 },
+  hidden: { opacity: 0.92, y: 4 },
   visible: {
     opacity: 1,
     y: 0,
-    transition: { duration: 0.34, ease: SILKY_EASE },
+    transition: { duration: 0.12, ease: SILKY_EASE },
   },
 };
 
