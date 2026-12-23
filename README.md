@@ -270,11 +270,25 @@ Agar data tetap aman walaupun disk VPS rusak, hubungkan `rclone` ke Google Drive
    ```
    Cek log backup kapan saja: `tail -n 30 /var/log/lumapos-backup.log`.
 
-#### Cara Restore Cepat dari File Backup
-```bash
-# 1. Restore Database PostgreSQL
-gunzip -c ~/lumapos-backups/lumapos-db-YYYY-MM-DD_HHMM.sql.gz | docker exec -i lumapos-db psql -U lumapos -d lumapos_db
+#### Cara Restore Lengkap dari Backup Google Drive (`rclone`)
+Gunakan langkah ini saat pindah VPS baru atau ingin mengembalikan data ke tanggal backup tertentu *(ganti `gdrive` jika nama remote Anda berbeda)*:
 
-# 2. Restore Folder Uploads (foto produk, logo, QRIS, selfie)
-docker exec -i lumapos-web tar -xzf - -C /app < ~/lumapos-backups/lumapos-uploads-YYYY-MM-DD_HHMM.tar.gz
+```bash
+# 1. Cek daftar file backup di Google Drive & unduh 2 file tanggal yang diinginkan
+rclone ls gdrive:lumapos-backups
+mkdir -p ~/restore
+rclone copy "gdrive:lumapos-backups/lumapos-db-YYYY-MM-DD_HHMM.sql.gz" ~/restore/
+rclone copy "gdrive:lumapos-backups/lumapos-uploads-YYYY-MM-DD_HHMM.tar.gz" ~/restore/
+
+# 2. Hentikan container web sementara agar tidak ada koneksi aktif ke database
+cd ~/lumapos
+docker compose stop lumapos-web
+
+# 3. Reset database kosong lalu restore dari file backup PostgreSQL
+docker exec -i lumapos-db psql -U lumapos -d postgres -c "DROP DATABASE IF EXISTS lumapos_db; CREATE DATABASE lumapos_db OWNER lumapos;"
+gunzip -c ~/restore/lumapos-db-YYYY-MM-DD_HHMM.sql.gz | docker exec -i lumapos-db psql -v ON_ERROR_STOP=1 -U lumapos -d lumapos_db
+
+# 4. Nyalakan kembali web & restore folder uploads (foto produk, logo struk, QRIS, selfie)
+docker compose start lumapos-web
+docker exec -i lumapos-web tar -xzf - -C /app < ~/restore/lumapos-uploads-YYYY-MM-DD_HHMM.tar.gz
 ```
