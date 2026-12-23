@@ -2076,7 +2076,11 @@ BEGIN
         SELECT * INTO v_fin_acc FROM public.financial_accounts
         WHERE id = (v_pay->>'financial_account_id')::UUID AND business_id = v_biz_id;
         IF FOUND THEN
-          v_mdr_rate := v_fin_acc.mdr_rate_pct;
+          IF v_applied_amt > COALESCE(v_fin_acc.mdr_min_amount, 0.00) THEN
+            v_mdr_rate := v_fin_acc.mdr_rate_pct;
+          ELSE
+            v_mdr_rate := 0.00;
+          END IF;
           v_acc_code := v_fin_acc.coa_code;
         END IF;
       ELSIF v_method = 'kasbon' THEN

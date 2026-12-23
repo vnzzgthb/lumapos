@@ -52,6 +52,7 @@ interface LiveFinanceResponse {
     account_number?: string | null;
     bank_or_provider?: string | null;
     mdr_rate_pct?: string | number;
+    mdr_min_amount?: string | number | null;
     current_balance: string | number;
   }[];
   expenses?: {
@@ -117,6 +118,7 @@ export default function OwnerFinancePage() {
           ? "Rekening Bank"
           : "Settlement E-Wallet"),
       mdrRatePct: Number(r.mdr_rate_pct ?? 0),
+      mdrMinAmount: Number(r.mdr_min_amount ?? 0),
       currentBalance: Number(r.current_balance ?? 0),
     }));
   }, [demoMode, demoStore.accounts, financeQuery.data?.accounts]);
@@ -193,6 +195,14 @@ export default function OwnerFinancePage() {
   const [newAccType, setNewAccType] = useState<"bank" | "cash_drawer" | "cash_vault" | "qris_settlement">("bank");
   const [newAccNumber, setNewAccNumber] = useState("");
   const [newAccOpening, setNewAccOpening] = useState(0);
+  const [newAccMdrPct, setNewAccMdrPct] = useState(0);
+  const [newAccMdrMin, setNewAccMdrMin] = useState(0);
+  const [mdrEditTarget, setMdrEditTarget] = useState<{
+    id: string;
+    name: string;
+    mdrRatePct: number;
+    mdrMinAmount: number;
+  } | null>(null);
 
   const [assetModalOpen, setAssetModalOpen] = useState(false);
   const [newAssetName, setNewAssetName] = useState("");
@@ -369,6 +379,8 @@ export default function OwnerFinancePage() {
         accountType: newAccType,
         accountNumber: newAccNumber.trim() || undefined,
         openingBalance: newAccOpening,
+        mdrRatePct: newAccMdrPct,
+        mdrMinAmount: newAccMdrMin,
         outletId: selectedOutletId || undefined,
       });
       await invalidateFinance();
@@ -376,7 +388,39 @@ export default function OwnerFinancePage() {
       setNewAccName("");
       setNewAccNumber("");
       setNewAccOpening(0);
+      setNewAccMdrPct(0);
+      setNewAccMdrMin(0);
       setFeedback("Akun kas/bank baru berhasil ditambahkan.");
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveAccountMdr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mdrEditTarget) return;
+    setErrorMsg(null);
+    if (demoMode) {
+      setMdrEditTarget(null);
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.mutateOwnerFinance({
+        action: "update_account_mdr",
+        accountId: mdrEditTarget.id,
+        mdrRatePct: Math.max(0, mdrEditTarget.mdrRatePct),
+        mdrMinAmount: Math.max(0, mdrEditTarget.mdrMinAmount),
+      });
+      await invalidateFinance();
+      setFeedback(
+        `Aturan MDR "${mdrEditTarget.name}" diperbarui (${mdrEditTarget.mdrRatePct}% untuk transaksi > ${formatIDR(
+          mdrEditTarget.mdrMinAmount
+        )}).`
+      );
+      setMdrEditTarget(null);
     } catch (err) {
       setErrorMsg((err as Error).message);
     } finally {
@@ -599,9 +643,36 @@ export default function OwnerFinancePage() {
               >
                 <div className="flex items-start justify-between">
                   <div>
-                    <span className="rounded-full bg-white/20 px-2.5 py-0.5 font-mono text-[10px] font-bold">
-                      CoA {acc.coaCode}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded-full bg-white/20 px-2.5 py-0.5 font-mono text-[10px] font-bold">
+                        CoA {acc.coaCode}
+                      </span>
+                      {!demoMode && acc.accountType !== "cash_drawer" && acc.accountType !== "cash_vault" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMdrEditTarget({
+                              id: acc.id,
+                              name: acc.name,
+                              mdrRatePct: acc.mdrRatePct ?? 0,
+                              mdrMinAmount:
+                                (acc as { mdrMinAmount?: number }).mdrMinAmount ?? 0,
+                            })
+                          }
+                          className="rounded-full bg-white/25 px-2 py-0.5 text-[10px] font-bold hover:bg-white/40"
+                        >
+                          {acc.mdrRatePct > 0
+                            ? `MDR ${acc.mdrRatePct}%${
+                                ((acc as { mdrMinAmount?: number }).mdrMinAmount ?? 0) > 0
+                                  ? ` >${Math.round(
+                                      ((acc as { mdrMinAmount?: number }).mdrMinAmount ?? 0) / 1000
+                                    )}rb`
+                                  : ""
+                              }`
+                            : "Atur MDR"}
+                        </button>
+                      )}
+                    </div>
                     <h3 className="mt-2 text-sm font-bold">{acc.name}</h3>
                   </div>
                   <CreditCard className="h-5 w-5 opacity-90" strokeWidth={1.75} />
@@ -1059,7 +1130,14 @@ export default function OwnerFinancePage() {
               />
               <select
                 value={newAccType}
-                onChange={(e) => setNewAccType(e.target.value as typeof newAccType)}
+                onChange={(e) => {
+                  const next = e.target.value as typeof newAccType;
+                  setNewAccType(next);
+                  if (next === "qris_settlement" && newAccMdrPct === 0 && newAccMdrMin === 0) {
+                    setNewAccMdrPct(0.3);
+                    setNewAccMdrMin(500000);
+                  }
+                }}
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
               >
                 <option value="bank">Rekening Bank (CoA 1103)</option>
@@ -1067,6 +1145,38 @@ export default function OwnerFinancePage() {
                 <option value="cash_vault">Kas Brankas Pusat (CoA 1102)</option>
                 <option value="qris_settlement">Settlement QRIS / Ojol (CoA 1104)</option>
               </select>
+              {newAccType !== "cash_drawer" && newAccType !== "cash_vault" && (
+                <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-pastel-lilac bg-pastel-lilac/25 p-2.5">
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-ink-secondary">
+                      Biaya MDR (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min={0}
+                      max={50}
+                      value={newAccMdrPct}
+                      onChange={(e) => setNewAccMdrPct(Math.max(0, Number(e.target.value) || 0))}
+                      className="h-9 w-full rounded-lg border border-pastel-lilac bg-white px-2.5 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-ink-secondary">
+                      Gratis MDR s/d (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50000}
+                      value={newAccMdrMin}
+                      onChange={(e) => setNewAccMdrMin(Math.max(0, Number(e.target.value) || 0))}
+                      placeholder="500000"
+                      className="h-9 w-full rounded-lg border border-pastel-lilac bg-white px-2.5 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                </div>
+              )}
               <input
                 value={newAccNumber}
                 onChange={(e) => setNewAccNumber(e.target.value)}
@@ -1087,6 +1197,93 @@ export default function OwnerFinancePage() {
                 className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-60"
               >
                 Simpan Akun Keuangan
+              </button>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal Edit Aturan MDR QRIS / Bank */}
+      <AnimatePresence>
+        {mdrEditTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              onSubmit={(e) => void handleSaveAccountMdr(e)}
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-sm space-y-3.5 p-6"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-ink-primary">Atur MDR: {mdrEditTarget.name}</h3>
+                  <p className="text-[11px] text-ink-secondary">
+                    Transaksi &le; batas gratis dikenakan 0%; di atas batas kena MDR %.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMdrEditTarget(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                    Tarif MDR (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min={0}
+                    max={50}
+                    value={mdrEditTarget.mdrRatePct}
+                    onChange={(e) =>
+                      setMdrEditTarget({
+                        ...mdrEditTarget,
+                        mdrRatePct: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                    Gratis MDR s/d (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={50000}
+                    value={mdrEditTarget.mdrMinAmount}
+                    onChange={(e) =>
+                      setMdrEditTarget({
+                        ...mdrEditTarget,
+                        mdrMinAmount: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums"
+                  />
+                </div>
+              </div>
+              <p className="rounded-xl bg-pastel-lilac/40 px-3 py-2 text-[11px] text-ink-secondary">
+                Contoh QRIS UMI: isi <strong>0.3%</strong> dan Gratis s/d <strong>Rp 500.000</strong>.
+                Transaksi &le; Rp 500.000 otomatis 0% MDR, transaksi &gt; Rp 500.000 otomatis kena 0.3%.
+              </p>
+              <button
+                type="submit"
+                disabled={busy}
+                className="cta-pastel-gradient h-10 w-full rounded-control text-xs font-bold disabled:opacity-55"
+              >
+                {busy ? "Menyimpan..." : "Simpan Aturan MDR"}
               </button>
             </motion.form>
           </motion.div>

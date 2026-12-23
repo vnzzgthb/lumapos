@@ -32,6 +32,8 @@ import {
   UtensilsCrossed,
   Clock,
   Layers,
+  Camera,
+  RefreshCw,
 } from "lucide-react";
 import { DEMO_POS_CATALOG, type PosCatalogItem } from "@/lib/demoData";
 import { usePosCartStore, type CartItem, type PosOrderType } from "@/stores/usePosCartStore";
@@ -44,6 +46,7 @@ import { MOTION_SPRINGS, SILKY_EASE, modalVariants } from "@/lib/motion/presets"
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { NumericInput } from "@/components/ui/NumericInput";
 import { offlineDb } from "@/lib/offline/dexieDb";
+import { syncOfflineOrdersQueue } from "@/lib/offline/syncEngine";
 import {
   buildWhatsappReceiptMessage,
   printViaWebBluetoothEscPos,
@@ -117,6 +120,13 @@ export default function PosCashierPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState("Semua");
   const [isOnline, setIsOnline] = useState(true);
+  const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
+  const [syncingOffline, setSyncingOffline] = useState(false);
+  const [cameraScanOpen, setCameraScanOpen] = useState(false);
+  const [cameraScanError, setCameraScanError] = useState<string | null>(null);
+  const [cameraScanStatus, setCameraScanStatus] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const lastScannedRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [payMethod, setPayMethod] = useState<"cash" | "qris" | "bank_transfer" | "kasbon">("cash");
   const [splitEnabled, setSplitEnabled] = useState(false);
@@ -405,10 +415,44 @@ export default function PosCashierPage() {
     [items, totals.netAmount, holdCurrentOrder, demoMode, effectiveOutletId, liveShift?.id, orderType, invalidatePos]
   );
 
-  // Monitor status online/offline browser
+  const refreshOfflineCount = useCallback(async () => {
+    try {
+      const bizId = me?.businessId;
+      const count = bizId
+        ? await offlineDb.offlineOrders
+            .where("business_id")
+            .equals(bizId)
+            .filter((r) => r.sync_status === "pending")
+            .count()
+        : await offlineDb.offlineOrders.where("sync_status").equals("pending").count();
+      setPendingOfflineCount(count);
+    } catch {
+      // Abaikan jika IndexedDB tidak tersedia
+    }
+  }, [me?.businessId]);
+
+  const handleManualOfflineSync = useCallback(async () => {
+    if (syncingOffline || !navigator.onLine) return;
+    setSyncingOffline(true);
+    try {
+      const res = await syncOfflineOrdersQueue(me?.businessId ?? null);
+      setPendingOfflineCount(res.remaining);
+      if (res.synced > 0) {
+        invalidatePos();
+      }
+    } finally {
+      setSyncingOffline(false);
+    }
+  }, [syncingOffline, me?.businessId, invalidatePos]);
+
+  // Monitor status online/offline browser & antrean offline
   useEffect(() => {
     setIsOnline(navigator.onLine);
-    const onUp = () => setIsOnline(true);
+    void refreshOfflineCount();
+    const onUp = () => {
+      setIsOnline(true);
+      void handleManualOfflineSync();
+    };
     const onDown = () => setIsOnline(false);
     window.addEventListener("online", onUp);
     window.addEventListener("offline", onDown);
@@ -416,7 +460,7 @@ export default function PosCashierPage() {
       window.removeEventListener("online", onUp);
       window.removeEventListener("offline", onDown);
     };
-  }, []);
+  }, [refreshOfflineCount, handleManualOfflineSync]);
 
   // Tutup modal saat tekan Escape
   useEffect(() => {
@@ -425,6 +469,7 @@ export default function PosCashierPage() {
         setPayModalOpen(false);
         setMemberModalOpen(false);
         setPromoInputOpen(false);
+        setCameraScanOpen(false);
         setCheckoutSuccess(null);
       }
     };
@@ -459,45 +504,143 @@ export default function PosCashierPage() {
     });
   };
 
+  const matchAndAddBarcode = useCallback(
+    (raw: string): { ok: boolean; label?: string; reason?: string } => {
+      const q = raw.trim().toLowerCase();
+      if (!q) return { ok: false };
+
+      for (const p of catalogItems) {
+        const matchedVariant = p.variants?.find(
+          (v) =>
+            (v.barcode && v.barcode.toLowerCase() === q) || v.sku.toLowerCase() === q
+        );
+        if (matchedVariant) {
+          if (p.trackInventory && matchedVariant.qtyOnHand <= 0) {
+            return { ok: false, reason: `Stok ${p.name} (${matchedVariant.variantName}) habis.` };
+          }
+          addItem({
+            productId: p.id,
+            variantId: matchedVariant.id,
+            variantName: matchedVariant.variantName,
+            name: `${p.name} (${matchedVariant.variantName})`,
+            unitPrice: matchedVariant.sellPrice,
+          });
+          playScanBeep();
+          return { ok: true, label: `${p.name} (${matchedVariant.variantName})` };
+        }
+
+        if ((p.barcode && p.barcode.toLowerCase() === q) || p.sku.toLowerCase() === q) {
+          if (p.trackInventory && p.qtyOnHand <= 0) {
+            return { ok: false, reason: `Stok ${p.name} habis.` };
+          }
+          const effectivePrice = orderType === "ojol" ? p.ojolPrice : p.sellPrice;
+          addItem({
+            productId: p.id,
+            name: p.name,
+            unitPrice: effectivePrice,
+          });
+          playScanBeep();
+          return { ok: true, label: p.name };
+        }
+      }
+      return { ok: false, reason: `Barcode "${raw.trim()}" tidak terdaftar di katalog.` };
+    },
+    [catalogItems, addItem, orderType]
+  );
+
+  // Kamera Barcode Scanner (native browser BarcodeDetector, tanpa library berat)
+  useEffect(() => {
+    if (!cameraScanOpen) return;
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    let intervalId: number | null = null;
+    setCameraScanError(null);
+    setCameraScanStatus("Arahkan kamera ke barcode atau QR produk...");
+
+    type BarcodeDetectorCtor = new (opts?: { formats?: string[] }) => {
+      detect: (source: HTMLVideoElement) => Promise<{ rawValue?: string }[]>;
+    };
+    const Detector = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
+
+    if (!Detector) {
+      setCameraScanError(
+        "Browser ini belum mendukung BarcodeDetector bawaan. Gunakan Chrome/Edge di Android/Desktop atau scanner barcode USB."
+      );
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraScanError("Akses kamera tidak tersedia (pastikan situs dibuka melalui HTTPS).");
+      return;
+    }
+
+    const startCamera = async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+        }
+        const detector = new Detector({
+          formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "qr_code"],
+        });
+        intervalId = window.setInterval(async () => {
+          const video = videoRef.current;
+          if (!video || video.readyState < 2) return;
+          try {
+            const barcodes = await detector.detect(video);
+            const raw = barcodes[0]?.rawValue?.trim();
+            if (!raw) return;
+            const now = Date.now();
+            if (lastScannedRef.current.code === raw && now - lastScannedRef.current.at < 1200) {
+              return;
+            }
+            lastScannedRef.current = { code: raw, at: now };
+            const res = matchAndAddBarcode(raw);
+            if (res.ok) {
+              setCameraScanStatus(`Masuk keranjang: ${res.label}`);
+            } else if (res.reason) {
+              setCameraScanStatus(res.reason);
+            }
+          } catch {
+            // Frame belum siap
+          }
+        }, 250);
+      } catch (err) {
+        if (!cancelled) {
+          setCameraScanError(
+            err instanceof Error
+              ? `Gagal membuka kamera: ${err.message}`
+              : "Izin kamera ditolak oleh browser."
+          );
+        }
+      }
+    };
+
+    void startCamera();
+
+    return () => {
+      cancelled = true;
+      if (intervalId !== null) window.clearInterval(intervalId);
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+    };
+  }, [cameraScanOpen, matchAndAddBarcode]);
+
   const handleBarcodeEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== "Enter") return;
     const raw = searchQuery.trim();
     if (!raw) return;
-    const q = raw.toLowerCase();
-
-    for (const p of catalogItems) {
-      const matchedVariant = p.variants?.find(
-        (v) =>
-          (v.barcode && v.barcode.toLowerCase() === q) || v.sku.toLowerCase() === q
-      );
-      if (matchedVariant) {
-        e.preventDefault();
-        if (p.trackInventory && matchedVariant.qtyOnHand <= 0) return;
-        addItem({
-          productId: p.id,
-          variantId: matchedVariant.id,
-          variantName: matchedVariant.variantName,
-          name: `${p.name} (${matchedVariant.variantName})`,
-          unitPrice: matchedVariant.sellPrice,
-        });
-        playScanBeep();
-        setSearchQuery("");
-        return;
-      }
-
-      if ((p.barcode && p.barcode.toLowerCase() === q) || p.sku.toLowerCase() === q) {
-        e.preventDefault();
-        if (p.trackInventory && p.qtyOnHand <= 0) return;
-        const effectivePrice = orderType === "ojol" ? p.ojolPrice : p.sellPrice;
-        addItem({
-          productId: p.id,
-          name: p.name,
-          unitPrice: effectivePrice,
-        });
-        playScanBeep();
-        setSearchQuery("");
-        return;
-      }
+    const res = matchAndAddBarcode(raw);
+    if (res.ok) {
+      e.preventDefault();
+      setSearchQuery("");
     }
   };
 
@@ -732,6 +875,7 @@ export default function PosCashierPage() {
         retry_count: 0,
         local_created_at: localCreatedAt,
       });
+      void refreshOfflineCount();
       setCheckoutSuccess({
         invoice: localRef,
         change,
@@ -958,11 +1102,33 @@ export default function PosCashierPage() {
                 placeholder="Scan barcode (Enter) / cari produk..."
                 className="h-10 w-full rounded-full border border-white/90 bg-white/85 pl-10 pr-10 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none"
               />
-              <ScanBarcode
-                className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-accent-violet"
-                strokeWidth={1.75}
-              />
+              <button
+                type="button"
+                onClick={() => setCameraScanOpen(true)}
+                title="Scan Barcode via Kamera HP/Tablet"
+                className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-pastel-lilac/80 text-accent-violet transition hover:bg-pastel-lavender"
+              >
+                <Camera className="h-3.5 w-3.5" strokeWidth={1.85} />
+              </button>
             </div>
+
+            {pendingOfflineCount > 0 && (
+              <button
+                type="button"
+                disabled={!isOnline || syncingOffline}
+                onClick={() => void handleManualOfflineSync()}
+                title="Sinkronkan transaksi offline ke server"
+                className="inline-flex h-10 items-center gap-1.5 rounded-full border border-semantic-warn/30 bg-semantic-warnBg px-3 text-xs font-bold text-semantic-warn transition hover:bg-white disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${syncingOffline ? "animate-spin" : ""}`}
+                  strokeWidth={2}
+                />
+                <span className="tabular-nums">
+                  {syncingOffline ? "Sync..." : `${pendingOfflineCount} Antrean • Sync`}
+                </span>
+              </button>
+            )}
 
             <span
               className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold ${
@@ -2225,6 +2391,78 @@ export default function PosCashierPage() {
                   </motion.button>
                 </>
               )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {/* Modal Kamera Scan Barcode */}
+      <AnimatePresence>
+        {cameraScanOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/40 p-4 backdrop-blur-sm"
+            onClick={() => setCameraScanOpen(false)}
+          >
+            <motion.div
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              onClick={(e) => e.stopPropagation()}
+              className="glass-card w-full max-w-sm rounded-card p-5"
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-pastel-lilac text-accent-violet">
+                    <ScanBarcode className="h-4 w-4" strokeWidth={1.85} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-ink-primary">Scan Barcode Kamera</h2>
+                    <p className="text-[11px] text-ink-secondary">
+                      Otomatis tambah produk ke keranjang
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCameraScanOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary hover:text-ink-primary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+
+              {cameraScanError ? (
+                <div className="rounded-tile border border-semantic-down/30 bg-semantic-downBg p-3.5 text-xs text-semantic-down">
+                  <p className="font-semibold">{cameraScanError}</p>
+                </div>
+              ) : (
+                <div className="relative overflow-hidden rounded-tile border border-pastel-lavender/70 bg-ink-primary/90">
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    className="aspect-[4/3] w-full object-cover"
+                  />
+                  <div className="pointer-events-none absolute inset-x-6 top-1/2 h-0.5 -translate-y-1/2 bg-accent-violet/80 shadow-[0_0_8px_#7C5CBF]" />
+                </div>
+              )}
+
+              {cameraScanStatus && !cameraScanError && (
+                <p className="mt-3 rounded-control bg-white/85 px-3 py-2 text-center text-xs font-semibold text-ink-primary">
+                  {cameraScanStatus}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setCameraScanOpen(false)}
+                className="mt-3 h-10 w-full rounded-control border border-pastel-lavender/70 bg-white text-xs font-bold text-ink-primary hover:bg-pastel-lilac/40"
+              >
+                Tutup Kamera
+              </button>
             </motion.div>
           </motion.div>
         )}

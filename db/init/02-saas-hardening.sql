@@ -645,3 +645,9 @@ DROP TRIGGER IF EXISTS trg_notify_outlet_tables ON public.outlet_tables;
 CREATE TRIGGER trg_notify_outlet_tables
   AFTER INSERT OR UPDATE OR DELETE ON public.outlet_tables
   FOR EACH ROW EXECUTE FUNCTION public.notify_lumapos_event();
+
+-- ============================================================================
+-- Aturan MDR QRIS UMKM: Batas Minimal Transaksi Kena MDR (misal > Rp 500.000)
+-- ============================================================================
+ALTER TABLE public.financial_accounts
+  ADD COLUMN IF NOT EXISTS mdr_min_amount NUMERIC(18,2) NOT NULL DEFAULT 0.00;

@@ -198,7 +198,16 @@ docker exec -i lumapos-db psql -v ON_ERROR_STOP=1 -U lumapos -d lumapos_db < db/
 
 ## Backup Database Otomatis (VPS Cron)
 
-Tambahkan cron job harian di VPS untuk backup seluruh database PostgreSQL:
+Tambahkan cron job harian di VPS untuk backup otomatis **PostgreSQL + folder uploads** (dengan rotasi 14 hari + dukungan upload off-site ke Google Drive/S3 via `rclone`):
 ```bash
-0 2 * * * docker exec lumapos-db pg_dump -U lumapos lumapos_db | gzip > ~/backup-lumapos-$(date +\%F).sql.gz
+chmod +x ~/lumapos/scripts/backup-lumapos.sh
+crontab -e
+```
+Tambahkan baris berikut (jalan otomatis setiap jam `02:00`):
+```bash
+# Backup lokal (rotasi 14 hari di ~/lumapos-backups)
+0 2 * * * /root/lumapos/scripts/backup-lumapos.sh >> /var/log/lumapos-backup.log 2>&1
+
+# Atau sekaligus kirim off-site ke Google Drive / S3 (butuh rclone config)
+# 0 2 * * * RCLONE_REMOTE="gdrive:lumapos-backups" /root/lumapos/scripts/backup-lumapos.sh >> /var/log/lumapos-backup.log 2>&1
 ```

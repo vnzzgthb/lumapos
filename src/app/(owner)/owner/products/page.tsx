@@ -23,6 +23,8 @@ import {
   ImagePlus,
   Package,
   Printer,
+  Archive,
+  RotateCcw,
 } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
 import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
@@ -90,6 +92,7 @@ interface OwnerProductItem {
   priceTiers: PriceTier[];
   uomConversions: UomConversion[];
   variants?: ProductVariantDraft[];
+  isActive?: boolean;
 }
 
 interface LiveProductsPayload {
@@ -112,6 +115,7 @@ interface LiveProductsPayload {
     sell_price: string | number;
     ojol_price: string | number | null;
     has_bom_recipe: boolean;
+    is_active?: boolean;
     inventory_balances: { qty_on_hand: string | number; avg_cost: string | number }[];
     recipes_bom: {
       id: string;
@@ -241,6 +245,10 @@ export default function OwnerProductsPage() {
   ]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [restockTarget, setRestockTarget] = useState<OwnerProductItem | null>(null);
+  const [restockQty, setRestockQty] = useState<number>(10);
+  const [restockCost, setRestockCost] = useState<number>(0);
 
   const handlePrintBarcodeLabels = (targets: OwnerProductItem[]) => {
     if (targets.length === 0) return;
@@ -492,18 +500,89 @@ export default function OwnerProductsPage() {
           sellPrice: Number(v.sell_price),
           ojolPrice: v.ojol_price !== null ? Number(v.ojol_price) : undefined,
         })),
+        isActive: r.is_active !== false,
       };
     });
   }, [demoMode, demoProducts, productsQuery.data]);
 
   const filtered = useMemo(() => {
     return products.filter((p) => {
+      const active = p.isActive !== false;
+      if (!showArchived && !active) return false;
       const matchType = typeFilter === "all" || p.productType === typeFilter;
       const q = search.trim().toLowerCase();
       const matchQ = !q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q);
       return matchType && matchQ;
     });
-  }, [products, search, typeFilter]);
+  }, [products, search, typeFilter, showArchived]);
+
+  const handleToggleProductArchive = async (p: OwnerProductItem) => {
+    const nextActive = p.isActive === false;
+    setErrorMsg(null);
+    if (demoMode) {
+      setDemoProducts((prev) =>
+        prev.map((item) => (item.id === p.id ? { ...item, isActive: nextActive } : item))
+      );
+      setFeedback(nextActive ? `"${p.name}" diaktifkan kembali.` : `"${p.name}" diarsipkan.`);
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.updateOwnerProduct({ id: p.id, isActive: nextActive });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
+      ]);
+      setFeedback(
+        nextActive
+          ? `"${p.name}" diaktifkan kembali ke katalog kasir.`
+          : `"${p.name}" diarsipkan (disembunyikan dari kasir, histori laporan tetap utuh).`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickRestockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restockTarget || restockQty <= 0) return;
+    setErrorMsg(null);
+    if (demoMode) {
+      setDemoProducts((prev) =>
+        prev.map((item) =>
+          item.id === restockTarget.id
+            ? { ...item, stockQty: item.stockQty + restockQty }
+            : item
+        )
+      );
+      setFeedback(`Stok "${restockTarget.name}" bertambah +${restockQty}.`);
+      setRestockTarget(null);
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.createOwnerProduct({
+        action: "quick_restock",
+        productId: restockTarget.id,
+        qtyAdd: restockQty,
+        unitCost: restockCost > 0 ? restockCost : undefined,
+        outletId: selectedOutletId || undefined,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
+      ]);
+      setFeedback(`Stok "${restockTarget.name}" berhasil ditambah +${restockQty} di PostgreSQL.`);
+      setRestockTarget(null);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const availableCategories = useMemo(() => {
     if (demoMode) return demoCategories;
@@ -823,6 +902,15 @@ export default function OwnerProductsPage() {
             <Plus className="h-3.5 w-3.5" strokeWidth={2} />
             <span>Tambah Produk</span>
           </button>
+          <label className="ml-auto flex cursor-pointer items-center gap-1.5 rounded-full border border-pastel-lilac bg-white/80 px-3 py-1.5 text-[11px] font-semibold text-ink-secondary">
+            <input
+              type="checkbox"
+              checked={showArchived}
+              onChange={(e) => setShowArchived(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[#7C5CBF]"
+            />
+            <span>Tampilkan Arsip</span>
+          </label>
         </div>
       </div>
 
@@ -995,12 +1083,28 @@ export default function OwnerProductsPage() {
                         {p.productType === "service" ? "Non-Stok" : p.stockQty}
                       </td>
                       <td className="whitespace-nowrap px-3.5 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1">
+                          {p.productType !== "service" && p.isActive !== false && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setErrorMsg(null);
+                                setRestockTarget(p);
+                                setRestockQty(10);
+                                setRestockCost(p.directHpp || 0);
+                              }}
+                              title="Tambah stok masuk cepat (Quick Restock)"
+                              className="inline-flex h-8 items-center gap-1 rounded-control border border-semantic-up/30 bg-semantic-upBg px-2 text-[11px] font-bold text-semantic-up hover:brightness-95"
+                            >
+                              <Plus className="h-3 w-3" strokeWidth={2.2} />
+                              <span>Stok</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handlePrintBarcodeLabels([p])}
                             title="Cetak label barcode & harga rak"
-                            className="inline-flex h-8 items-center gap-1 rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-semibold text-ink-secondary transition hover:border-pastel-lavender hover:text-accent-violet"
+                            className="inline-flex h-8 items-center gap-1 rounded-control border border-pastel-lilac bg-white px-2 text-xs font-semibold text-ink-secondary transition hover:border-pastel-lavender hover:text-accent-violet"
                           >
                             <Printer className="h-3.5 w-3.5" strokeWidth={1.75} />
                           </button>
@@ -1010,10 +1114,27 @@ export default function OwnerProductsPage() {
                               setEditing(JSON.parse(JSON.stringify(p)));
                               setEditorTab(p.hasBom ? "bom" : "basic");
                             }}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-accent-violet transition hover:border-pastel-lavender hover:bg-pastel-lilac/40"
+                            className="inline-flex h-8 items-center gap-1 rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-semibold text-accent-violet transition hover:border-pastel-lavender hover:bg-pastel-lilac/40"
                           >
                             <Edit3 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                            <span>Edit &amp; BOM</span>
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleToggleProductArchive(p)}
+                            title={p.isActive === false ? "Aktifkan kembali" : "Arsipkan produk"}
+                            className={`inline-flex h-8 w-8 items-center justify-center rounded-control border transition disabled:opacity-50 ${
+                              p.isActive === false
+                                ? "border-semantic-up/30 bg-semantic-upBg text-semantic-up"
+                                : "border-pastel-lilac bg-white text-ink-muted hover:border-semantic-down/30 hover:bg-semantic-downBg hover:text-semantic-down"
+                            }`}
+                          >
+                            {p.isActive === false ? (
+                              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            ) : (
+                              <Archive className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            )}
                           </button>
                         </div>
                       </td>
@@ -1025,6 +1146,73 @@ export default function OwnerProductsPage() {
           </table>
         </div>
       </motion.div>
+
+      {/* Modal Quick Restock (Stok Masuk Cepat) */}
+      <AnimatePresence>
+        {restockTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              onSubmit={(e) => void handleQuickRestockSubmit(e)}
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-sm space-y-3.5 p-6"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-ink-primary">Stok Masuk Cepat</h3>
+                  <p className="text-[11px] text-ink-secondary">
+                    {restockTarget.name} (Stok saat ini: {restockTarget.stockQty})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRestockTarget(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                  Jumlah Tambah Stok
+                </label>
+                <NumericInput
+                  allowDecimal
+                  value={restockQty}
+                  onChange={setRestockQty}
+                  placeholder="Contoh: 24"
+                  className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                  Harga Beli / HPP per Unit (Rp, Opsional)
+                </label>
+                <NumericInput
+                  value={restockCost}
+                  onChange={setRestockCost}
+                  placeholder="Kosongkan jika sama"
+                  className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-sm font-bold tabular-nums"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy || restockQty <= 0}
+                className="cta-pastel-gradient h-10 w-full rounded-control text-xs font-bold disabled:opacity-55"
+              >
+                {busy ? "Menyimpan..." : `Tambah +${restockQty} ke Stok`}
+              </button>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Modal Kelola Kategori Manual & Warna Pastel */}
       <AnimatePresence>

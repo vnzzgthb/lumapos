@@ -107,8 +107,16 @@ export async function POST(request: Request) {
       const coaCode = strField(body.coaCode, 4) || (accountType === "cash_drawer" ? "1101" : accountType === "cash_vault" ? "1102" : accountType === "bank" ? "1103" : "1104");
       const openingBalance = parseDecimal(body.openingBalance ?? 0);
       const mdrRatePct = parseDecimal(body.mdrRatePct ?? 0, { max: new Decimal(50) });
+      const mdrMinAmount = parseDecimal(body.mdrMinAmount ?? 0);
 
-      if (!name || !ACCOUNT_TYPES.includes(accountType) || !VALID_COA_CODE_RE.test(coaCode) || !openingBalance || !mdrRatePct) {
+      if (
+        !name ||
+        !ACCOUNT_TYPES.includes(accountType) ||
+        !VALID_COA_CODE_RE.test(coaCode) ||
+        !openingBalance ||
+        !mdrRatePct ||
+        !mdrMinAmount
+      ) {
         return NextResponse.json({ error: "Data akun keuangan tidak valid." }, { status: 400 });
       }
       const outletId = isUuid(body.outletId) ? body.outletId : null;
@@ -116,8 +124,8 @@ export async function POST(request: Request) {
       const data = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query<{ id: string }>(
           `INSERT INTO public.financial_accounts
-             (business_id, outlet_id, coa_code, name, account_type, account_number, bank_or_provider, mdr_rate_pct, current_balance, card_gradient_variant)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             (business_id, outlet_id, coa_code, name, account_type, account_number, bank_or_provider, mdr_rate_pct, mdr_min_amount, current_balance, card_gradient_variant)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
            RETURNING id`,
           [
             session.businessId,
@@ -128,6 +136,7 @@ export async function POST(request: Request) {
             strField(body.accountNumber, 80) || null,
             strField(body.bankOrProvider, 80) || null,
             mdrRatePct.toFixed(2),
+            mdrMinAmount.toFixed(2),
             openingBalance.toFixed(2),
             strField(body.cardGradientVariant, 40) || "lavender_orchid",
           ]
@@ -154,6 +163,29 @@ export async function POST(request: Request) {
         return { id: accountId };
       });
       return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (action === "update_account_mdr") {
+      const mdrRatePct = parseDecimal(body.mdrRatePct ?? 0, { max: new Decimal(50) });
+      const mdrMinAmount = parseDecimal(body.mdrMinAmount ?? 0);
+      if (!isUuid(body.accountId) || !mdrRatePct || !mdrMinAmount) {
+        return NextResponse.json(
+          { error: "accountId, MDR % (0-50), dan batas minimal MDR >= 0 wajib valid." },
+          { status: 400 }
+        );
+      }
+      const updated = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `UPDATE public.financial_accounts
+           SET mdr_rate_pct = $1, mdr_min_amount = $2
+           WHERE id = $3 AND business_id = $4
+           RETURNING id, name, mdr_rate_pct, mdr_min_amount`,
+          [mdrRatePct.toFixed(2), mdrMinAmount.toFixed(2), body.accountId, session.businessId]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (!updated) return NextResponse.json({ error: "Akun tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data: updated });
     }
 
     if (action === "transfer") {

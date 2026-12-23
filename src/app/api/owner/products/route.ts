@@ -488,6 +488,111 @@ export async function POST(request: Request) {
     }
   }
 
+  if (body.action === "quick_restock") {
+    const qtyAdd = parseDecimal(body.qtyAdd, { maxDecimals: 4, allowZero: false });
+    const unitCost =
+      body.unitCost !== undefined && body.unitCost !== null && body.unitCost !== ""
+        ? parseDecimal(body.unitCost, { maxDecimals: 4 })
+        : null;
+    if (!isUuid(body.productId) || !qtyAdd || (body.unitCost && !unitCost)) {
+      return NextResponse.json(
+        { error: "productId dan qtyAdd > 0 wajib diisi." },
+        { status: 400 }
+      );
+    }
+    try {
+      const data = await withUserDbContext(session.userId, async (client) => {
+        let outletId = isUuid(body.outletId)
+          ? body.outletId
+          : isUuid(session.outletId)
+          ? session.outletId
+          : null;
+        if (!outletId) {
+          const outRes = await client.query<{ id: string }>(
+            "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1",
+            [session.businessId]
+          );
+          outletId = outRes.rows[0]?.id ?? null;
+        }
+        if (!outletId) throw { code: "P0001", message: "Cabang aktif tidak ditemukan." };
+
+        const balRes = await client.query<{ id: string; qty_on_hand: string; avg_cost: string }>(
+          `SELECT id, qty_on_hand, avg_cost FROM public.inventory_balances
+           WHERE business_id = $1 AND outlet_id = $2 AND product_id = $3
+             AND COALESCE(variant_id, $4::uuid) = $4::uuid
+           FOR UPDATE`,
+          [session.businessId, outletId, body.productId, NIL_UUID]
+        );
+
+        let qtyAfter: Decimal;
+        let finalCost: Decimal;
+        if (balRes.rows[0]) {
+          const curQty = new Decimal(balRes.rows[0].qty_on_hand);
+          const curCost = new Decimal(balRes.rows[0].avg_cost);
+          qtyAfter = curQty.plus(qtyAdd);
+          if (unitCost && unitCost.gt(0) && qtyAfter.gt(0)) {
+            const effPrevQty = Decimal.max(0, curQty);
+            finalCost = effPrevQty
+              .times(curCost)
+              .plus(qtyAdd.times(unitCost))
+              .div(effPrevQty.plus(qtyAdd));
+          } else {
+            finalCost = curCost;
+          }
+          await client.query(
+            `UPDATE public.inventory_balances
+             SET qty_on_hand = $1,
+                 avg_cost = $2,
+                 last_purchase_cost = COALESCE($3, last_purchase_cost),
+                 negative_stock_flag = ($1 < 0)
+             WHERE id = $4`,
+            [
+              qtyAfter.toFixed(4),
+              finalCost.toFixed(4),
+              unitCost ? unitCost.toFixed(4) : null,
+              balRes.rows[0].id,
+            ]
+          );
+        } else {
+          qtyAfter = qtyAdd;
+          finalCost = unitCost ?? new Decimal(0);
+          await client.query(
+            `INSERT INTO public.inventory_balances
+               (business_id, outlet_id, product_id, qty_on_hand, avg_cost, last_purchase_cost)
+             VALUES ($1, $2, $3, $4, $5, $5)`,
+            [
+              session.businessId,
+              outletId,
+              body.productId,
+              qtyAfter.toFixed(4),
+              finalCost.toFixed(4),
+            ]
+          );
+        }
+
+        await client.query(
+          `INSERT INTO public.stock_movements
+             (business_id, outlet_id, product_id, movement_type, qty_change, qty_after, unit_cost, reference_type, notes, created_by)
+           VALUES ($1, $2, $3, 'adjustment_in', $4, $5, $6, 'quick_restock', $7, $8)`,
+          [
+            session.businessId,
+            outletId,
+            body.productId,
+            qtyAdd.toFixed(4),
+            qtyAfter.toFixed(4),
+            (unitCost ?? finalCost).toFixed(4),
+            strField(body.notes, 200) || "Stok masuk cepat (Quick Restock)",
+            session.userId,
+          ]
+        );
+        return { qtyAfter: qtyAfter.toNumber(), avgCost: finalCost.toNumber() };
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    } catch (err) {
+      return pgErrorResponse(err, "POST /api/owner/products quick_restock");
+    }
+  }
+
   // Import Produk Massal (CSV/Excel hingga 500 baris dalam 1 transaksi)
   if (body.action === "bulk_import") {
     const rawItems = Array.isArray(body.items) ? body.items : [];
