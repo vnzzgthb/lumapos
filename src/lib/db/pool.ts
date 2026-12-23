@@ -10,9 +10,10 @@ export function getDbPool(): Pool {
     }
     globalForPg.__lumaposPgPool = new Pool({
       connectionString,
-      max: 15,
+      max: Number(process.env.PG_POOL_MAX ?? 20),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
+      statement_timeout: 15_000,
     });
   }
   return globalForPg.__lumaposPgPool;

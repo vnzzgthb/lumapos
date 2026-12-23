@@ -12,6 +12,16 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ganti_password_kuat_disini}
       POSTGRES_DB: ${POSTGRES_DB:-lumapos_db}
       TZ: Asia/Jakarta
+    command:
+      - postgres
+      - -c
+      - shared_buffers=96MB
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=60
     volumes:
       - lumapos_pgdata:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro
@@ -23,7 +33,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 384M
 
   lumapos-web:
     build:
@@ -45,13 +55,14 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
+      NODE_OPTIONS: "--max-old-space-size=512"
       DATABASE_URL: postgresql://${POSTGRES_USER:-lumapos}:${POSTGRES_PASSWORD:-ganti_password_kuat_disini}@lumapos-db:5432/${POSTGRES_DB:-lumapos_db}
     volumes:
       - lumapos_uploads:/app/uploads
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: 768M
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/health"]
       interval: 30s

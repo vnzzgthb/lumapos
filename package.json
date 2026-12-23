@@ -6,7 +6,8 @@
     "dev": "next dev --turbopack -p 3200",
     "build": "next build",
     "start": "next start -p 3200",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "node --test scripts/test-pos-math.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.7",

@@ -194,10 +194,10 @@ export const lumaposApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  changeInitialPassword: (newPassword: string) =>
+  changeInitialPassword: (newPassword: string, currentPassword?: string) =>
     apiFetch<{ ok: boolean; destination: string }>("/api/auth/change-password", {
       method: "POST",
-      body: JSON.stringify({ newPassword }),
+      body: JSON.stringify({ newPassword, ...(currentPassword ? { currentPassword } : {}) }),
     }),
   getSuperAdminTenants: () => apiFetch("/api/superadmin/tenants"),
   upsertSuperAdminTenant: (payload: Record<string, unknown>) =>

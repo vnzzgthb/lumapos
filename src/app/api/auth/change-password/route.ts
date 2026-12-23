@@ -16,6 +16,7 @@ export async function POST(request: Request) {
   }
 
   const body = await readJson(request);
+  const currentPassword = typeof body?.currentPassword === "string" ? body.currentPassword : "";
   const newPassword = typeof body?.newPassword === "string" ? body.newPassword : "";
   if (
     newPassword.length < 8 ||
@@ -30,6 +31,45 @@ export async function POST(request: Request) {
   }
 
   try {
+    // Jika bukan login pertama paksa (must_change_password = FALSE), wajib verifikasi password/PIN lama
+    const userCheck = await dbQuery<{
+      must_change_password: boolean;
+      has_pass: boolean;
+      pass_ok: boolean;
+      pin_ok: boolean;
+    }>(
+      `SELECT
+         COALESCE(u.must_change_password, FALSE) AS must_change_password,
+         (u.password_hash IS NOT NULL) AS has_pass,
+         (u.password_hash IS NOT NULL AND u.password_hash = crypt($2, u.password_hash)) AS pass_ok,
+         EXISTS (
+           SELECT 1 FROM public.staff_memberships sm
+           WHERE sm.user_id = u.id
+             AND sm.pin_hash IS NOT NULL
+             AND sm.pin_hash = crypt($2, sm.pin_hash)
+         ) AS pin_ok
+       FROM public.app_users u
+       WHERE u.id = $1
+       LIMIT 1`,
+      [session.userId, currentPassword]
+    );
+    const uRow = userCheck.rows[0];
+    if (uRow && !uRow.must_change_password) {
+      if (!currentPassword) {
+        return NextResponse.json(
+          { error: "Masukkan password / PIN saat ini untuk keamanan verifikasi." },
+          { status: 400 }
+        );
+      }
+      const verified = uRow.has_pass ? uRow.pass_ok : uRow.pin_ok;
+      if (!verified) {
+        return NextResponse.json(
+          { error: "Password / PIN saat ini salah." },
+          { status: 400 }
+        );
+      }
+    }
+
     await dbQuery(
       `UPDATE public.app_users
        SET password_hash = crypt($1, gen_salt('bf', 10)),

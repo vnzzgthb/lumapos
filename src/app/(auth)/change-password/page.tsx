@@ -1,21 +1,38 @@
 'use client';
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { ShieldCheck, Lock, Eye, EyeOff, AlertTriangle, LogOut, ArrowRight } from "lucide-react";
+import { ShieldCheck, Lock, Eye, EyeOff, AlertTriangle, LogOut, ArrowRight, ArrowLeft } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
 import { SILKY_EASE } from "@/lib/motion/presets";
 
 export default function ChangePasswordPage() {
+  const [mustChange, setMustChange] = useState(true);
+  const [backPath, setBackPath] = useState("/owner");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    void lumaposApi
+      .getMe()
+      .then((me) => {
+        setMustChange(Boolean(me.mustChangePassword));
+        setBackPath(["owner", "co_owner_finance"].includes(me.role) ? "/owner" : "/pos");
+      })
+      .catch(() => {});
+  }, []);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!mustChange && !currentPassword.trim()) {
+      setErrorMsg("Masukkan password / PIN saat ini terlebih dahulu.");
+      return;
+    }
     if (
       newPassword.length < 8 ||
       newPassword.length > 72 ||
@@ -32,7 +49,10 @@ export default function ChangePasswordPage() {
 
     setBusy(true);
     try {
-      const res = await lumaposApi.changeInitialPassword(newPassword);
+      const res = await lumaposApi.changeInitialPassword(
+        newPassword,
+        mustChange ? undefined : currentPassword
+      );
       window.location.assign(res.destination || "/onboarding");
     } catch (err) {
       setErrorMsg((err as Error).message || "Gagal memperbarui password.");
@@ -63,10 +83,12 @@ export default function ChangePasswordPage() {
           </div>
           <div>
             <h1 className="text-lg font-bold tracking-tight text-ink-primary">
-              Buat Password Pribadi Baru
+              {mustChange ? "Buat Password Pribadi Baru" : "Ganti Password Akun"}
             </h1>
             <p className="text-xs text-ink-secondary">
-              Wajib pada login pertama demi privasi &amp; keamanan akun usaha Anda
+              {mustChange
+                ? "Wajib pada login pertama demi privasi & keamanan akun usaha Anda"
+                : "Masukkan password / PIN saat ini sebelum menyimpan password baru"}
             </p>
           </div>
         </div>
@@ -79,6 +101,22 @@ export default function ChangePasswordPage() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          {!mustChange && (
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                Password / PIN Saat Ini
+              </label>
+              <input
+                type={showPass ? "text" : "password"}
+                required
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Masukkan password atau PIN 6 digit saat ini"
+                className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs font-medium text-ink-primary focus:border-accent-violet focus:outline-none"
+              />
+            </div>
+          )}
           <div>
             <label className="mb-1 block text-xs font-semibold text-ink-secondary">
               Password Baru (Min. 8 karakter, huruf &amp; angka)
@@ -139,6 +177,16 @@ export default function ChangePasswordPage() {
             <span>{busy ? "Menyimpan..." : "Simpan Password & Lanjutkan"}</span>
             <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
           </button>
+          {!mustChange && (
+            <button
+              type="button"
+              onClick={() => window.location.assign(backPath)}
+              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-control border border-pastel-lavender/70 bg-white text-xs font-semibold text-ink-secondary hover:text-ink-primary"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Batal &amp; Kembali</span>
+            </button>
+          )}
         </form>
 
         <button
