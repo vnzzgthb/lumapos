@@ -4,6 +4,7 @@ import { withUserDbContext } from "@/lib/db/pool";
 import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
 import {
   isUuid,
+  markSessionRevoked,
   parseDecimal,
   pgErrorResponse,
   readJson,
@@ -335,6 +336,79 @@ export async function POST(request: Request) {
       });
       if (!data) return NextResponse.json({ error: "Pegawai tidak ditemukan." }, { status: 404 });
       return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (body.action === "delete_staff") {
+      if (session.role !== "owner") {
+        return NextResponse.json(
+          { error: "Hanya Admin Utama (Owner) yang dapat menghapus akun pegawai." },
+          { status: 403 }
+        );
+      }
+      if (!isUuid(body.membershipId)) {
+        return NextResponse.json({ error: "membershipId wajib valid." }, { status: 400 });
+      }
+      const deleted = await withUserDbContext(session.userId, async (client) => {
+        const memRes = await client.query<{ id: string; user_id: string; role: string }>(
+          `SELECT id, user_id, role::text AS role
+           FROM public.staff_memberships
+           WHERE id = $1 AND business_id = $2
+           LIMIT 1`,
+          [body.membershipId, session.businessId]
+        );
+        const mem = memRes.rows[0];
+        if (!mem) return null;
+        if (mem.role === "owner" || mem.user_id === session.userId) {
+          throw { code: "P0001", message: "Akun Admin Utama (Owner) tidak dapat dihapus." };
+        }
+
+        // 1. Cabut semua sesi aktif pegawai ini (Kill Switch instan)
+        const revoked = await client.query<{ id: string }>(
+          `UPDATE public.active_sessions
+           SET is_revoked = TRUE, revoked_by = $1, revoked_at = NOW()
+           WHERE business_id = $2 AND user_id = $3 AND is_revoked = FALSE
+           RETURNING id`,
+          [session.userId, session.businessId, mem.user_id]
+        );
+        for (const r of revoked.rows) {
+          markSessionRevoked(r.id);
+        }
+
+        // 2. Hapus keanggotaan pegawai dari bisnis ini
+        await client.query(
+          "DELETE FROM public.staff_memberships WHERE id = $1 AND business_id = $2",
+          [mem.id, session.businessId]
+        );
+
+        // 3. Jika user tidak punya riwayat transaksi/shift & tidak terdaftar di usaha lain, hapus permanen;
+        //    jika punya riwayat, arsipkan email agar username lama bebas dipakai lagi tanpa merusak FK riwayat.
+        const refCheck = await client.query<{ has_refs: boolean }>(
+          `SELECT (
+             EXISTS (SELECT 1 FROM public.staff_memberships WHERE user_id = $1)
+             OR EXISTS (SELECT 1 FROM public.businesses WHERE owner_user_id = $1)
+             OR EXISTS (SELECT 1 FROM public.orders WHERE cashier_id = $1)
+             OR EXISTS (SELECT 1 FROM public.cashier_shifts WHERE cashier_id = $1)
+             OR EXISTS (SELECT 1 FROM public.journal_entries WHERE created_by = $1)
+           ) AS has_refs`,
+          [mem.user_id]
+        );
+        if (!refCheck.rows[0]?.has_refs) {
+          await client.query("DELETE FROM public.app_users WHERE id = $1", [mem.user_id]);
+        } else {
+          await client.query(
+            `UPDATE public.app_users
+             SET email = $1, password_hash = NULL, updated_at = NOW()
+             WHERE id = $2`,
+            [`deleted.${mem.user_id.slice(0, 8)}.${Date.now()}@archived.lumapos.local`, mem.user_id]
+          );
+        }
+
+        return { id: mem.id, userId: mem.user_id };
+      });
+      if (!deleted) {
+        return NextResponse.json({ error: "Akun pegawai tidak ditemukan." }, { status: 404 });
+      }
+      return NextResponse.json({ data: deleted });
     }
 
     if (body.action === "delete_payroll_adjustment") {

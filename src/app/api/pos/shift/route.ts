@@ -49,6 +49,14 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: "Action tidak dikenali" }, { status: 400 });
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 400 });
+    const pgCode = (err as { code?: string })?.code;
+    const msg = (err as Error).message || "Gagal memproses shift kasir.";
+    if (pgCode === "23505" || msg.includes("idx_single_open_shift_per_cashier")) {
+      return NextResponse.json(
+        { error: "Shift Anda pada cabang ini masih terbuka. Muat ulang halaman atau tutup shift aktif terlebih dahulu." },
+        { status: 409 }
+      );
+    }
+    return NextResponse.json({ error: msg }, { status: 400 });
   }
 }

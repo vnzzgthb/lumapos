@@ -695,8 +695,8 @@ CREATE TABLE public.cashier_shifts (
   closed_at TIMESTAMPTZ
 );
 CREATE INDEX idx_shifts_outlet_status ON public.cashier_shifts (outlet_id, status, opened_at DESC);
--- Jamin 1 kasir hanya memiliki 1 shift aktif pada satu waktu
-CREATE UNIQUE INDEX idx_single_open_shift_per_cashier ON public.cashier_shifts (cashier_id) WHERE status = 'open';
+-- Jamin 1 kasir hanya memiliki 1 shift aktif per cabang pada satu waktu
+CREATE UNIQUE INDEX idx_single_open_shift_per_cashier ON public.cashier_shifts (cashier_id, outlet_id) WHERE status = 'open';
 
 -- 34. shift_cash_logs (Petty Cash In/Out & Cash Drop)
 CREATE TABLE public.shift_cash_logs (

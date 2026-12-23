@@ -695,3 +695,9 @@ WHERE NOT EXISTS (
   SELECT 1 FROM public.financial_accounts fa
   WHERE fa.business_id = o.business_id AND fa.outlet_id = o.id AND fa.account_type = 'bank'
 );
+
+-- 7. Izinkan 1 user (mis. Owner) membuka 1 shift aktif per cabang (bukan 1 global lintas cabang)
+DROP INDEX IF EXISTS public.idx_single_open_shift_per_cashier;
+CREATE UNIQUE INDEX idx_single_open_shift_per_cashier
+  ON public.cashier_shifts (cashier_id, outlet_id)
+  WHERE status = 'open';

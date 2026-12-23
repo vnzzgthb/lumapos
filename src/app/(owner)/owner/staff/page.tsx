@@ -183,6 +183,7 @@ export default function OwnerStaffPage() {
   // Modal Reset PIN Pegawai & Ubah Password Admin Utama
   const [resetTarget, setResetTarget] = useState<StaffMember | null>(null);
   const [resetPinValue, setResetPinValue] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<StaffMember | null>(null);
   const [ownerPassModal, setOwnerPassModal] = useState(false);
   const [newOwnerPass, setNewOwnerPass] = useState("");
   const [confirmOwnerPass, setConfirmOwnerPass] = useState("");
@@ -362,6 +363,34 @@ export default function OwnerStaffPage() {
       setResetPinValue("");
     } catch (err) {
       setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteStaff = async () => {
+    if (!deleteTarget) return;
+    setErrorMsg(null);
+    if (demoMode) {
+      setDeleteTarget(null);
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.mutateOwnerStaff({
+        action: "delete_staff",
+        membershipId: deleteTarget.id,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-staff"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-security"] }),
+      ]);
+      setFeedback(
+        `Akun pegawai "${deleteTarget.fullName}" berhasil dihapus. Sesi aktif dicabut & username kembali tersedia.`
+      );
+      setDeleteTarget(null);
+    } catch (err) {
+      setErrorMsg((err as Error).message || "Gagal menghapus akun pegawai.");
     } finally {
       setBusy(false);
     }
@@ -1025,27 +1054,38 @@ export default function OwnerStaffPage() {
                       )}
 
                       {st.role !== "owner" && (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleStaffActive(st)}
-                          className={`inline-flex h-8 items-center gap-1.5 rounded-control px-3 text-[11px] font-bold transition ${
-                            st.isActive
-                              ? "bg-semantic-upBg text-semantic-up hover:bg-semantic-downBg hover:text-semantic-down"
-                              : "bg-semantic-downBg text-semantic-down"
-                          }`}
-                        >
-                          {st.isActive ? (
-                            <>
-                              <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
-                              <span>Aktif</span>
-                            </>
-                          ) : (
-                            <>
-                              <Ban className="h-3.5 w-3.5" strokeWidth={2} />
-                              <span>Nonaktif</span>
-                            </>
-                          )}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStaffActive(st)}
+                            className={`inline-flex h-8 items-center gap-1.5 rounded-control px-3 text-[11px] font-bold transition ${
+                              st.isActive
+                                ? "bg-semantic-upBg text-semantic-up hover:bg-semantic-downBg hover:text-semantic-down"
+                                : "bg-semantic-downBg text-semantic-down"
+                            }`}
+                          >
+                            {st.isActive ? (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                                <span>Aktif</span>
+                              </>
+                            ) : (
+                              <>
+                                <Ban className="h-3.5 w-3.5" strokeWidth={2} />
+                                <span>Nonaktif</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(st)}
+                            title={`Hapus akun ${st.fullName}`}
+                            className="inline-flex h-8 items-center gap-1 rounded-control border border-semantic-down/25 bg-white px-2.5 text-[11px] font-bold text-semantic-down transition hover:bg-semantic-downBg"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            <span>Hapus</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -2124,6 +2164,61 @@ export default function OwnerStaffPage() {
                 alt={`Selfie ${selfiePreview.name}`}
                 className="max-h-80 w-full rounded-2xl border border-pastel-lilac object-cover"
               />
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {/* Modal Konfirmasi Hapus Akun Pegawai */}
+      <AnimatePresence>
+        {deleteTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/35 p-4 backdrop-blur-sm"
+            onClick={() => setDeleteTarget(null)}
+          >
+            <motion.div
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              onClick={(e) => e.stopPropagation()}
+              className="glass-card w-full max-w-sm rounded-card p-5"
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-sm font-bold text-semantic-down">Hapus Akun Pegawai?</h2>
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary hover:text-ink-primary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                Akun <strong className="text-ink-primary">{deleteTarget.fullName}</strong> (
+                <span className="font-mono">{deleteTarget.email}</span>) akan dihapus dari daftar
+                pegawai, semua sesi loginnya langsung dicabut, dan kuota kasir Anda akan bertambah
+                kembali. Riwayat transaksi &amp; shift lama tetap tersimpan aman.
+              </p>
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  className="h-10 flex-1 rounded-control border border-pastel-lavender bg-white text-xs font-semibold text-ink-secondary hover:text-ink-primary"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleDeleteStaff()}
+                  className="h-10 flex-1 rounded-control bg-semantic-down text-xs font-bold text-white shadow-sm hover:opacity-90 disabled:opacity-55"
+                >
+                  {busy ? "Menghapus..." : "Ya, Hapus Akun"}
+                </button>
+              </div>
             </motion.div>
           </motion.div>
         )}
