@@ -112,9 +112,9 @@ NEXT_PUBLIC_ADMIN_WHATSAPP=6281200000000
 NEXT_PUBLIC_SITE_URL=https://pos.domain-anda.com
 NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false
 
-# Khusus Traefik (sesuaikan dengan nama network & certresolver Traefik di VPS Anda)
+# Khusus Traefik (cek nama network Traefik via `docker network ls`, umumnya `traefik_default`)
 TRAEFIK_DOMAIN=pos.domain-anda.com
-TRAEFIK_NETWORK=traefik
+TRAEFIK_NETWORK=traefik_default
 TRAEFIK_ENTRYPOINT=websecure
 TRAEFIK_CERTRESOLVER=letsencrypt
 ```

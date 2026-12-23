@@ -9,7 +9,7 @@ services:
       - traefik_proxy
     labels:
       - "traefik.enable=true"
-      - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik}"
+      - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik_default}"
       - "traefik.http.routers.lumapos.rule=Host(`${TRAEFIK_DOMAIN:-pos.domain-anda.com}`)"
       - "traefik.http.routers.lumapos.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
       - "traefik.http.routers.lumapos.tls=true"
@@ -21,4 +21,4 @@ services:
 networks:
   traefik_proxy:
     external: true
-    name: ${TRAEFIK_NETWORK:-traefik}
+    name: ${TRAEFIK_NETWORK:-traefik_default}
