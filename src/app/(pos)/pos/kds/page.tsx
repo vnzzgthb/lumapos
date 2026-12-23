@@ -16,14 +16,19 @@ export default function PosKdsPage() {
 
   const tickets: KdsTicket[] = useMemo(() => {
     if (demoMode) return demoTickets;
+    const isKitchenChannel = (t: string) =>
+      ["dine_in", "takeaway", "ojol", "delivery"].includes(t);
     return (ops?.orders ?? [])
-      .filter(
-        (o) =>
-          o.status === "completed" &&
-          ["dine_in", "ojol", "takeaway", "delivery"].includes(o.order_type)
-      )
+      .filter((o) => o.status === "completed")
       .map((o) => {
-        const isBar = o.items.some((it) => it.kitchen_station?.toLowerCase() === "bar");
+        const kdsItems = o.items.filter((it) => {
+          const st = it.kitchen_station?.toLowerCase();
+          if (st === "none") return false;
+          if (st === "kitchen" || st === "bar") return true;
+          return isKitchenChannel(o.order_type);
+        });
+        if (kdsItems.length === 0) return null;
+        const isBar = kdsItems.some((it) => it.kitchen_station?.toLowerCase() === "bar");
         const mins = Math.max(
           0,
           Math.floor((Date.now() - new Date(o.created_at).getTime()) / 60_000)
@@ -33,21 +38,19 @@ export default function PosKdsPage() {
           invoiceNumber: o.invoice_number,
           tableOrChannel: o.table_number ? `Meja ${o.table_number}` : o.order_type.toUpperCase(),
           station: isBar ? "Bar" : "Dapur",
-          items:
-            o.items.length > 0
-              ? o.items.map((it) => {
-                  const suffix = [it.variant, it.unit_short].filter(Boolean).join(" • ");
-                  return {
-                    name: suffix ? `${it.name} (${suffix})` : it.name,
-                    qty: Number(it.qty),
-                    notes: it.kitchen_notes ?? undefined,
-                  };
-                })
-              : [{ name: o.invoice_number, qty: 1 }],
+          items: kdsItems.map((it) => {
+            const suffix = [it.variant, it.unit_short].filter(Boolean).join(" • ");
+            return {
+              name: suffix ? `${it.name} (${suffix})` : it.name,
+              qty: Number(it.qty),
+              notes: it.kitchen_notes ?? undefined,
+            };
+          }),
           status: o.kds_status ?? "queued",
           minutesAgo: mins,
-        };
-      });
+        } as KdsTicket;
+      })
+      .filter((t): t is KdsTicket => t !== null);
   }, [demoMode, demoTickets, ops?.orders]);
 
   const visible = tickets.filter(

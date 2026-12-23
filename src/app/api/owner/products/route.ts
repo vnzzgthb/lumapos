@@ -423,11 +423,17 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
-  // Kelola Kategori Manual (Tambah / Update Warna / Hapus)
+  // Kelola Kategori Manual (Tambah / Update Warna & Stasiun KDS / Hapus)
   if (body.action === "create_category") {
     const catName = strField(body.name, 80);
     const rawColor = typeof body.colorToken === "string" ? body.colorToken.toUpperCase() : "#C8A8E9";
     const colorToken = PASTEL_CATEGORY_COLORS.has(rawColor) ? rawColor : "#C8A8E9";
+    const kitchenStation =
+      body.kitchenStation === "bar" ||
+      body.kitchenStation === "none" ||
+      body.kitchenStation === "kitchen"
+        ? body.kitchenStation
+        : "kitchen";
     if (!catName) {
       return NextResponse.json({ error: "Nama kategori wajib diisi." }, { status: 400 });
     }
@@ -439,16 +445,19 @@ export async function POST(request: Request) {
         );
         if (found.rows[0]) {
           const upd = await client.query(
-            `UPDATE public.categories SET name = $1, color_token = $2, is_active = TRUE
-             WHERE id = $3 AND business_id = $4 RETURNING id, name, color_token`,
-            [catName, colorToken, found.rows[0].id, session.businessId]
+            `UPDATE public.categories
+             SET name = $1, color_token = $2, kitchen_station = $3, is_active = TRUE
+             WHERE id = $4 AND business_id = $5
+             RETURNING id, name, color_token, kitchen_station`,
+            [catName, colorToken, kitchenStation, found.rows[0].id, session.businessId]
           );
           return upd.rows[0];
         }
         const ins = await client.query(
-          `INSERT INTO public.categories (business_id, name, color_token)
-           VALUES ($1, $2, $3) RETURNING id, name, color_token`,
-          [session.businessId, catName, colorToken]
+          `INSERT INTO public.categories (business_id, name, color_token, kitchen_station)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id, name, color_token, kitchen_station`,
+          [session.businessId, catName, colorToken, kitchenStation]
         );
         return ins.rows[0];
       });

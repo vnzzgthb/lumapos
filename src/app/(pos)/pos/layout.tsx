@@ -136,13 +136,20 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
                     : pathname.startsWith(item.href);
                 const badgeCount =
                   item.href === "/pos/kds"
-                    ? (ops?.orders ?? []).filter(
-                        (o) =>
-                          o.status !== "voided" &&
-                          ["dine_in", "ojol", "takeaway", "delivery"].includes(o.order_type) &&
-                          Boolean(o.kds_status) &&
-                          o.kds_status !== "served"
-                      ).length
+                    ? (ops?.orders ?? []).filter((o) => {
+                        if (o.status === "voided" || !o.kds_status || o.kds_status === "served") {
+                          return false;
+                        }
+                        const isKitchenChan = ["dine_in", "takeaway", "ojol", "delivery"].includes(
+                          o.order_type
+                        );
+                        return o.items.some((it) => {
+                          const st = it.kitchen_station?.toLowerCase();
+                          if (st === "none") return false;
+                          if (st === "kitchen" || st === "bar") return true;
+                          return isKitchenChan;
+                        });
+                      }).length
                     : item.href === "/pos/jobs"
                     ? (ops?.jobs ?? []).filter(
                         (j) => j.status === "queued" || j.status === "in_progress"

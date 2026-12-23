@@ -18,7 +18,7 @@ export interface ShiftCashLog {
 export interface ShiftOrderRecord {
   id: string;
   invoiceNumber: string;
-  orderType: "retail" | "dine_in" | "ojol" | "service";
+  orderType: "retail" | "dine_in" | "takeaway" | "ojol" | "service";
   paymentMethod: "cash" | "qris" | "bank_transfer" | "kasbon";
   itemsSummary: string;
   itemCount: number;

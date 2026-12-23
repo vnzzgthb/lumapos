@@ -110,7 +110,7 @@ export interface LivePosOrderRow {
     unit_price: string | number;
     line_total: string | number;
     kitchen_notes: string | null;
-    kitchen_station: string;
+    kitchen_station: string | null;
   }[];
   pending_void: {
     id: string;

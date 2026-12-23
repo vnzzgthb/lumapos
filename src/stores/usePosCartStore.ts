@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { createScopedStorage } from "@/lib/storage/tenantStorage";
 
-export type PosOrderType = "retail" | "dine_in" | "ojol" | "service";
+export type PosOrderType = "retail" | "dine_in" | "takeaway" | "ojol" | "service";
 
 export interface CartItem {
   id: string;

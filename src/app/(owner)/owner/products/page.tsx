@@ -93,7 +93,12 @@ interface OwnerProductItem {
 }
 
 interface LiveProductsPayload {
-  categories?: { id: string; name: string; color_token: string | null }[];
+  categories?: {
+    id: string;
+    name: string;
+    color_token: string | null;
+    kitchen_station?: string | null;
+  }[];
   products: {
     id: string;
     sku: string;
@@ -225,13 +230,14 @@ export default function OwnerProductsPage() {
   const [catModalOpen, setCatModalOpen] = useState(false);
   const [newCatName, setNewCatName] = useState("");
   const [newCatColor, setNewCatColor] = useState("#C8A8E9");
+  const [newCatStation, setNewCatStation] = useState<"kitchen" | "bar" | "none">("kitchen");
   const [demoCategories, setDemoCategories] = useState<
-    { id: string; name: string; color: string }[]
+    { id: string; name: string; color: string; kitchenStation: "kitchen" | "bar" | "none" }[]
   >([
-    { id: "cat-1", name: "Minuman", color: "#C3C7F4" },
-    { id: "cat-2", name: "Makanan", color: "#F6BCBA" },
-    { id: "cat-3", name: "Grosir", color: "#C8A8E9" },
-    { id: "cat-4", name: "Jasa", color: "#E3AADD" },
+    { id: "cat-1", name: "Minuman", color: "#C3C7F4", kitchenStation: "bar" },
+    { id: "cat-2", name: "Makanan", color: "#F6BCBA", kitchenStation: "kitchen" },
+    { id: "cat-3", name: "Grosir", color: "#C8A8E9", kitchenStation: "none" },
+    { id: "cat-4", name: "Jasa", color: "#E3AADD", kitchenStation: "none" },
   ]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -505,6 +511,9 @@ export default function OwnerProductsPage() {
       id: c.id,
       name: c.name,
       color: c.color_token || "#C8A8E9",
+      kitchenStation: (c.kitchen_station === "bar" || c.kitchen_station === "none"
+        ? c.kitchen_station
+        : "kitchen") as "kitchen" | "bar" | "none",
     }));
   }, [demoMode, demoCategories, productsQuery.data?.categories]);
 
@@ -519,10 +528,18 @@ export default function OwnerProductsPage() {
         return exists
           ? prev.map((c) =>
               c.name.toLowerCase() === clean.toLowerCase()
-                ? { ...c, name: clean, color: newCatColor }
+                ? { ...c, name: clean, color: newCatColor, kitchenStation: newCatStation }
                 : c
             )
-          : [...prev, { id: `cat-${Date.now()}`, name: clean, color: newCatColor }];
+          : [
+              ...prev,
+              {
+                id: `cat-${Date.now()}`,
+                name: clean,
+                color: newCatColor,
+                kitchenStation: newCatStation,
+              },
+            ];
       });
       setNewCatName("");
       setFeedback(`Kategori "${clean}" tersimpan.`);
@@ -534,6 +551,7 @@ export default function OwnerProductsPage() {
         action: "create_category",
         name: clean,
         colorToken: newCatColor,
+        kitchenStation: newCatStation,
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
@@ -1072,6 +1090,22 @@ export default function OwnerProductsPage() {
                     })}
                   </div>
                 </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-ink-secondary">
+                    Tujuan KDS Dapur:
+                  </span>
+                  <select
+                    value={newCatStation}
+                    onChange={(e) =>
+                      setNewCatStation(e.target.value as "kitchen" | "bar" | "none")
+                    }
+                    className="h-8 rounded-control border border-pastel-lilac bg-white px-2.5 text-[11px] font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
+                  >
+                    <option value="kitchen">Dapur (Masuk KDS Dapur)</option>
+                    <option value="bar">Bar (Masuk KDS Bar)</option>
+                    <option value="none">Non-Dapur / Barang Mati (Lewati KDS)</option>
+                  </select>
+                </div>
                 <button
                   type="submit"
                   disabled={busy}
@@ -1097,15 +1131,31 @@ export default function OwnerProductsPage() {
                         onClick={() => {
                           setNewCatName(cat.name);
                           setNewCatColor(cat.color);
+                          setNewCatStation(cat.kitchenStation);
                         }}
                         className="flex items-center gap-2 text-xs font-semibold text-ink-primary"
-                        title="Klik untuk ubah warna kategori"
+                        title="Klik untuk ubah warna & stasiun KDS kategori"
                       >
                         <span
                           className="h-3.5 w-3.5 rounded-full border border-ink-primary/15"
                           style={{ backgroundColor: cat.color }}
                         />
                         <span>{cat.name}</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                            cat.kitchenStation === "none"
+                              ? "bg-pastel-rose/60 text-ink-secondary"
+                              : cat.kitchenStation === "bar"
+                              ? "bg-pastel-periwinkle/35 text-accent-periwinkle"
+                              : "bg-pastel-lilac text-accent-violet"
+                          }`}
+                        >
+                          {cat.kitchenStation === "none"
+                            ? "Non-Dapur"
+                            : cat.kitchenStation === "bar"
+                            ? "Bar"
+                            : "Dapur"}
+                        </span>
                       </button>
                       <button
                         type="button"

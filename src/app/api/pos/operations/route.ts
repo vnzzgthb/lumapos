@@ -144,7 +144,7 @@ export async function GET(request: Request) {
                         'unit_price', oi.unit_price,
                         'line_total', oi.line_total,
                         'kitchen_notes', oi.kitchen_notes,
-                        'kitchen_station', COALESCE(c.kitchen_station, 'kitchen')
+                        'kitchen_station', c.kitchen_station
                       ))
                       FROM public.order_items oi
                       LEFT JOIN public.products p ON p.id = oi.product_id

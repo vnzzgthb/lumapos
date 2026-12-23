@@ -55,6 +55,7 @@ const PASTEL_ACCENTS = ["#F4E7F8", "#C3C7F4", "#F2DDDC", "#F6BCBA", "#E3AADD", "
 const ORDER_TYPES: { id: PosOrderType; label: string }[] = [
   { id: "retail", label: "Ritel" },
   { id: "dine_in", label: "Dine-In" },
+  { id: "takeaway", label: "Takeaway" },
   { id: "ojol", label: "Ojol" },
   { id: "service", label: "Jasa" },
 ];
@@ -269,7 +270,7 @@ export default function PosCashierPage() {
     }
     const allowed = ORDER_TYPES.filter((t) => {
       if (t.id === "retail") return modes.includes("retail");
-      if (t.id === "dine_in" || t.id === "ojol") return modes.includes("fnb");
+      if (t.id === "dine_in" || t.id === "takeaway" || t.id === "ojol") return modes.includes("fnb");
       if (t.id === "service") return modes.includes("service");
       return true;
     });

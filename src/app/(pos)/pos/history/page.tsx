@@ -42,7 +42,10 @@ export default function PosHistoryPage() {
           ? "void_pending"
           : "completed";
       const mappedOrderType: ShiftOrderRecord["orderType"] =
-        o.order_type === "dine_in" || o.order_type === "ojol" || o.order_type === "service"
+        o.order_type === "dine_in" ||
+        o.order_type === "takeaway" ||
+        o.order_type === "ojol" ||
+        o.order_type === "service"
           ? o.order_type
           : "retail";
       const formatMethod = (raw: string) =>
