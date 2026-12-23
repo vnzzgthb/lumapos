@@ -268,6 +268,7 @@ export default function OwnerFinancePage() {
       queryClient.invalidateQueries({ queryKey: ["owner-finance"] }),
       queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
       queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
+      queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
     ]);
   };
 

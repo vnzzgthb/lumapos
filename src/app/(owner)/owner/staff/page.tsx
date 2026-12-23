@@ -656,7 +656,12 @@ export default function OwnerStaffPage() {
         taxInclusive: false,
         enabledModes: ["retail", "fnb"],
       });
-      await queryClient.invalidateQueries({ queryKey: ["owner-staff"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-staff"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-staff-outlets"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-finance"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
+      ]);
       setOutletModalOpen(false);
       setNewOutletName("");
       setNewOutletCode("");

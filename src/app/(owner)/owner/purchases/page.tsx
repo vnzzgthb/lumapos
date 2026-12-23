@@ -84,9 +84,9 @@ export default function OwnerPurchasesPage() {
   });
 
   const financeQuery = useQuery({
-    queryKey: ["owner-finance"],
+    queryKey: ["owner-finance", selectedOutletId],
     queryFn: () =>
-      lumaposApi.getOwnerFinance() as Promise<{
+      lumaposApi.getOwnerFinance(selectedOutletId || undefined) as Promise<{
         accounts: { id: string; account_type: string }[];
       }>,
     enabled: !demoMode && Boolean(me?.businessId),

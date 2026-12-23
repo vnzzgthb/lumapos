@@ -1160,7 +1160,11 @@ export default function PosCashierPage() {
                   <select
                     aria-label="Pindah Cabang Kasir"
                     value={selectedOutletId || effectiveOutletId || ""}
-                    onChange={(e) => setSelectedOutletId(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedOutletId(e.target.value);
+                      clearCart();
+                      setSelectedTableNumber("");
+                    }}
                     className="bg-transparent text-[11px] font-bold text-ink-primary focus:outline-none"
                   >
                     {switchableOutlets.map((o) => (
