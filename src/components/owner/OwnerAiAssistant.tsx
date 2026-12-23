@@ -46,6 +46,7 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [aiMode, setAiMode] = useState<"gemini" | "local">("local");
+  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -93,6 +94,7 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
       const json = (await res.json()) as {
         data?: {
           mode: "gemini" | "local";
+          fallbackReason?: string | null;
           reply: string;
           diagnostics: DiagnosticsSummary;
         };
@@ -102,6 +104,7 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
         throw new Error(json.error || "Gagal menghubungi asisten audit.");
       }
       setAiMode(json.data.mode);
+      setFallbackReason(json.data.fallbackReason ?? null);
       setDiagnostics(json.data.diagnostics);
       setMessages((prev) => [
         ...prev,
@@ -165,7 +168,9 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
                   <p className="text-xs font-bold text-ink-primary">Asisten Audit LumaPOS</p>
                   <p className="text-[10px] font-semibold text-ink-secondary">
                     {aiMode === "gemini"
-                      ? "Gemini AI + Audit PostgreSQL Live"
+                      ? "Gemini AI Live + Audit PostgreSQL"
+                      : fallbackReason
+                      ? `Mode Lokal (${fallbackReason})`
                       : "Mesin Audit PostgreSQL Otomatis (Read-Only)"}
                   </p>
                 </div>

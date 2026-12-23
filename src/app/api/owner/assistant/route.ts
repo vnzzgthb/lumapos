@@ -163,61 +163,83 @@ async function askGeminiWithAudit(
   question: string,
   history: { role: "user" | "assistant"; content: string }[],
   snap: AuditSnapshot
-): Promise<string | null> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
+): Promise<{ text: string | null; reason?: string }> {
+  const rawKey = (process.env.GEMINI_API_KEY ?? "").trim().replace(/^["']|["']$/g, "");
+  if (!rawKey) {
+    return { text: null, reason: "GEMINI_API_KEY belum terbaca di container" };
+  }
 
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const primaryModel = (process.env.GEMINI_MODEL ?? "gemini-2.5-flash")
+    .trim()
+    .replace(/^["']|["']$/g, "");
+  const modelsToTry = Array.from(
+    new Set([primaryModel, "gemini-2.5-flash", "gemini-2.0-flash"])
+  );
 
   const systemText = [
-    "Anda adalah Asisten Audit & Bantuan resmi LumaPOS (aplikasi POS & Akuntansi UMKM SAK EMKM).",
-    "Jawab dalam bahasa Indonesia yang jelas, ringkas, profesional, tanpa emoji, dan langsung ke inti.",
-    "WAJIB hanya menggunakan angka dari DATA AUDIT REAL-TIME di bawah ini; jangan pernah mengarang angka atau transaksi.",
-    "Jika ditemukan bug/anomali (misal jurnal tidak seimbang, stok minus, atau selisih kas), jelaskan kemungkinan penyebab dan langkah perbaikannya di menu LumaPOS.",
-    `DATA AUDIT REAL-TIME TENANT:\n${JSON.stringify(snap)}`,
+    "Anda adalah Asisten AI & Konsultan Audit resmi LumaPOS untuk pemilik UMKM.",
+    "Berbicaralah secara alami, ramah, jelas, dan interaktif dalam bahasa Indonesia (tanpa emoji), layaknya asisten pribadi yang cerdas.",
+    "Anda boleh menjawab pertanyaan bebas seputar bisnis UMKM, cara pakai LumaPOS, strategi harga/stok, serta menganalisis data usaha pengguna.",
+    "Jika pengguna menanyakan angka/kondisi usahanya, WAJIB merujuk hanya pada DATA AUDIT REAL-TIME di bawah ini dan jangan mengarang angka.",
+    `DATA AUDIT REAL-TIME USAHA PENGGUNA:\n${JSON.stringify(snap)}`,
   ].join("\n");
 
   const contents = [
-    ...history.slice(-6).map((m) => ({
+    ...history.slice(-8).map((m) => ({
       role: m.role === "assistant" ? "model" : "user",
       parts: [{ text: m.content.slice(0, 1500) }],
     })),
     { role: "user", parts: [{ text: question }] },
   ];
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: systemText }] },
-        contents,
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 700,
-        },
-      }),
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
-    };
-    const text = json.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? "")
-      .join("")
-      .trim();
-    return text || null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  let lastReason = "Koneksi ke Gemini gagal";
+
+  for (const model of modelsToTry) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(rawKey)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 18_000);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemText }] },
+          contents,
+          generationConfig: {
+            temperature: 0.4,
+            maxOutputTokens: 1500,
+          },
+        }),
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as
+          | { error?: { message?: string } }
+          | null;
+        const msg = errBody?.error?.message?.slice(0, 120) || `HTTP ${res.status}`;
+        lastReason = `Gemini (${model}): ${msg}`;
+        if (res.status === 404) continue;
+        return { text: null, reason: lastReason };
+      }
+      const json = (await res.json()) as {
+        candidates?: { content?: { parts?: { text?: string }[] } }[];
+      };
+      const text = json.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? "")
+        .join("")
+        .trim();
+      if (text) return { text };
+      lastReason = `Gemini (${model}) mengembalikan respons kosong`;
+    } catch (err) {
+      lastReason = `Gemini (${model}): ${(err as Error).message.slice(0, 100)}`;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  return { text: null, reason: lastReason };
 }
 
 export async function POST(request: Request) {
@@ -419,9 +441,9 @@ export async function POST(request: Request) {
       } satisfies AuditSnapshot;
     });
 
-    const geminiReply = await askGeminiWithAudit(question, history, snap);
-    const mode = geminiReply ? "gemini" : "local";
-    const reply = geminiReply ?? buildLocalReply(question, snap);
+    const geminiRes = await askGeminiWithAudit(question, history, snap);
+    const mode = geminiRes.text ? "gemini" : "local";
+    const reply = geminiRes.text ?? buildLocalReply(question, snap);
 
     const activeShortageCount = snap.shortageShifts.filter((s) => !s.waived).length;
     const issuesCount =
@@ -433,6 +455,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       data: {
         mode,
+        fallbackReason: geminiRes.text ? null : geminiRes.reason ?? null,
         reply,
         diagnostics: {
           issuesCount,
