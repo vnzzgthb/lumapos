@@ -4,6 +4,7 @@ import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { lumaposApi } from "@/lib/api/client";
 import { isDemoPreviewEnabled } from "@/lib/utils";
+import { useOwnerFilterStore } from "@/hooks/useOwnerLiveData";
 
 export interface LiveOutletInfo {
   id: string;
@@ -184,17 +185,21 @@ export function usePosLiveData() {
   });
 
   const me = meQuery.data;
+  const { selectedOutletId } = useOwnerFilterStore();
+  const canSwitchOutlet = me?.role === "owner" || me?.role === "co_owner_finance";
+  const requestedOutletId =
+    canSwitchOutlet && selectedOutletId ? selectedOutletId : me?.outletId ?? undefined;
 
   const opsQuery = useQuery({
-    queryKey: ["pos-operations", me?.outletId ?? "default"],
+    queryKey: ["pos-operations", requestedOutletId ?? "default"],
     queryFn: () =>
       lumaposApi.getPosOperations({
-        outletId: me?.outletId ?? undefined,
+        outletId: requestedOutletId,
       }) as Promise<LivePosOperationsData>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
-  const effectiveOutletId = opsQuery.data?.outlet?.id ?? me?.outletId ?? null;
+  const effectiveOutletId = opsQuery.data?.outlet?.id ?? requestedOutletId ?? null;
 
   const invalidatePos = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["pos-operations"] });

@@ -389,6 +389,11 @@ export async function GET(request: Request) {
            LEFT JOIN public.categories c ON c.id = p.category_id
            LEFT JOIN public.units u ON u.id = p.base_unit_id
            WHERE p.business_id = $1
+             AND (
+               $2::uuid IS NULL
+               OR COALESCE(jsonb_array_length(p.outlet_overrides->'allowed_outlet_ids'), 0) = 0
+               OR (p.outlet_overrides->'allowed_outlet_ids') ? ($2::uuid)::text
+             )
            ORDER BY p.created_at DESC`,
           [session.businessId, filterOutletId]
         ),

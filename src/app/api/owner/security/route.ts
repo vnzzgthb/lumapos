@@ -13,10 +13,12 @@ const GET_ROLES = ["owner", "co_owner_finance"] as const;
 const APPROVAL_ROLES = ["owner", "outlet_manager"] as const;
 const OWNER_ONLY = ["owner"] as const;
 
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await requireRole(GET_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
+  const rawOutletId = new URL(request.url).searchParams.get("outletId");
+  const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
@@ -30,9 +32,10 @@ export async function GET() {
            LEFT JOIN public.outlets o ON o.id = ar.outlet_id
            LEFT JOIN public.users_profile up ON up.id = ar.requested_by
            WHERE ar.business_id = $1
+             AND ($2::uuid IS NULL OR ar.outlet_id = $2::uuid)
            ORDER BY ar.created_at DESC
            LIMIT 100`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
         client.query(
           `SELECT s.id, s.user_id, up.full_name, up.email, s.outlet_id, o.name AS outlet_name,
@@ -42,9 +45,10 @@ export async function GET() {
            LEFT JOIN public.users_profile up ON up.id = s.user_id
            LEFT JOIN public.outlets o ON o.id = s.outlet_id
            WHERE s.business_id = $1
+             AND ($2::uuid IS NULL OR s.outlet_id = $2::uuid)
            ORDER BY s.is_revoked ASC, s.last_active_at DESC
            LIMIT 100`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
         client.query(
           `SELECT a.*, up.full_name AS actor_name
@@ -61,9 +65,10 @@ export async function GET() {
            LEFT JOIN public.outlets o ON o.id = c.outlet_id
            LEFT JOIN public.users_profile up ON up.id = c.cashier_id
            WHERE c.business_id = $1
+             AND ($2::uuid IS NULL OR c.outlet_id = $2::uuid)
            ORDER BY c.created_at DESC
            LIMIT 150`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
       ]);
 

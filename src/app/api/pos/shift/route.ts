@@ -11,12 +11,14 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     if (body.action === "open") {
+      const targetOutletId =
+        session.role === "owner" && body.outletId ? body.outletId : session.outletId;
       const data = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
           "SELECT * FROM public.open_cashier_shift($1, $2, $3, $4::jsonb, $5, $6, $7)",
           [
-            body.businessId || session.businessId,
-            body.outletId || session.outletId,
+            session.businessId,
+            targetOutletId,
             body.openingCash,
             body.denominations ? JSON.stringify(body.denominations) : null,
             body.selfiePath ?? null,

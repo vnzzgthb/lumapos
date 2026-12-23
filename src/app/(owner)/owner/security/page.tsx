@@ -27,7 +27,7 @@ import { useFinanceStore } from "@/stores/useFinanceStore";
 import { useOperationsStore } from "@/stores/useOperationsStore";
 import { getActiveStorageScope } from "@/lib/storage/tenantStorage";
 import { lumaposApi } from "@/lib/api/client";
-import { useOwnerSession } from "@/hooks/useOwnerLiveData";
+import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
 
@@ -81,11 +81,13 @@ interface LiveSecurityResponse {
 export default function OwnerSecurityPage() {
   const demoStore = useAdminStore();
   const { demoMode, me } = useOwnerSession();
+  const { selectedOutletId } = useOwnerFilterStore();
   const queryClient = useQueryClient();
 
   const securityQuery = useQuery({
-    queryKey: ["owner-security"],
-    queryFn: () => lumaposApi.getOwnerSecurity() as Promise<LiveSecurityResponse>,
+    queryKey: ["owner-security", selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getOwnerSecurity(selectedOutletId || undefined) as Promise<LiveSecurityResponse>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 

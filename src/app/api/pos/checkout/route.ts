@@ -10,6 +10,13 @@ export async function POST(request: Request) {
   const { session } = auth;
   try {
     const payload = await request.json();
+    // Kunci business_id & outlet_id di server agar kasir cabang A tidak bisa transaksi ke cabang B
+    if (payload && typeof payload === "object") {
+      payload.business_id = session.businessId;
+      if (session.role !== "owner" && session.outletId) {
+        payload.outlet_id = session.outletId;
+      }
+    }
     const result = await withUserDbContext(session.userId, async (client) => {
       const res = await client.query("SELECT public.process_pos_checkout($1::jsonb) AS result", [
         JSON.stringify(payload),

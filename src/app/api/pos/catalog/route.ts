@@ -8,13 +8,15 @@ export async function GET(request: Request) {
   const auth = await requireRole(POS_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
-  const outletId = new URL(request.url).searchParams.get("outletId") || session.outletId;
+  const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
+  const reqOutlet = new URL(request.url).searchParams.get("outletId");
+  const outletId = (canSwitchOutlet && reqOutlet ? reqOutlet : session.outletId) || reqOutlet;
   if (!outletId) {
     return NextResponse.json({ error: "outletId wajib diisi" }, { status: 400 });
   }
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
-      const [res, uomRes] = await Promise.all([
+      const [res, uomRes, allowedRes] = await Promise.all([
         client.query("SELECT public.get_pos_catalog($1, $2) AS catalog", [
           session.businessId,
           outletId,
@@ -34,8 +36,19 @@ export async function GET(request: Request) {
            ORDER BY uc.conversion_factor ASC`,
           [session.businessId]
         ),
+        client.query<{ id: string }>(
+          `SELECT id FROM public.products
+           WHERE business_id = $1
+             AND is_active = TRUE
+             AND (
+               COALESCE(jsonb_array_length(outlet_overrides->'allowed_outlet_ids'), 0) = 0
+               OR (outlet_overrides->'allowed_outlet_ids') ? $2::text
+             )`,
+          [session.businessId, outletId]
+        ),
       ]);
 
+      const allowedIds = new Set(allowedRes.rows.map((r) => r.id));
       const uomByProd = new Map<string, typeof uomRes.rows>();
       for (const row of uomRes.rows) {
         const list = uomByProd.get(row.product_id) ?? [];
@@ -44,10 +57,12 @@ export async function GET(request: Request) {
       }
 
       const catalog = (res.rows[0]?.catalog ?? []) as Record<string, unknown>[];
-      return catalog.map((item) => ({
-        ...item,
-        uom_conversions: uomByProd.get(String(item.id)) ?? [],
-      }));
+      return catalog
+        .filter((item) => allowedIds.has(String(item.id)))
+        .map((item) => ({
+          ...item,
+          uom_conversions: uomByProd.get(String(item.id)) ?? [],
+        }));
     });
     return NextResponse.json({ data });
   } catch (err) {

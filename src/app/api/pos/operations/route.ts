@@ -31,8 +31,14 @@ export async function GET(request: Request) {
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
-      // Resolve active outlet (param -> session.outletId -> first active outlet of business)
-      let outletId = isUuid(outletParam) ? outletParam : isUuid(session.outletId) ? session.outletId : null;
+      // Resolve active outlet: kasir/manajer cabang terkunci di session.outletId; Owner/Finance bisa pindah cabang
+      const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
+      let outletId =
+        canSwitchOutlet && isUuid(outletParam)
+          ? outletParam
+          : isUuid(session.outletId)
+          ? session.outletId
+          : null;
       const outletRes = await client.query<{
         id: string;
         name: string;
@@ -63,7 +69,7 @@ export async function GET(request: Request) {
       const outlet = outletRes.rows[0] ?? null;
       if (!outletId && outlet) outletId = outlet.id;
 
-      // Active open shift for current cashier (explicitly excludes expected_cash for Blind Closing)
+      // Active open shift for current cashier ON THIS OUTLET (explicitly excludes expected_cash for Blind Closing)
       const shiftRes = await client.query<{
         id: string;
         outlet_id: string;
@@ -77,10 +83,13 @@ export async function GET(request: Request) {
         `SELECT id, outlet_id, status, opening_cash, checkin_selfie_path,
                 checkin_lat, checkin_lng, opened_at
          FROM public.cashier_shifts
-         WHERE business_id = $1 AND cashier_id = $2 AND status = 'open'
+         WHERE business_id = $1
+           AND cashier_id = $2
+           AND status = 'open'
+           AND ($3::uuid IS NULL OR outlet_id = $3::uuid)
          ORDER BY opened_at DESC
          LIMIT 1`,
-        [session.businessId, session.userId]
+        [session.businessId, session.userId, outletId]
       );
       const activeShift = shiftRes.rows[0] ?? null;
       const shiftId = isUuid(shiftParam) ? shiftParam : activeShift?.id ?? null;
@@ -259,7 +268,11 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
-  const outletId = isUuid(body.outletId) ? body.outletId : session.outletId ?? null;
+  const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
+  const outletId =
+    canSwitchOutlet && isUuid(body.outletId)
+      ? body.outletId
+      : session.outletId ?? null;
 
   try {
     if (body.action === "quick_create_customer") {

@@ -128,7 +128,8 @@ export const lumaposApi = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  getOwnerSecurity: () => apiFetch("/api/owner/security"),
+  getOwnerSecurity: (outletId?: string) =>
+    apiFetch(`/api/owner/security${queryStr({ outletId })}`),
   mutateOwnerSecurity: (payload: Record<string, unknown>) =>
     apiFetch("/api/owner/security", {
       method: "POST",

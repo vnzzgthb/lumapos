@@ -27,7 +27,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
-import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
+import { useOwnerFilterStore, useOwnerSession, type LiveStaffPayload } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { NumericInput } from "@/components/ui/NumericInput";
 import { bentoCardVariants, bentoContainerVariants, modalVariants } from "@/lib/motion/presets";
@@ -93,6 +93,7 @@ interface OwnerProductItem {
   uomConversions: UomConversion[];
   variants?: ProductVariantDraft[];
   isActive?: boolean;
+  allowedOutletIds?: string[];
 }
 
 interface LiveProductsPayload {
@@ -116,6 +117,7 @@ interface LiveProductsPayload {
     ojol_price: string | number | null;
     has_bom_recipe: boolean;
     is_active?: boolean;
+    outlet_overrides?: { allowed_outlet_ids?: string[] } | null;
     inventory_balances: { qty_on_hand: string | number; avg_cost: string | number }[];
     recipes_bom: {
       id: string;
@@ -425,6 +427,17 @@ export default function OwnerProductsPage() {
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
+  const outletsQuery = useQuery({
+    queryKey: ["owner-staff-outlets"],
+    queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
+    enabled: !demoMode && Boolean(me?.businessId),
+    staleTime: 60_000,
+  });
+  const businessOutlets = useMemo(
+    () => (outletsQuery.data?.outlets ?? []).filter((o) => o.is_active !== false),
+    [outletsQuery.data?.outlets]
+  );
+
   const products: OwnerProductItem[] = useMemo(() => {
     if (demoMode) return demoProducts;
     const rawList = productsQuery.data?.products ?? [];
@@ -501,6 +514,9 @@ export default function OwnerProductsPage() {
           ojolPrice: v.ojol_price !== null ? Number(v.ojol_price) : undefined,
         })),
         isActive: r.is_active !== false,
+        allowedOutletIds: Array.isArray(r.outlet_overrides?.allowed_outlet_ids)
+          ? r.outlet_overrides.allowed_outlet_ids.filter((id): id is string => typeof id === "string")
+          : [],
       };
     });
   }, [demoMode, demoProducts, productsQuery.data]);
@@ -711,6 +727,7 @@ export default function OwnerProductsPage() {
       priceTiers: [],
       uomConversions: [],
       variants: [],
+      allowedOutletIds: selectedOutletId ? [selectedOutletId] : [],
     });
     setEditorTab("basic");
   };
@@ -767,6 +784,9 @@ export default function OwnerProductsPage() {
       directHpp: editing.directHpp,
       stockQty: editing.stockQty,
       outletId: selectedOutletId || undefined,
+      outletOverrides: {
+        allowed_outlet_ids: editing.allowedOutletIds ?? [],
+      },
       recipesBom,
       priceTiers: editing.priceTiers.filter((t) => t.minQty > 0),
       uomConversions: editing.uomConversions
@@ -1638,6 +1658,56 @@ export default function OwnerProductsPage() {
                           placeholder="Contoh: 50"
                           className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                         />
+                      </div>
+                    )}
+                    {businessOutlets.length > 0 && (
+                      <div className="sm:col-span-2 rounded-tile border border-pastel-lavender/60 bg-white/80 p-3">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <label className="text-xs font-bold text-ink-primary">
+                            Ketersediaan Cabang
+                          </label>
+                          <span className="text-[11px] font-medium text-ink-secondary">
+                            {(editing.allowedOutletIds?.length ?? 0) === 0
+                              ? "Tampil di semua cabang"
+                              : `Khusus ${editing.allowedOutletIds?.length} cabang terpilih`}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditing({ ...editing, allowedOutletIds: [] })}
+                            className={`rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
+                              (editing.allowedOutletIds?.length ?? 0) === 0
+                                ? "bg-accent-violet text-white shadow-sm"
+                                : "border border-pastel-lavender/70 bg-white text-ink-secondary hover:bg-pastel-lilac/40"
+                            }`}
+                          >
+                            Semua Cabang
+                          </button>
+                          {businessOutlets.map((o) => {
+                            const selected = (editing.allowedOutletIds ?? []).includes(o.id);
+                            return (
+                              <button
+                                key={o.id}
+                                type="button"
+                                onClick={() => {
+                                  const current = editing.allowedOutletIds ?? [];
+                                  const next = selected
+                                    ? current.filter((id) => id !== o.id)
+                                    : [...current, o.id];
+                                  setEditing({ ...editing, allowedOutletIds: next });
+                                }}
+                                className={`rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
+                                  selected
+                                    ? "bg-accent-indigo text-white shadow-sm"
+                                    : "border border-pastel-lavender/70 bg-white text-ink-secondary hover:bg-pastel-lilac/40"
+                                }`}
+                              >
+                                {o.name}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>
