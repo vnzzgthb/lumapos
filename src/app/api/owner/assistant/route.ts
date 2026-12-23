@@ -202,8 +202,16 @@ async function askGeminiWithAudit(
       model
     )}:generateContent?key=${encodeURIComponent(rawKey)}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 18_000);
+    const timer = setTimeout(() => controller.abort(), 25_000);
     try {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.4,
+        maxOutputTokens: 1500,
+      };
+      // Matikan thinking budget pada Gemini 2.5 agar respons chat cepat (1-3 detik, tidak timeout)
+      if (/2\.5/.test(model)) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -211,10 +219,7 @@ async function askGeminiWithAudit(
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemText }] },
           contents,
-          generationConfig: {
-            temperature: 0.4,
-            maxOutputTokens: 1500,
-          },
+          generationConfig,
         }),
       });
       if (!res.ok) {
@@ -247,7 +252,7 @@ async function askGeminiWithAudit(
     const out = await tryCallModel(model);
     if (out.text) return { text: out.text };
     lastReason = out.reason ?? lastReason;
-    if (out.status === 404 || out.status === 429 || out.status === 503) {
+    if (out.status === 0 || out.status === 404 || out.status === 429 || out.status === 503) {
       sawNotFound = true;
       continue;
     }
