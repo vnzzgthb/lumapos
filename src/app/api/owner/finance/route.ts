@@ -77,9 +77,10 @@ export async function GET(request: Request) {
            LEFT JOIN public.suppliers s ON l.ledger_type = 'ap_supplier' AND s.id = l.party_id
            LEFT JOIN public.customers c ON l.ledger_type = 'ar_customer' AND c.id = l.party_id
            WHERE l.business_id = $1
+             AND ($2::uuid IS NULL OR l.outlet_id = $2::uuid)
            ORDER BY l.status ASC, l.due_date ASC
            LIMIT 150`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
       ]);
 

@@ -2629,13 +2629,13 @@ BEGIN
   WHERE business_id = p_business_id AND is_active = TRUE
     AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id);
 
-  SELECT COALESCE(SUM(net_amount), 0.00) INTO v_net_sales
+  SELECT COALESCE(SUM(net_amount - COALESCE(tax_amount, 0) - COALESCE(service_charge_amount, 0)), 0.00) INTO v_net_sales
   FROM public.orders
   WHERE business_id = p_business_id AND status = 'completed'
     AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
     AND created_at::DATE BETWEEN p_start_date AND p_end_date;
 
-  SELECT COALESCE(SUM(net_amount), 0.00) INTO v_prev_sales
+  SELECT COALESCE(SUM(net_amount - COALESCE(tax_amount, 0) - COALESCE(service_charge_amount, 0)), 0.00) INTO v_prev_sales
   FROM public.orders
   WHERE business_id = p_business_id AND status = 'completed'
     AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
@@ -2838,19 +2838,39 @@ BEGIN
           coa.normal_balance,
           COALESCE(SUM(j.debit), 0.00) AS total_debit,
           COALESCE(SUM(j.credit), 0.00) AS total_credit,
-          CASE
-            WHEN coa.normal_balance = 'debit' THEN COALESCE(SUM(j.debit - j.credit), 0.00)
-            ELSE COALESCE(SUM(j.credit - j.debit), 0.00)
-          END AS ending_balance
+          (
+            CASE
+              WHEN coa.normal_balance = 'debit' THEN COALESCE(SUM(j.debit - j.credit), 0.00)
+              ELSE COALESCE(SUM(j.credit - j.debit), 0.00)
+            END
+            + CASE
+                WHEN coa.code = '3103' THEN COALESCE((
+                  SELECT SUM(jl_prev.credit - jl_prev.debit)
+                  FROM public.journal_lines jl_prev
+                  JOIN public.journal_entries je_prev ON je_prev.id = jl_prev.journal_entry_id
+                  JOIN public.chart_of_accounts c_prev
+                    ON c_prev.business_id = je_prev.business_id AND c_prev.code = jl_prev.account_code
+                  WHERE je_prev.business_id = p_business_id
+                    AND (p_outlet_id IS NULL OR je_prev.outlet_id = p_outlet_id)
+                    AND je_prev.entry_date < p_start_date
+                    AND c_prev.category IN ('revenue', 'contra_revenue', 'other_revenue', 'cogs', 'expense', 'tax_expense')
+                ), 0.00)
+                ELSE 0.00
+              END
+          ) AS ending_balance
         FROM public.chart_of_accounts coa
         LEFT JOIN (
-          SELECT jl.account_code, jl.debit, jl.credit
+          SELECT jl.account_code, jl.debit, jl.credit, je.entry_date
           FROM public.journal_lines jl
           JOIN public.journal_entries je ON je.id = jl.journal_entry_id
           WHERE je.business_id = p_business_id
             AND (p_outlet_id IS NULL OR je.outlet_id = p_outlet_id)
-            AND je.entry_date BETWEEN p_start_date AND p_end_date
+            AND je.entry_date <= p_end_date
         ) j ON j.account_code = coa.code
+           AND (
+             coa.category IN ('asset', 'contra_asset', 'liability', 'equity', 'contra_equity')
+             OR j.entry_date >= p_start_date
+           )
         WHERE coa.business_id = p_business_id
         GROUP BY coa.code, coa.name, coa.category, coa.normal_balance
       ) tb

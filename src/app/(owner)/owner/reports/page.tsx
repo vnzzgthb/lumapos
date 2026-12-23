@@ -296,9 +296,17 @@ export default function OwnerReportsPage() {
     }
 
     if (selectedReport.previewKey === "pnl") {
+      const pnlCategories = new Set([
+        "revenue",
+        "contra_revenue",
+        "other_revenue",
+        "cogs",
+        "expense",
+        "tax_expense",
+      ]);
       const pnlRows = st.trialBalance.filter(
         (r) =>
-          (r.category === "revenue" || r.category === "cogs" || r.category === "expense") &&
+          pnlCategories.has(r.category) &&
           (r.totalDebit > 0 || r.totalCredit > 0 || r.endingBalance !== 0)
       );
       return {
@@ -307,7 +315,14 @@ export default function OwnerReportsPage() {
         headers: ["Kode CoA", "Nama Akun Laba Rugi", "Kategori", "Saldo (Rp)"],
         numericColumns: [3],
         rows: [
-          ...pnlRows.map((r) => [r.code, r.name, r.category, r.endingBalance]),
+          ...pnlRows.map((r) => [
+            r.code,
+            r.name,
+            r.category,
+            r.category === "revenue" || r.category === "other_revenue"
+              ? r.endingBalance
+              : -Math.abs(r.endingBalance),
+          ]),
           ["TOTAL", "Laba Kotor (Gross Profit)", `GPM ${st.pnl.gpmPct}%`, st.pnl.grossProfit],
           ["TOTAL", "Laba Bersih (Net Profit)", `NPM ${st.pnl.npmPct}%`, st.pnl.netProfit],
         ],
@@ -519,6 +534,8 @@ export default function OwnerReportsPage() {
                   <tr key={rIdx} className="hover:bg-pastel-lilac/20">
                     {row.map((cell, cIdx) => {
                       const isNum = activePayload.numericColumns?.includes(cIdx);
+                      const colHeader = (activePayload.headers[cIdx] ?? "").toLowerCase();
+                      const isQtyCol = colHeader.includes("qty") || colHeader.includes("jumlah");
                       return (
                         <td
                           key={cIdx}
@@ -529,9 +546,9 @@ export default function OwnerReportsPage() {
                           }`}
                         >
                           {isNum && typeof cell === "number"
-                            ? cell > 1000
-                              ? formatIDR(cell)
-                              : cell.toLocaleString("id-ID")
+                            ? isQtyCol
+                              ? cell.toLocaleString("id-ID")
+                              : formatIDR(cell)
                             : cell}
                         </td>
                       );
