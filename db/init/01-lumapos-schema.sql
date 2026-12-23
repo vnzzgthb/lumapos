@@ -2294,8 +2294,20 @@ BEGIN
       closed_at = NOW()
   WHERE id = p_shift_id;
 
-  -- Jurnal Otomatis bila terdapat Selisih Kas (Shortage / Overage)
+  -- Jurnal Otomatis bila terdapat Selisih Kas (Shortage / Overage) + sesuaikan saldo Kas Laci
   IF v_variance <> 0.00 THEN
+    UPDATE public.financial_accounts
+    SET current_balance = current_balance + v_variance
+    WHERE id = (
+      SELECT id FROM public.financial_accounts
+      WHERE business_id = v_shift.business_id
+        AND account_type = 'cash_drawer'
+        AND is_active = TRUE
+        AND (outlet_id = v_shift.outlet_id OR outlet_id IS NULL)
+      ORDER BY (outlet_id = v_shift.outlet_id) DESC NULLS LAST, created_at ASC
+      LIMIT 1
+    );
+
     INSERT INTO public.journal_entries (business_id, outlet_id, reference_type, reference_id, description, created_by)
     VALUES (v_shift.business_id, v_shift.outlet_id, 'shift_variance', p_shift_id,
             format('Selisih Kas Tutup Shift (%s)', CASE WHEN v_variance < 0 THEN 'Shortage' ELSE 'Overage' END), public.current_app_user_id())
@@ -2343,6 +2355,9 @@ DECLARE
   v_role public.staff_role;
   v_disposition TEXT;
   v_item RECORD;
+  v_pay RECORD;
+  v_pay_coa TEXT;
+  v_has_payments BOOLEAN := FALSE;
   v_qty_after NUMERIC(18,4);
   v_journal_id UUID;
 BEGIN
@@ -2403,18 +2418,88 @@ BEGIN
     END LOOP;
   END IF;
 
-  -- Jurnal Pembalik Otomatis
+  -- Jurnal Pembalik Otomatis + Sinkronisasi Saldo Akun Kas/Bank/QRIS & Pembatalan Kasbon
   INSERT INTO public.journal_entries (business_id, outlet_id, reference_type, reference_id, description, created_by)
   VALUES (v_order.business_id, v_order.outlet_id, 'pos_void', v_order.id, format('Void/Retur %s (%s)', v_order.invoice_number, v_disposition), public.current_app_user_id())
   RETURNING id INTO v_journal_id;
 
-  INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit) VALUES
-    (v_journal_id, v_order.business_id, '4103', v_order.net_amount - v_order.tax_amount, 0.00),
-    (v_journal_id, v_order.business_id, '1101', 0.00, v_order.net_amount);
+  -- Debit Retur Penjualan (4103), Pajak Keluaran (2102), & Service Charge (2103)
+  INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
+  VALUES (
+    v_journal_id,
+    v_order.business_id,
+    '4103',
+    GREATEST(0.00, v_order.net_amount - COALESCE(v_order.tax_amount, 0.00) - COALESCE(v_order.service_charge_amount, 0.00)),
+    0.00
+  );
 
-  IF v_order.tax_amount > 0 THEN
+  IF COALESCE(v_order.tax_amount, 0.00) > 0 THEN
     INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
     VALUES (v_journal_id, v_order.business_id, '2102', v_order.tax_amount, 0.00);
+  END IF;
+
+  IF COALESCE(v_order.service_charge_amount, 0.00) > 0 THEN
+    INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
+    VALUES (v_journal_id, v_order.business_id, '2103', v_order.service_charge_amount, 0.00);
+  END IF;
+
+  -- Kredit sesuai metode pembayaran asli + kurangi saldo financial_accounts / batalkan kasbon
+  FOR v_pay IN
+    SELECT op.financial_account_id, op.method, op.amount, op.mdr_fee_amount, op.net_settlement_amount,
+           fa.coa_code AS fa_coa
+    FROM public.order_payments op
+    LEFT JOIN public.financial_accounts fa ON fa.id = op.financial_account_id
+    WHERE op.order_id = v_order.id
+  LOOP
+    v_has_payments := TRUE;
+    IF v_pay.method = 'kasbon' THEN
+      INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+      VALUES (v_journal_id, v_order.business_id, '1105', 0.00, v_pay.amount, 'Pembatalan piutang kasbon (Void)');
+
+      UPDATE public.ap_ar_ledgers
+      SET paid_amount = original_amount,
+          status = 'paid'
+      WHERE business_id = v_order.business_id
+        AND ledger_type = 'ar_customer'
+        AND reference_id = v_order.id
+        AND status <> 'paid';
+
+      IF v_order.customer_id IS NOT NULL THEN
+        UPDATE public.customers
+        SET current_debt = GREATEST(0.00, current_debt - v_pay.amount)
+        WHERE id = v_order.customer_id AND business_id = v_order.business_id;
+      END IF;
+    ELSE
+      v_pay_coa := COALESCE(
+        v_pay.fa_coa,
+        CASE
+          WHEN v_pay.method = 'cash' THEN '1101'
+          WHEN v_pay.method = 'bank_transfer' THEN '1103'
+          ELSE '1104'
+        END
+      );
+
+      IF v_pay.financial_account_id IS NOT NULL AND COALESCE(v_pay.net_settlement_amount, v_pay.amount) > 0 THEN
+        UPDATE public.financial_accounts
+        SET current_balance = current_balance - COALESCE(v_pay.net_settlement_amount, v_pay.amount)
+        WHERE id = v_pay.financial_account_id AND business_id = v_order.business_id;
+      END IF;
+
+      IF COALESCE(v_pay.net_settlement_amount, v_pay.amount) > 0 THEN
+        INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+        VALUES (v_journal_id, v_order.business_id, v_pay_coa, 0.00, COALESCE(v_pay.net_settlement_amount, v_pay.amount), 'Pengembalian dana Void');
+      END IF;
+
+      IF COALESCE(v_pay.mdr_fee_amount, 0.00) > 0 THEN
+        INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+        VALUES (v_journal_id, v_order.business_id, '6105', 0.00, v_pay.mdr_fee_amount, 'Pembalikan biaya MDR Void');
+      END IF;
+    END IF;
+  END LOOP;
+
+  IF NOT v_has_payments THEN
+    INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
+    VALUES (v_journal_id, v_order.business_id, '1101', 0.00, v_order.net_amount);
   END IF;
 
   IF COALESCE(v_metrics.total_cogs, 0) > 0 THEN

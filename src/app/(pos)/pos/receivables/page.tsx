@@ -104,12 +104,14 @@ export default function PosReceivablesPage() {
   };
 
   const openWaReminder = (ar: CustomerReceivable, remaining: number) => {
+    const waPhone = ar.phoneWa.replace(/\D/g, "").replace(/^0/, "62");
+    if (!waPhone) return;
     const text = encodeURIComponent(
       `Halo ${ar.customerName}, kami mengingatkan tagihan faktur ${ar.invoiceNumber} dengan sisa kasbon sebesar ${formatIDR(
         remaining
       )} (Jatuh tempo: ${ar.dueDate}). Terima kasih.`
     );
-    window.open(`https://wa.me/${ar.phoneWa}?text=${text}`, "_blank", "noopener,noreferrer");
+    window.open(`https://wa.me/${waPhone}?text=${text}`, "_blank", "noopener,noreferrer");
   };
 
   return (

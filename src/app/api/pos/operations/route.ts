@@ -472,6 +472,7 @@ export async function POST(request: Request) {
       }
 
       const data = await withUserDbContext(session.userId, async (client) => {
+        const scopedOutletId = !canSwitchOutlet && session.outletId ? session.outletId : null;
         const ordRes = await client.query<{
           id: string;
           outlet_id: string;
@@ -479,8 +480,11 @@ export async function POST(request: Request) {
           net_amount: string;
           status: string;
         }>(
-          "SELECT id, outlet_id, invoice_number, net_amount, status FROM public.orders WHERE id = $1 AND business_id = $2",
-          [body.orderId, session.businessId]
+          `SELECT id, outlet_id, invoice_number, net_amount, status
+           FROM public.orders
+           WHERE id = $1 AND business_id = $2
+             AND ($3::uuid IS NULL OR outlet_id = $3::uuid)`,
+          [body.orderId, session.businessId, scopedOutletId]
         );
         const ord = ordRes.rows[0];
         if (!ord) throw { code: "P0001", message: "Transaksi tidak ditemukan." };
