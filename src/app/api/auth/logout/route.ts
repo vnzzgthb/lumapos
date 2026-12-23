@@ -6,6 +6,7 @@ import {
   PIN_LOCK_COOKIE_NAME,
   SESSION_COOKIE_NAME,
 } from "@/lib/auth/session";
+import { markSessionRevoked } from "@/lib/api/routeHelpers";
 
 export async function POST() {
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
@@ -19,6 +20,7 @@ export async function POST() {
          WHERE id = $1`,
         [session.sessionId]
       );
+      markSessionRevoked(session.sessionId);
     } catch {
       // Abaikan bila database sedang tidak terhubung saat logout
     }

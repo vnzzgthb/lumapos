@@ -23,7 +23,14 @@ export interface SessionPayload {
 }
 
 function getSecretKey(): Uint8Array {
-  const secret = process.env.AUTH_SECRET || "dev_fallback_secret_change_in_production_32chars";
+  const secret = process.env.AUTH_SECRET?.trim();
+  const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
+  if (!secret || secret.length < 32) {
+    if (process.env.NODE_ENV === "production" && !demoMode) {
+      throw new Error("AUTH_SECRET wajib diisi minimal 32 karakter pada mode produksi.");
+    }
+    return new TextEncoder().encode("dev_fallback_secret_change_in_production_32chars");
+  }
   return new TextEncoder().encode(secret);
 }
 
@@ -83,11 +90,10 @@ export async function getServerSession(): Promise<SessionPayload | null> {
   if (!token) return null;
 
   const lastActiveRaw = cookieStore.get(LAST_ACTIVE_COOKIE_NAME)?.value;
-  if (lastActiveRaw) {
-    const lastActive = Number(lastActiveRaw);
-    if (!Number.isFinite(lastActive) || Date.now() - lastActive > SESSION_IDLE_TIMEOUT_MS) {
-      return null;
-    }
+  if (!lastActiveRaw) return null;
+  const lastActive = Number(lastActiveRaw);
+  if (!Number.isFinite(lastActive) || Date.now() - lastActive > SESSION_IDLE_TIMEOUT_MS) {
+    return null;
   }
 
   return verifySessionToken(token);

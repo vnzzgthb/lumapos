@@ -11,11 +11,6 @@ const nextConfig: NextConfig = {
       "@tanstack/react-query",
     ],
   },
-  images: {
-    remotePatterns: [
-      { protocol: "https", hostname: "lh3.googleusercontent.com" },
-    ],
-  },
   async headers() {
     return [
       {

@@ -3,6 +3,7 @@ import { dbQuery } from "@/lib/db/pool";
 import { getServerSession } from "@/lib/auth/session";
 import {
   formatOwnerUsername,
+  getPlatformAdminUsername,
   invalidateTenantAccessCache,
   isPlatformAdminEmail,
   normalizeOwnerLogin,
@@ -137,7 +138,7 @@ export async function POST(request: Request) {
       : null;
 
   try {
-    const reservedSuperUser = (process.env.SUPER_ADMIN_USERNAME ?? "superadmin").trim().toLowerCase();
+    const reservedSuperUser = getPlatformAdminUsername();
     if (rawUsername === reservedSuperUser || rawUsername === `${reservedSuperUser}@platform.lumapos.local`) {
       return NextResponse.json(
         { error: `Username "${rawUsername}" dicadangkan untuk Super Admin. Gunakan username lain.` },

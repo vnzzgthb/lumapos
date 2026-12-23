@@ -24,6 +24,7 @@ const BACKUP_TABLES = [
   "fixed_assets",
   "expenses",
   "inventory_balances",
+  "cashier_shifts",
   "orders",
   "order_items",
   "order_payments",
@@ -120,9 +121,9 @@ export async function POST(request: Request) {
 
   const rawData = body.data as Record<string, unknown[]>;
   const expectedChecksum = computeChecksum(rawData);
-  if (body.checksumSha256 && body.checksumSha256 !== expectedChecksum) {
+  if (typeof body.checksumSha256 !== "string" || body.checksumSha256 !== expectedChecksum) {
     return NextResponse.json(
-      { error: "Checksum SHA-256 tidak cocok. File backup mungkin rusak atau telah diubah." },
+      { error: "Checksum SHA-256 wajib ada dan cocok. File backup mungkin rusak atau telah diubah." },
       { status: 400 }
     );
   }
@@ -132,6 +133,11 @@ export async function POST(request: Request) {
       const importedCounts: Record<string, number> = {};
       let totalInserted = 0;
 
+      // Daftar user yang ada di DB agar FK cashier_id / created_by tidak gagal saat restore ke akun baru
+      const userRes = await client.query<{ id: string }>("SELECT id FROM public.app_users");
+      const existingUsers = new Set(userRes.rows.map((u) => u.id));
+      const userFkCols = new Set(["cashier_id", "created_by", "approved_by", "requested_by", "decided_by"]);
+
       for (const table of BACKUP_TABLES) {
         const rows = rawData[table as BackupTable];
         if (!Array.isArray(rows) || rows.length === 0) {
@@ -139,32 +145,41 @@ export async function POST(request: Request) {
           continue;
         }
 
-        // Ambil kolom valid dari skema PostgreSQL agar aman dari injeksi nama kolom
-        const colRes = await client.query<{ column_name: string }>(
-          `SELECT column_name
+        // Ambil kolom valid beserta tipe datanya agar aman dari injeksi & tepat serialize JSONB array vs TEXT[]
+        const colRes = await client.query<{ column_name: string; data_type: string }>(
+          `SELECT column_name, data_type
            FROM information_schema.columns
            WHERE table_schema = 'public' AND table_name = $1`,
           [table]
         );
-        const validCols = new Set(colRes.rows.map((r) => r.column_name));
+        const colTypes = new Map(colRes.rows.map((r) => [r.column_name, r.data_type]));
         let inserted = 0;
 
         for (const rawRow of rows) {
           if (!rawRow || typeof rawRow !== "object" || Array.isArray(rawRow)) continue;
           const row = { ...(rawRow as Record<string, unknown>) };
           // Paksa business_id milik tenant aktif (mencegah import lintas akun/tenant)
-          if (validCols.has("business_id")) {
+          if (colTypes.has("business_id")) {
             row.business_id = session.businessId;
           }
+          // Fallback user FK yang sudah tidak ada di app_users ke Owner yang melakukan restore
+          for (const fkCol of userFkCols) {
+            if (colTypes.has(fkCol) && typeof row[fkCol] === "string" && !existingUsers.has(row[fkCol] as string)) {
+              row[fkCol] = session.userId;
+            }
+          }
 
-          const cols = Object.keys(row).filter((c) => validCols.has(c) && isSafeColumn(c));
+          const cols = Object.keys(row).filter((c) => colTypes.has(c) && isSafeColumn(c));
           if (cols.length === 0) continue;
 
           const placeholders = cols.map((_, idx) => `$${idx + 1}`).join(", ");
           const values = cols.map((c) => {
             const v = row[c];
-            if (v !== null && typeof v === "object" && !Array.isArray(v)) {
-              return JSON.stringify(v);
+            const dt = colTypes.get(c);
+            if (v !== null && typeof v === "object") {
+              if (dt === "jsonb" || dt === "json" || !Array.isArray(v)) {
+                return JSON.stringify(v);
+              }
             }
             return v;
           });

@@ -701,3 +701,141 @@ DROP INDEX IF EXISTS public.idx_single_open_shift_per_cashier;
 CREATE UNIQUE INDEX idx_single_open_shift_per_cashier
   ON public.cashier_shifts (cashier_id, outlet_id)
   WHERE status = 'open';
+
+-- 8. RPC Mutasi Kas Shift (Petty Cash Keluar / Cash Drop / Kas Masuk) -> Sinkron Saldo Kas Laci + Brankas + Jurnal + Expenses
+CREATE OR REPLACE FUNCTION public.record_shift_cash_log(
+  p_business_id UUID,
+  p_outlet_id UUID,
+  p_shift_id UUID,
+  p_log_type TEXT,
+  p_category_coa_code TEXT,
+  p_amount NUMERIC(18,2),
+  p_notes TEXT,
+  p_receipt_photo_path TEXT DEFAULT NULL
+)
+RETURNS public.shift_cash_logs AS $$
+DECLARE
+  v_role public.staff_role;
+  v_shift public.cashier_shifts%ROWTYPE;
+  v_drawer public.financial_accounts%ROWTYPE;
+  v_vault public.financial_accounts%ROWTYPE;
+  v_log public.shift_cash_logs%ROWTYPE;
+  v_coa TEXT := COALESCE(NULLIF(TRIM(p_category_coa_code), ''), '6103');
+  v_journal_id UUID;
+BEGIN
+  v_role := public.get_staff_role(p_business_id);
+  IF v_role NOT IN ('owner', 'co_owner_finance', 'outlet_manager', 'cashier') THEN
+    RAISE EXCEPTION 'Role tidak memiliki izin mencatat mutasi kas shift.';
+  END IF;
+
+  IF p_log_type NOT IN ('cash_in', 'petty_cash_out', 'cash_drop') OR p_amount <= 0 THEN
+    RAISE EXCEPTION 'Tipe atau nominal mutasi kas tidak valid.';
+  END IF;
+
+  SELECT * INTO v_shift
+  FROM public.cashier_shifts
+  WHERE id = p_shift_id
+    AND business_id = p_business_id
+    AND outlet_id = p_outlet_id
+    AND status = 'open'
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Shift kasir aktif pada cabang ini tidak ditemukan.';
+  END IF;
+
+  INSERT INTO public.shift_cash_logs
+    (business_id, outlet_id, shift_id, log_type, category_coa_code, amount, notes, receipt_photo_path, created_by)
+  VALUES
+    (p_business_id, p_outlet_id, p_shift_id, p_log_type, v_coa, p_amount, p_notes, p_receipt_photo_path, public.current_app_user_id())
+  RETURNING * INTO v_log;
+
+  SELECT * INTO v_drawer
+  FROM public.financial_accounts
+  WHERE business_id = p_business_id
+    AND account_type = 'cash_drawer'
+    AND is_active = TRUE
+    AND (outlet_id = p_outlet_id OR outlet_id IS NULL)
+  ORDER BY (outlet_id = p_outlet_id) DESC NULLS LAST, created_at ASC
+  LIMIT 1
+  FOR UPDATE;
+
+  SELECT * INTO v_vault
+  FROM public.financial_accounts
+  WHERE business_id = p_business_id
+    AND account_type = 'cash_vault'
+    AND is_active = TRUE
+    AND (outlet_id = p_outlet_id OR outlet_id IS NULL)
+  ORDER BY (outlet_id = p_outlet_id) DESC NULLS LAST, created_at ASC
+  LIMIT 1
+  FOR UPDATE;
+
+  IF p_log_type = 'petty_cash_out' THEN
+    IF v_drawer.id IS NOT NULL THEN
+      UPDATE public.financial_accounts
+      SET current_balance = current_balance - p_amount
+      WHERE id = v_drawer.id;
+
+      INSERT INTO public.expenses
+        (business_id, outlet_id, financial_account_id, coa_code, entry_kind, amount, expense_date, description, receipt_photo_path, created_by)
+      VALUES
+        (p_business_id, p_outlet_id, v_drawer.id, v_coa, 'opex', p_amount, CURRENT_DATE, '[Petty Cash Shift] ' || p_notes, p_receipt_photo_path, public.current_app_user_id());
+    END IF;
+
+    INSERT INTO public.journal_entries
+      (business_id, outlet_id, entry_number, reference_type, reference_id, description, created_by)
+    VALUES
+      (p_business_id, p_outlet_id, 'JRN-PC-' || UPPER(SUBSTRING(v_log.id::text FROM 1 FOR 6)), 'expense', v_log.id, 'Petty Cash Kasir: ' || p_notes, public.current_app_user_id())
+    RETURNING id INTO v_journal_id;
+
+    INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo) VALUES
+      (v_journal_id, p_business_id, v_coa, p_amount, 0.00, p_notes),
+      (v_journal_id, p_business_id, COALESCE(v_drawer.coa_code, '1101'), 0.00, p_amount, 'Kas keluar petty cash laci');
+
+  ELSIF p_log_type = 'cash_drop' THEN
+    IF v_drawer.id IS NOT NULL THEN
+      UPDATE public.financial_accounts
+      SET current_balance = current_balance - p_amount
+      WHERE id = v_drawer.id;
+    END IF;
+    IF v_vault.id IS NOT NULL THEN
+      UPDATE public.financial_accounts
+      SET current_balance = current_balance + p_amount
+      WHERE id = v_vault.id;
+    END IF;
+
+    INSERT INTO public.journal_entries
+      (business_id, outlet_id, entry_number, reference_type, reference_id, description, created_by)
+    VALUES
+      (p_business_id, p_outlet_id, 'JRN-DRP-' || UPPER(SUBSTRING(v_log.id::text FROM 1 FOR 6)), 'transfer', v_log.id, 'Cash Drop ke Brankas: ' || p_notes, public.current_app_user_id())
+    RETURNING id INTO v_journal_id;
+
+    INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo) VALUES
+      (v_journal_id, p_business_id, COALESCE(v_vault.coa_code, '1102'), p_amount, 0.00, 'Setoran cash drop dari laci'),
+      (v_journal_id, p_business_id, COALESCE(v_drawer.coa_code, '1101'), 0.00, p_amount, 'Cash drop keluar laci');
+
+  ELSIF p_log_type = 'cash_in' THEN
+    IF v_drawer.id IS NOT NULL THEN
+      UPDATE public.financial_accounts
+      SET current_balance = current_balance + p_amount
+      WHERE id = v_drawer.id;
+    END IF;
+    IF v_vault.id IS NOT NULL THEN
+      UPDATE public.financial_accounts
+      SET current_balance = current_balance - p_amount
+      WHERE id = v_vault.id;
+    END IF;
+
+    INSERT INTO public.journal_entries
+      (business_id, outlet_id, entry_number, reference_type, reference_id, description, created_by)
+    VALUES
+      (p_business_id, p_outlet_id, 'JRN-CIN-' || UPPER(SUBSTRING(v_log.id::text FROM 1 FOR 6)), 'transfer', v_log.id, 'Kas Masuk Laci: ' || p_notes, public.current_app_user_id())
+    RETURNING id INTO v_journal_id;
+
+    INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo) VALUES
+      (v_journal_id, p_business_id, COALESCE(v_drawer.coa_code, '1101'), p_amount, 0.00, 'Tambahan kas masuk laci'),
+      (v_journal_id, p_business_id, COALESCE(v_vault.coa_code, '1102'), 0.00, p_amount, 'Sumber tambahan kas laci');
+  END IF;
+
+  RETURN v_log;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;

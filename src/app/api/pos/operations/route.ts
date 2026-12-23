@@ -413,10 +413,7 @@ export async function POST(request: Request) {
       }
       const data = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
-          `INSERT INTO public.shift_cash_logs
-             (business_id, outlet_id, shift_id, log_type, category_coa_code, amount, notes, receipt_photo_path, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-           RETURNING *`,
+          `SELECT * FROM public.record_shift_cash_log($1, $2, $3, $4, $5, $6, $7, $8)`,
           [
             session.businessId,
             outletId,
@@ -426,7 +423,6 @@ export async function POST(request: Request) {
             amount.toFixed(2),
             notes,
             strField(body.receiptPhotoPath, 300) || null,
-            session.userId,
           ]
         );
         return res.rows[0];
