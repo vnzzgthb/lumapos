@@ -86,23 +86,75 @@ Aplikasi kasir (POS) dan manajemen bisnis UMKM mandiri berbasis **Next.js 15** d
 
 ---
 
-### B. Deploy Produksi di VPS (Docker Compose)
+### B. Deploy Produksi di VPS (Docker Compose + Traefik / Caddy / Cloudflare Tunnel)
 
-1. Clone repo di VPS, salin `.env.example` menjadi `.env.local`, lalu isi semua variabel produksi:
-   - `POSTGRES_PASSWORD` kuat & sinkron dengan `DATABASE_URL`
-   - `AUTH_SECRET` acak 32+ karakter (`openssl rand -hex 32`)
-   - `PLATFORM_ADMIN_USERNAME` & `PLATFORM_ADMIN_PASSWORD` kuat
-   - `NEXT_PUBLIC_SITE_URL=https://pos.domain-anda.com`
-   - `NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false`
-2. Build dan jalankan kedua container (`lumapos-db` + `lumapos-web`):
-   ```bash
-   docker compose --env-file .env.local up -d --build
-   ```
-3. Cek status kesehatan server:
-   ```bash
-   curl http://127.0.0.1:3200/api/health
-   ```
-4. Arahkan **Reverse Proxy (Nginx / Caddy / Cloudflare Tunnel)** ke `http://127.0.0.1:3200` dengan HTTPS aktif.
+> **Wajib HTTPS di Produksi:** Browser mensyaratkan HTTPS agar **Kamera Selfie Shift**, **GPS Geofencing**, **PWA**, dan **Web Bluetooth Printer Thermal** berfungsi normal.
+
+#### 1. Siapkan Environment `.env.local` di VPS
+```bash
+git clone https://github.com/vnzzgthb/lumapos.git
+cd lumapos
+cp .env.example .env.local
+nano .env.local
+```
+Isi variabel produksi berikut di `.env.local`:
+```env
+POSTGRES_USER=lumapos
+POSTGRES_PASSWORD=password_database_kuat_anda
+POSTGRES_DB=lumapos_db
+DATABASE_URL=postgresql://lumapos:password_database_kuat_anda@lumapos-db:5432/lumapos_db
+
+AUTH_SECRET=buat_dengan_openssl_rand_hex_32
+PLATFORM_ADMIN_USERNAME=superadmin
+PLATFORM_ADMIN_PASSWORD=PasswordSuperAdminKuat123!
+NEXT_PUBLIC_ADMIN_WHATSAPP=6281200000000
+
+NEXT_PUBLIC_SITE_URL=https://pos.domain-anda.com
+NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false
+
+# Khusus Traefik (sesuaikan dengan nama network & certresolver Traefik di VPS Anda)
+TRAEFIK_DOMAIN=pos.domain-anda.com
+TRAEFIK_NETWORK=traefik
+TRAEFIK_ENTRYPOINT=websecure
+TRAEFIK_CERTRESOLVER=letsencrypt
+```
+
+#### 2. Jalankan dengan Traefik (Rekomendasi — File `docker-compose.traefik.yml` Sudah Tersedia)
+Pastikan Docker network Traefik Anda sudah ada (cek dengan `docker network ls`, lalu samakan nilainya di `TRAEFIK_NETWORK`):
+```bash
+docker compose -f docker-compose.yml -f docker-compose.traefik.yml --env-file .env.local up -d --build
+```
+> File `docker-compose.traefik.yml` otomatis menghubungkan container `lumapos-web` ke Traefik (port internal `3000`), mengaktifkan SSL/TLS otomatis, menyetel `flushinterval=100ms` agar **Real-Time SSE (`/api/events`)** lancar tanpa buffering, serta menjaga `lumapos-db` tetap tertutup di jaringan internal (tidak terekspos ke internet).
+
+Cek status container & kesehatan API:
+```bash
+docker compose ps
+curl https://pos.domain-anda.com/api/health
+```
+
+#### 3. Alternatif Tanpa Traefik (Caddy / Cloudflare Tunnel)
+Jika menggunakan **Caddy** atau **Cloudflare Tunnel**, jalankan compose standar saja:
+```bash
+docker compose --env-file .env.local up -d --build
+```
+- **Contoh Caddyfile** (`/etc/caddy/Caddyfile`):
+  ```caddy
+  pos.domain-anda.com {
+      reverse_proxy 127.0.0.1:3200 {
+          flush_interval -1
+      }
+  }
+  ```
+- **Cloudflare Tunnel**: Arahkan Public Hostname `pos.domain-anda.com` ke Service `http://127.0.0.1:3200`.
+
+#### 4. Cara Update Versi Baru di VPS
+```bash
+cd lumapos
+git pull origin main
+docker compose -f docker-compose.yml -f docker-compose.traefik.yml --env-file .env.local up -d --build
+# Jika ada pembaruan skema/trigger SQL di db/init/02-saas-hardening.sql:
+docker exec -i lumapos-db psql -v ON_ERROR_STOP=1 -U lumapos -d lumapos_db < db/init/02-saas-hardening.sql
+```
 
 ---
 
