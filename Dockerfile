@@ -14,9 +14,11 @@ COPY . .
 
 ARG NEXT_PUBLIC_SITE_URL=http://localhost:3200
 ARG NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false
+ARG NEXT_PUBLIC_ADMIN_WHATSAPP=
 
 ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
 ENV NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=$NEXT_PUBLIC_ENABLE_DEMO_PREVIEW
+ENV NEXT_PUBLIC_ADMIN_WHATSAPP=$NEXT_PUBLIC_ADMIN_WHATSAPP
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NEXT_OUTPUT_STANDALONE=true
 
@@ -34,6 +36,7 @@ RUN addgroup --system --gid 1001 nodejs && \
 
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 
 USER nextjs
 EXPOSE 3000

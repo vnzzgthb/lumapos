@@ -362,8 +362,13 @@ export default function LoginPage() {
           </motion.button>
         </form>
 
-        {tab === "owner" && adminWa && (
-          <div className="mt-4 border-t border-pastel-lilac pt-4 text-center">
+        <div className="mt-4 space-y-2 border-t border-pastel-lilac pt-4 text-center">
+          <p className="text-[11px] leading-relaxed text-ink-secondary">
+            {tab === "staff"
+              ? "Belum punya akun kasir? Minta Pemilik Usaha Anda membuatkan akun di menu SDM & Cabang."
+              : "Belum punya akun usaha LumaPOS? Hubungi WhatsApp Pemilik / Admin untuk pendaftaran & aktivasi lisensi."}
+          </p>
+          {adminWa && (
             <a
               href={`https://wa.me/${adminWa}?text=${encodeURIComponent(
                 "Halo Admin LumaPOS, saya ingin mendaftar akun usaha LumaPOS."
@@ -373,10 +378,10 @@ export default function LoginPage() {
               className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-control border border-semantic-up/30 bg-semantic-upBg px-3 text-xs font-bold text-semantic-up transition hover:brightness-95"
             >
               <MessageCircle className="h-4 w-4" strokeWidth={1.75} />
-              <span>Belum punya akun? Daftar via WhatsApp Admin</span>
+              <span>Hubungi WhatsApp Admin / Pemilik</span>
             </a>
-          </div>
-        )}
+          )}
+        </div>
 
         {demoMode && (
           <div className="mt-5 rounded-2xl border border-pastel-lilac bg-white/85 p-3.5 text-[11px] text-ink-secondary">

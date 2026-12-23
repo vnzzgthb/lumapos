@@ -32,6 +32,7 @@ services:
       args:
         NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3200}
         NEXT_PUBLIC_ENABLE_DEMO_PREVIEW: ${NEXT_PUBLIC_ENABLE_DEMO_PREVIEW:-false}
+        NEXT_PUBLIC_ADMIN_WHATSAPP: ${NEXT_PUBLIC_ADMIN_WHATSAPP:-}
     container_name: lumapos-web
     restart: unless-stopped
     depends_on:
