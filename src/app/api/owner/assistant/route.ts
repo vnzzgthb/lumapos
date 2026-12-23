@@ -273,7 +273,8 @@ async function askGeminiWithAudit(
           .filter(
             (m) =>
               m.supportedGenerationMethods?.includes("generateContent") &&
-              /gemini/i.test(m.name)
+              /gemini/i.test(m.name) &&
+              !/tts|image|audio|embedding|live|computer-use|robotics|veo|imagen/i.test(m.name)
           )
           .map((m) => m.name.replace(/^models\//, ""));
         const preferred =
