@@ -247,7 +247,7 @@ async function askGeminiWithAudit(
     const out = await tryCallModel(model);
     if (out.text) return { text: out.text };
     lastReason = out.reason ?? lastReason;
-    if (out.status === 404) {
+    if (out.status === 404 || out.status === 429 || out.status === 503) {
       sawNotFound = true;
       continue;
     }
