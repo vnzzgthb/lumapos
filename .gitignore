@@ -8,6 +8,6 @@ out/
 *.zip
 .DS_Store
 tsconfig.tsbuildinfo
-uploads/
+/uploads/
 PRD-v4-PosgreSQL.md
 PRD-v4-PostgreSQL.md.txt
