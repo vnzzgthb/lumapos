@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
-import { pgErrorResponse, readJson, requireRole, strField } from "@/lib/api/routeHelpers";
+import { isUuid, pgErrorResponse, readJson, requireRole, strField } from "@/lib/api/routeHelpers";
 
 const ASSISTANT_ROLES = ["owner", "co_owner_finance"] as const;
 
@@ -315,10 +315,14 @@ export async function POST(request: Request) {
     )
     .slice(-6);
 
+  const rawOutletId = typeof body?.outletId === "string" ? body.outletId : null;
+  const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
+
   try {
     const snap = await withUserDbContext(session.userId, async (client) => {
       const [
         bizRes,
+        outletNameRes,
         unbalRes,
         negStockRes,
         lowStockRes,
@@ -333,6 +337,12 @@ export async function POST(request: Request) {
           "SELECT name FROM public.businesses WHERE id = $1 LIMIT 1",
           [session.businessId]
         ),
+        filterOutletId
+          ? client.query<{ name: string }>(
+              "SELECT name FROM public.outlets WHERE id = $1 AND business_id = $2 LIMIT 1",
+              [filterOutletId, session.businessId]
+            )
+          : Promise.resolve({ rows: [] as { name: string }[] }),
         client.query<{ entry_number: string; debit: string; credit: string }>(
           `SELECT je.entry_number,
                   COALESCE(SUM(jl.debit), 0) AS debit,
@@ -340,20 +350,23 @@ export async function POST(request: Request) {
            FROM public.journal_entries je
            JOIN public.journal_lines jl ON jl.journal_entry_id = je.id
            WHERE je.business_id = $1
+             AND ($2::uuid IS NULL OR je.outlet_id = $2::uuid)
            GROUP BY je.id, je.entry_number
            HAVING ABS(COALESCE(SUM(jl.debit), 0) - COALESCE(SUM(jl.credit), 0)) > 0.01
            LIMIT 10`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
         client.query<{ name: string; sku: string; outlet: string; qty: string }>(
           `SELECT p.name, p.sku, COALESCE(o.name, 'Cabang') AS outlet, ib.qty_on_hand AS qty
            FROM public.inventory_balances ib
            JOIN public.products p ON p.id = ib.product_id
            LEFT JOIN public.outlets o ON o.id = ib.outlet_id
-           WHERE ib.business_id = $1 AND p.track_inventory = TRUE AND ib.qty_on_hand < 0
+           WHERE ib.business_id = $1
+             AND ($2::uuid IS NULL OR ib.outlet_id = $2::uuid)
+             AND p.track_inventory = TRUE AND ib.qty_on_hand < 0
            ORDER BY ib.qty_on_hand ASC
            LIMIT 10`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
         client.query<{ name: string; sku: string; outlet: string; qty: string; reorder: string }>(
           `SELECT p.name, p.sku, COALESCE(o.name, 'Cabang') AS outlet,
@@ -362,13 +375,14 @@ export async function POST(request: Request) {
            JOIN public.products p ON p.id = ib.product_id
            LEFT JOIN public.outlets o ON o.id = ib.outlet_id
            WHERE ib.business_id = $1
+             AND ($2::uuid IS NULL OR ib.outlet_id = $2::uuid)
              AND p.track_inventory = TRUE
              AND ib.qty_on_hand >= 0
              AND ib.reorder_point > 0
              AND ib.qty_on_hand <= ib.reorder_point
            ORDER BY ib.qty_on_hand ASC
            LIMIT 10`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
         client.query<{ cashier: string; outlet: string; opened_at: string; hours_open: string }>(
           `SELECT COALESCE(up.full_name, au.full_name, 'Kasir') AS cashier,
@@ -380,10 +394,11 @@ export async function POST(request: Request) {
            LEFT JOIN public.users_profile up ON up.id = cs.cashier_id
            LEFT JOIN public.outlets o ON o.id = cs.outlet_id
            WHERE cs.business_id = $1
+             AND ($2::uuid IS NULL OR cs.outlet_id = $2::uuid)
              AND cs.status = 'open'
              AND cs.opened_at < NOW() - INTERVAL '16 hours'
            LIMIT 10`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
         client.query<{
           cashier: string;
@@ -402,12 +417,13 @@ export async function POST(request: Request) {
            LEFT JOIN public.users_profile up ON up.id = cs.cashier_id
            LEFT JOIN public.outlets o ON o.id = cs.outlet_id
            WHERE cs.business_id = $1
+             AND ($2::uuid IS NULL OR cs.outlet_id = $2::uuid)
              AND cs.status = 'closed'
              AND cs.cash_variance < 0
              AND cs.closed_at >= NOW() - INTERVAL '30 days'
            ORDER BY cs.closed_at DESC
            LIMIT 10`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
         client.query<{
           orders_count: number;
@@ -423,32 +439,40 @@ export async function POST(request: Request) {
              COALESCE(SUM(net_amount) FILTER (WHERE status = 'completed'), 0) AS net_sales,
              COUNT(*) FILTER (WHERE status = 'voided')::int AS voided_count
            FROM public.orders
-           WHERE business_id = $1 AND created_at >= NOW() - INTERVAL '30 days'`,
-          [session.businessId]
+           WHERE business_id = $1
+             AND ($2::uuid IS NULL OR outlet_id = $2::uuid)
+             AND created_at >= NOW() - INTERVAL '30 days'`,
+          [session.businessId, filterOutletId]
         ),
         client.query<{ total_balance: string }>(
           `SELECT COALESCE(SUM(current_balance), 0) AS total_balance
            FROM public.financial_accounts
-           WHERE business_id = $1 AND is_active = TRUE`,
-          [session.businessId]
+           WHERE business_id = $1 AND is_active = TRUE
+             AND ($2::uuid IS NULL OR outlet_id = $2::uuid)`,
+          [session.businessId, filterOutletId]
         ),
         client.query<{ cnt: number }>(
           `SELECT COUNT(*)::int AS cnt
            FROM public.approval_requests
-           WHERE business_id = $1 AND status = 'pending'`,
-          [session.businessId]
+           WHERE business_id = $1 AND status = 'pending'
+             AND ($2::uuid IS NULL OR outlet_id = $2::uuid)`,
+          [session.businessId, filterOutletId]
         ),
         client.query<{ cnt: number }>(
           `SELECT COUNT(*)::int AS cnt
            FROM public.cart_cancellation_logs
-           WHERE business_id = $1 AND created_at >= NOW() - INTERVAL '7 days'`,
-          [session.businessId]
+           WHERE business_id = $1
+             AND ($2::uuid IS NULL OR outlet_id = $2::uuid)
+             AND created_at >= NOW() - INTERVAL '7 days'`,
+          [session.businessId, filterOutletId]
         ),
       ]);
 
       const sRow = salesRes.rows[0];
+      const baseName = bizRes.rows[0]?.name || "Usaha Anda";
+      const scopeSuffix = outletNameRes.rows[0]?.name ? ` — Cabang ${outletNameRes.rows[0].name}` : "";
       return {
-        businessName: bizRes.rows[0]?.name || "Usaha Anda",
+        businessName: `${baseName}${scopeSuffix}`,
         unbalancedJournals: unbalRes.rows.map((r) => ({
           entry_number: r.entry_number,
           debit: Number(r.debit),

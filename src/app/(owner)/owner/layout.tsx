@@ -28,6 +28,7 @@ import {
   ShieldAlert,
   X,
   Zap,
+  KeyRound,
 } from "lucide-react";
 import { MOTION_SPRINGS } from "@/lib/motion/presets";
 import { lumaposApi } from "@/lib/api/client";
@@ -336,16 +337,26 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                   <p className="truncate text-[11px] text-ink-secondary">{userRoleLabel}</p>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={loggingOut}
-                onClick={() => void handleLogout()}
-                title="Keluar Sesi"
-                aria-label="Keluar Sesi"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-ink-secondary transition hover:bg-semantic-downBg hover:text-semantic-down disabled:opacity-50"
-              >
-                <LogOut className="h-4 w-4" strokeWidth={1.75} />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <Link
+                  href="/change-password"
+                  title="Ganti Password Akun"
+                  aria-label="Ganti Password Akun"
+                  className="flex h-8 w-8 items-center justify-center rounded-xl text-ink-secondary transition hover:bg-pastel-lilac/60 hover:text-accent-violet"
+                >
+                  <KeyRound className="h-4 w-4" strokeWidth={1.75} />
+                </Link>
+                <button
+                  type="button"
+                  disabled={loggingOut}
+                  onClick={() => void handleLogout()}
+                  title="Keluar Sesi"
+                  aria-label="Keluar Sesi"
+                  className="flex h-8 w-8 items-center justify-center rounded-xl text-ink-secondary transition hover:bg-semantic-downBg hover:text-semantic-down disabled:opacity-50"
+                >
+                  <LogOut className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
             </div>
           </div>
         </aside>

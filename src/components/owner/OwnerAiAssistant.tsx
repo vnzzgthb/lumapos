@@ -13,6 +13,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { modalVariants } from "@/lib/motion/presets";
+import { useOwnerFilterStore } from "@/hooks/useOwnerLiveData";
 
 interface ChatMessage {
   id: string;
@@ -41,6 +42,7 @@ const QUICK_PROMPTS = [
 
 export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
   const pathname = usePathname();
+  const { selectedOutletId } = useOwnerFilterStore();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
@@ -88,6 +90,7 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: clean,
+          outletId: selectedOutletId || undefined,
           history: nextHistory.slice(-6).map((m) => ({ role: m.role, content: m.content })),
         }),
       });

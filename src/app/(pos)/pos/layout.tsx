@@ -18,6 +18,7 @@ import {
   Sparkles,
   Zap,
   LogOut,
+  KeyRound,
 } from "lucide-react";
 import { MOTION_SPRINGS } from "@/lib/motion/presets";
 import { lumaposApi } from "@/lib/api/client";
@@ -225,6 +226,14 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
                 <LayoutDashboard className="h-4 w-4" strokeWidth={1.75} />
               </Link>
             )}
+
+            <Link
+              href="/change-password"
+              title="Ganti Password Akun"
+              className="flex h-10 w-10 items-center justify-center rounded-control border border-white/80 bg-white/75 text-ink-secondary transition hover:text-accent-violet"
+            >
+              <KeyRound className="h-4 w-4" strokeWidth={1.75} />
+            </Link>
 
             <button
               type="button"

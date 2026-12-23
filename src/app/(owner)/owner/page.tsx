@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
@@ -16,6 +16,9 @@ import {
   CreditCard,
   AlertTriangle,
   PackageCheck,
+  CheckCircle2,
+  Rocket,
+  X,
 } from "lucide-react";
 import { DEMO_OWNER_OVERVIEW } from "@/lib/demoData";
 import { lumaposApi } from "@/lib/api/client";
@@ -132,6 +135,25 @@ export default function OwnerOverviewPage() {
       }) as Promise<RawOverviewResponse>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
+
+  const [quickStartDismissed, setQuickStartDismissed] = useState(true);
+
+  useEffect(() => {
+    try {
+      setQuickStartDismissed(window.localStorage.getItem("lumapos_quickstart_dismissed") === "1");
+    } catch {
+      setQuickStartDismissed(false);
+    }
+  }, []);
+
+  const dismissQuickStart = () => {
+    setQuickStartDismissed(true);
+    try {
+      window.localStorage.setItem("lumapos_quickstart_dismissed", "1");
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const data = useMemo(() => {
     if (demoMode) return DEMO_OWNER_OVERVIEW;
@@ -323,6 +345,90 @@ export default function OwnerOverviewPage() {
       animate="visible"
       className="flex flex-col gap-3.5"
     >
+      {/* Panduan Mulai Cepat untuk UMKM baru yang belum memiliki transaksi */}
+      {!demoMode && !quickStartDismissed && data.recent_transactions.length === 0 && (
+        <motion.div
+          variants={bentoCardVariants}
+          className="bento-card border border-pastel-lavender/80 bg-gradient-to-r from-pastel-lilac/65 via-white/90 to-pastel-rose/50 p-4"
+        >
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-lavender/50 text-accent-violet">
+                <Rocket className="h-4 w-4" strokeWidth={1.85} />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-ink-primary">
+                  Mulai Cepat LumaPOS — 4 Langkah Siap Jualan
+                </h2>
+                <p className="text-[11px] text-ink-secondary">
+                  Ikuti urutan ini agar kasir, stok, dan laporan keuangan langsung sinkron otomatis.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={dismissQuickStart}
+              title="Sembunyikan panduan"
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-white/80 text-ink-muted hover:text-ink-primary"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              {
+                step: "1",
+                title: "Tambah Produk & Stok",
+                desc: "Input barang/menu, kategori & stok awal",
+                href: "/owner/products",
+                done: data.top_products.length > 0 || data.low_stock.length > 0,
+              },
+              {
+                step: "2",
+                title: "Atur Kas & MDR QRIS",
+                desc: "Cek saldo laci, rekening & aturan QRIS",
+                href: "/owner/finance",
+                done: data.financial_accounts.length > 0,
+              },
+              {
+                step: "3",
+                title: "Buat Akun Kasir",
+                desc: "Tambahkan akun & PIN 6 digit kasir",
+                href: "/owner/staff",
+                done: (overviewQuery.data?.active_shifts?.length ?? 0) > 0,
+              },
+              {
+                step: "4",
+                title: "Buka Shift & Jualan",
+                desc: "Input modal laci lalu proses struk pertama",
+                href: "/pos/shift",
+                done: data.recent_transactions.length > 0,
+              },
+            ].map((item) => (
+              <Link
+                key={item.step}
+                href={item.href}
+                className="flex items-start gap-2.5 rounded-tile border border-white/90 bg-white/80 p-3 transition hover:border-accent-violet/40 hover:bg-white"
+              >
+                <div
+                  className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                    item.done
+                      ? "bg-semantic-upBg text-semantic-up"
+                      : "bg-pastel-lilac text-accent-violet"
+                  }`}
+                >
+                  {item.done ? <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} /> : item.step}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-ink-primary">{item.title}</p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-ink-secondary">{item.desc}</p>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </motion.div>
+      )}
+
       {/* ROW 1: 5 KPI Summary Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {kpiCards.map((kpi) => {

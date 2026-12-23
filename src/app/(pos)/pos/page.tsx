@@ -34,6 +34,7 @@ import {
   Layers,
   Camera,
   RefreshCw,
+  Store,
 } from "lucide-react";
 import { DEMO_POS_CATALOG, type PosCatalogItem } from "@/lib/demoData";
 import { usePosCartStore, type CartItem, type PosOrderType } from "@/stores/usePosCartStore";
@@ -41,6 +42,7 @@ import { useShiftStore } from "@/stores/useShiftStore";
 import { calculatePosTotals } from "@/lib/calculators/posMath";
 import { lumaposApi } from "@/lib/api/client";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
+import { useOwnerFilterStore, type LiveStaffPayload } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { MOTION_SPRINGS, SILKY_EASE, modalVariants } from "@/lib/motion/presets";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
@@ -180,6 +182,18 @@ export default function PosCashierPage() {
   } | null>(null);
 
   const { demoMode, me, ops, effectiveOutletId, invalidatePos } = usePosLiveData();
+  const { selectedOutletId, setSelectedOutletId } = useOwnerFilterStore();
+  const canSwitchBranch = me?.role === "owner" || me?.role === "co_owner_finance";
+  const ownerOutletsQuery = useQuery({
+    queryKey: ["owner-staff-outlets"],
+    queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
+    enabled: !demoMode && Boolean(me?.businessId) && canSwitchBranch,
+    staleTime: 60_000,
+  });
+  const switchableOutlets = useMemo(
+    () => (ownerOutletsQuery.data?.outlets ?? []).filter((o) => o.is_active !== false),
+    [ownerOutletsQuery.data?.outlets]
+  );
   const demoShift = useShiftStore();
 
   const {
@@ -1080,9 +1094,28 @@ export default function PosCashierPage() {
         {/* Header Bar Kasir */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
           <div>
-            <h1 className="text-lg font-bold tracking-tight text-ink-primary">
-              POS Kasir — {outletTitle}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-bold tracking-tight text-ink-primary">
+                POS Kasir — {outletTitle}
+              </h1>
+              {canSwitchBranch && switchableOutlets.length > 1 && (
+                <div className="inline-flex items-center gap-1 rounded-full border border-pastel-lavender/80 bg-white/85 px-2.5 py-1 text-[11px] font-semibold text-accent-violet">
+                  <Store className="h-3 w-3 shrink-0" strokeWidth={2} />
+                  <select
+                    aria-label="Pindah Cabang Kasir"
+                    value={selectedOutletId || effectiveOutletId || ""}
+                    onChange={(e) => setSelectedOutletId(e.target.value)}
+                    className="bg-transparent text-[11px] font-bold text-ink-primary focus:outline-none"
+                  >
+                    {switchableOutlets.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
             <p className="text-xs text-ink-secondary">
               {shiftIsOpen ? shiftBadgeLabel : "Shift Ditutup — Buka di Menu Shift"} • {cashierTitle} • Anti-Fraud Aktif
             </p>

@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
+import { requireRole } from "@/lib/api/routeHelpers";
 import { buildExcelXmlString, type ExportTablePayload } from "@/lib/exports/reportExporter";
 
+const EXPORT_ROLES = ["owner", "co_owner_finance", "outlet_manager"] as const;
+
 export async function POST(request: Request) {
+  const auth = await requireRole(EXPORT_ROLES);
+  if ("response" in auth) return auth.response;
+
   try {
     const body = (await request.json()) as ExportTablePayload;
     if (!body?.title || !Array.isArray(body?.headers)) {

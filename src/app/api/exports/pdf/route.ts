@@ -1,11 +1,17 @@
 import { NextResponse } from "next/server";
+import { requireRole } from "@/lib/api/routeHelpers";
 import { type ExportTablePayload } from "@/lib/exports/reportExporter";
+
+const EXPORT_ROLES = ["owner", "co_owner_finance", "outlet_manager"] as const;
 
 /**
  * Menghasilkan dokumen HTML Printable SAK EMKM bergaya pastel bersih siap Save-as-PDF
  * (siap untuk presentasi internal maupun pengajuan pembiayaan / KUR ke bank).
  */
 export async function POST(request: Request) {
+  const auth = await requireRole(EXPORT_ROLES);
+  if ("response" in auth) return auth.response;
+
   try {
     const body = (await request.json()) as ExportTablePayload;
     const esc = (v: string | number) =>
