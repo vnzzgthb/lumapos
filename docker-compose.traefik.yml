@@ -1,4 +1,4 @@
-# Override Docker Compose untuk Deploy Produksi LumaPOS di belakang Traefik (HTTPS + SSE)
+# Override Docker Compose untuk Deploy Produksi LumaPOS di belakang Traefik (HTTP + HTTPS + SSE)
 # Jalankan:
 #   docker compose -f docker-compose.yml -f docker-compose.traefik.yml --env-file .env.local up -d --build
 
@@ -10,12 +10,15 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik_default}"
+      # Router HTTP (port 80)
+      - "traefik.http.routers.lumapos.entrypoints=web"
       - "traefik.http.routers.lumapos.rule=Host(`${TRAEFIK_DOMAIN:-pos.domain-anda.com}`)"
-      - "traefik.http.routers.lumapos.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
-      - "traefik.http.routers.lumapos.tls=true"
-      - "traefik.http.routers.lumapos.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}"
+      # Router HTTPS (port 443)
+      - "traefik.http.routers.lumapos-tls.entrypoints=websecure"
+      - "traefik.http.routers.lumapos-tls.rule=Host(`${TRAEFIK_DOMAIN:-pos.domain-anda.com}`)"
+      - "traefik.http.routers.lumapos-tls.tls=true"
+      # Service internal Next.js (port 3000) + flush cepat untuk Real-Time SSE (/api/events)
       - "traefik.http.services.lumapos.loadbalancer.server.port=3000"
-      # Flush cepat agar real-time SSE (/api/events) tidak tertahan buffer Traefik
       - "traefik.http.services.lumapos.loadbalancer.responseforwarding.flushinterval=100ms"
 
 networks:
