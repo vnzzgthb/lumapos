@@ -106,9 +106,15 @@ export async function POST(request: Request) {
     }
 
     if (body.action === "create_po") {
-      const outletId = isUuid(body.outletId) ? body.outletId : session.outletId;
-      if (!isUuid(outletId) || !isUuid(body.supplierId)) {
-        return NextResponse.json({ error: "outletId dan supplierId valid wajib diisi." }, { status: 400 });
+      const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
+      let outletId =
+        canSwitchOutlet && isUuid(body.outletId)
+          ? body.outletId
+          : isUuid(session.outletId)
+          ? session.outletId
+          : null;
+      if (!isUuid(body.supplierId)) {
+        return NextResponse.json({ error: "supplierId valid wajib diisi." }, { status: 400 });
       }
       if (!Array.isArray(body.items) || body.items.length === 0) {
         return NextResponse.json({ error: "Minimal 1 item PO wajib diisi." }, { status: 400 });
@@ -157,6 +163,14 @@ export async function POST(request: Request) {
       }
 
       const data = await withUserDbContext(session.userId, async (client) => {
+        if (!outletId) {
+          const outRes = await client.query<{ id: string }>(
+            "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1",
+            [session.businessId]
+          );
+          outletId = outRes.rows[0]?.id ?? null;
+        }
+        if (!outletId) throw { code: "P0001", message: "Cabang aktif tidak ditemukan." };
         const poNumber = strField(body.poNumber, 60) || docCode("PO");
         const total = subtotalSum.plus(landedCost);
         const poRes = await client.query<{ id: string }>(

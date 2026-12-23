@@ -64,8 +64,9 @@ export async function GET(request: Request) {
         client.query(
           `SELECT * FROM public.fixed_assets
            WHERE business_id = $1
+             AND ($2::uuid IS NULL OR outlet_id = $2::uuid)
            ORDER BY purchase_date DESC`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
         client.query(
           `SELECT l.*,
@@ -355,6 +356,25 @@ export async function POST(request: Request) {
       const finAccId = isUuid(body.financialAccountId) ? body.financialAccountId : null;
 
       const data = await withUserDbContext(session.userId, async (client) => {
+        let resolvedOutletId = outletId;
+        let payAcc: { id: string; coa_code: string; outlet_id: string | null } | null = null;
+        if (finAccId) {
+          const accRes = await client.query<{ id: string; coa_code: string; outlet_id: string | null }>(
+            "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+            [finAccId, session.businessId]
+          );
+          payAcc = accRes.rows[0] ?? null;
+          if (!payAcc) throw { code: "P0001", message: "Akun pembayaran aset tidak ditemukan." };
+          if (!resolvedOutletId && payAcc.outlet_id) resolvedOutletId = payAcc.outlet_id;
+        }
+        if (!resolvedOutletId) {
+          const outRes = await client.query<{ id: string }>(
+            "SELECT id FROM public.outlets WHERE business_id = $1 ORDER BY created_at ASC LIMIT 1",
+            [session.businessId]
+          );
+          resolvedOutletId = outRes.rows[0]?.id ?? null;
+        }
+
         const res = await client.query<{ id: string }>(
           `INSERT INTO public.fixed_assets
              (business_id, outlet_id, asset_name, asset_code, purchase_date, acquisition_cost, salvage_value, useful_life_months)
@@ -362,7 +382,7 @@ export async function POST(request: Request) {
            RETURNING id`,
           [
             session.businessId,
-            outletId,
+            resolvedOutletId,
             assetName,
             assetCode,
             purchaseDate,
@@ -373,30 +393,25 @@ export async function POST(request: Request) {
         );
         const assetId = res.rows[0].id;
 
-        if (finAccId) {
-          const accRes = await client.query<{ id: string; coa_code: string }>(
-            "SELECT id, coa_code FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
-            [finAccId, session.businessId]
-          );
-          if (!accRes.rows[0]) throw { code: "P0001", message: "Akun pembayaran aset tidak ditemukan." };
+        if (payAcc) {
           const amtStr = acquisitionCost.toFixed(2);
           await client.query(
             "UPDATE public.financial_accounts SET current_balance = current_balance - $1 WHERE id = $2",
-            [amtStr, finAccId]
+            [amtStr, payAcc.id]
           );
           const jRes = await client.query<{ id: string }>(
             `INSERT INTO public.journal_entries
                (business_id, outlet_id, entry_number, entry_date, reference_type, reference_id, description, created_by)
              VALUES ($1, $2, $3, $4::date, 'manual', $5, $6, $7)
              RETURNING id`,
-            [session.businessId, outletId, docCode("JRN-AST"), purchaseDate, assetId, `Pembelian Aset: ${assetName}`, session.userId]
+            [session.businessId, resolvedOutletId, docCode("JRN-AST"), purchaseDate, assetId, `Pembelian Aset: ${assetName}`, session.userId]
           );
           await client.query(
             `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
              VALUES
                ($1, $2, '1301', $4, 0.00, 'Perolehan aset tetap'),
                ($1, $2, $3, 0.00, $4, 'Pembayaran aset tetap')`,
-            [jRes.rows[0].id, session.businessId, accRes.rows[0].coa_code, amtStr]
+            [jRes.rows[0].id, session.businessId, payAcc.coa_code, amtStr]
           );
         }
 

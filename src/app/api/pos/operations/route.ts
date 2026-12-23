@@ -178,7 +178,11 @@ export async function GET(request: Request) {
              FROM public.orders o
              WHERE o.business_id = $1
                AND ($2::uuid IS NULL OR o.outlet_id = $2::uuid)
-               AND ($3::uuid IS NULL OR o.shift_id = $3::uuid)
+               AND (
+                 $3::uuid IS NULL
+                 OR o.shift_id = $3::uuid
+                 OR (o.kds_status IS NOT NULL AND o.kds_status <> 'served')
+               )
              ORDER BY o.created_at DESC
              LIMIT 100`,
             [session.businessId, outletId, shiftId]
@@ -614,6 +618,8 @@ export async function PATCH(request: Request) {
 
   const body = await readJson(request);
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
+  const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
+  const scopedOutletId = !canSwitchOutlet && session.outletId ? session.outletId : null;
 
   try {
     if (body.action === "update_table") {
@@ -629,8 +635,12 @@ export async function PATCH(request: Request) {
           table_number: string;
           active_held_order_id: string | null;
         }>(
-          "SELECT id, outlet_id, table_number, active_held_order_id FROM public.outlet_tables WHERE id = $1 AND business_id = $2 FOR UPDATE",
-          [body.tableId, session.businessId]
+          `SELECT id, outlet_id, table_number, active_held_order_id
+           FROM public.outlet_tables
+           WHERE id = $1 AND business_id = $2
+             AND ($3::uuid IS NULL OR outlet_id = $3::uuid)
+           FOR UPDATE`,
+          [body.tableId, session.businessId, scopedOutletId]
         );
         const tbl = tblRes.rows[0];
         if (!tbl) return null;
@@ -695,8 +705,12 @@ export async function PATCH(request: Request) {
           status: string;
           active_held_order_id: string | null;
         }>(
-          "SELECT id, status, active_held_order_id FROM public.outlet_tables WHERE business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
-          [session.businessId, [body.fromTableId, body.toTableId]]
+          `SELECT id, status, active_held_order_id
+           FROM public.outlet_tables
+           WHERE business_id = $1 AND id = ANY($2::uuid[])
+             AND ($3::uuid IS NULL OR outlet_id = $3::uuid)
+           FOR UPDATE`,
+          [session.businessId, [body.fromTableId, body.toTableId], scopedOutletId]
         );
         const fromTbl = res.rows.find((r) => r.id === body.fromTableId);
         const toTbl = res.rows.find((r) => r.id === body.toTableId);
@@ -732,8 +746,12 @@ export async function PATCH(request: Request) {
           table_number: string;
           active_held_order_id: string | null;
         }>(
-          "SELECT id, table_number, active_held_order_id FROM public.outlet_tables WHERE business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
-          [session.businessId, [body.sourceTableId, body.targetTableId]]
+          `SELECT id, table_number, active_held_order_id
+           FROM public.outlet_tables
+           WHERE business_id = $1 AND id = ANY($2::uuid[])
+             AND ($3::uuid IS NULL OR outlet_id = $3::uuid)
+           FOR UPDATE`,
+          [session.businessId, [body.sourceTableId, body.targetTableId], scopedOutletId]
         );
         const src = res.rows.find((r) => r.id === body.sourceTableId);
         const tgt = res.rows.find((r) => r.id === body.targetTableId);
@@ -786,6 +804,7 @@ export async function PATCH(request: Request) {
                completed_at = CASE WHEN $1 IN ('completed', 'picked_up') THEN COALESCE(completed_at, NOW()) ELSE completed_at END,
                wa_notified_at = CASE WHEN $3 = TRUE THEN NOW() ELSE wa_notified_at END
            WHERE id = $4 AND business_id = $5
+             AND ($6::uuid IS NULL OR outlet_id = $6::uuid)
            RETURNING *`,
           [
             status,
@@ -793,6 +812,7 @@ export async function PATCH(request: Request) {
             body.markWaNotified === true,
             body.jobId,
             session.businessId,
+            scopedOutletId,
           ]
         );
         return res.rows[0] ?? null;
@@ -807,8 +827,11 @@ export async function PATCH(request: Request) {
       }
       const deleted = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
-          "DELETE FROM public.held_orders WHERE id = $1 AND business_id = $2 RETURNING id",
-          [body.heldOrderId, session.businessId]
+          `DELETE FROM public.held_orders
+           WHERE id = $1 AND business_id = $2
+             AND ($3::uuid IS NULL OR outlet_id = $3::uuid)
+           RETURNING id`,
+          [body.heldOrderId, session.businessId, scopedOutletId]
         );
         return res.rows[0] ?? null;
       });
@@ -825,8 +848,9 @@ export async function PATCH(request: Request) {
           `UPDATE public.orders
            SET reprint_count = reprint_count + 1
            WHERE id = $1 AND business_id = $2
+             AND ($3::uuid IS NULL OR outlet_id = $3::uuid)
            RETURNING id, invoice_number, reprint_count`,
-          [body.orderId, session.businessId]
+          [body.orderId, session.businessId, scopedOutletId]
         );
         const ord = res.rows[0];
         if (!ord) return null;
@@ -856,8 +880,9 @@ export async function PATCH(request: Request) {
           `UPDATE public.orders
            SET kds_status = $1
            WHERE id = $2 AND business_id = $3
+             AND ($4::uuid IS NULL OR outlet_id = $4::uuid)
            RETURNING id, kds_status`,
-          [body.kdsStatus, body.orderId, session.businessId]
+          [body.kdsStatus, body.orderId, session.businessId, scopedOutletId]
         );
         return res.rows[0] ?? null;
       });
