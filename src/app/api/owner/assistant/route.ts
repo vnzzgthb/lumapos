@@ -171,9 +171,12 @@ async function askGeminiWithAudit(
 
   const primaryModel = (process.env.GEMINI_MODEL ?? "gemini-2.5-flash")
     .trim()
-    .replace(/^["']|["']$/g, "");
+    .replace(/^["']|["']$/g, "")
+    .replace(/^models\//, "");
+
+  // Coba model utama & daftar umum; jika semua 404, auto-discover dari endpoint /v1beta/models
   const modelsToTry = Array.from(
-    new Set([primaryModel, "gemini-2.5-flash", "gemini-2.0-flash"])
+    new Set([primaryModel, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest"])
   );
 
   const systemText = [
@@ -192,9 +195,9 @@ async function askGeminiWithAudit(
     { role: "user", parts: [{ text: question }] },
   ];
 
-  let lastReason = "Koneksi ke Gemini gagal";
-
-  for (const model of modelsToTry) {
+  const tryCallModel = async (
+    model: string
+  ): Promise<{ text: string | null; status: number; reason?: string }> => {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
     )}:generateContent?key=${encodeURIComponent(rawKey)}`;
@@ -218,10 +221,8 @@ async function askGeminiWithAudit(
         const errBody = (await res.json().catch(() => null)) as
           | { error?: { message?: string } }
           | null;
-        const msg = errBody?.error?.message?.slice(0, 120) || `HTTP ${res.status}`;
-        lastReason = `Gemini (${model}): ${msg}`;
-        if (res.status === 404) continue;
-        return { text: null, reason: lastReason };
+        const msg = errBody?.error?.message?.slice(0, 140) || `HTTP ${res.status}`;
+        return { text: null, status: res.status, reason: `Gemini (${model}): ${msg}` };
       }
       const json = (await res.json()) as {
         candidates?: { content?: { parts?: { text?: string }[] } }[];
@@ -230,12 +231,57 @@ async function askGeminiWithAudit(
         ?.map((p) => p.text ?? "")
         .join("")
         .trim();
-      if (text) return { text };
-      lastReason = `Gemini (${model}) mengembalikan respons kosong`;
+      if (text) return { text, status: 200 };
+      return { text: null, status: 200, reason: `Gemini (${model}) mengembalikan respons kosong` };
     } catch (err) {
-      lastReason = `Gemini (${model}): ${(err as Error).message.slice(0, 100)}`;
+      return { text: null, status: 0, reason: `Gemini (${model}): ${(err as Error).message.slice(0, 100)}` };
     } finally {
       clearTimeout(timer);
+    }
+  };
+
+  let lastReason = "Koneksi ke Gemini gagal";
+  let sawNotFound = false;
+
+  for (const model of modelsToTry) {
+    const out = await tryCallModel(model);
+    if (out.text) return { text: out.text };
+    lastReason = out.reason ?? lastReason;
+    if (out.status === 404) {
+      sawNotFound = true;
+      continue;
+    }
+    return { text: null, reason: lastReason };
+  }
+
+  // Auto-discover model yang aktif untuk API key ini jika semua kandidat 404
+  if (sawNotFound) {
+    try {
+      const listRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(rawKey)}`
+      );
+      if (listRes.ok) {
+        const listJson = (await listRes.json()) as {
+          models?: { name: string; supportedGenerationMethods?: string[] }[];
+        };
+        const available = (listJson.models ?? [])
+          .filter(
+            (m) =>
+              m.supportedGenerationMethods?.includes("generateContent") &&
+              /gemini/i.test(m.name)
+          )
+          .map((m) => m.name.replace(/^models\//, ""));
+        const preferred =
+          available.find((n) => /flash/i.test(n) && !modelsToTry.includes(n)) ??
+          available.find((n) => !modelsToTry.includes(n));
+        if (preferred) {
+          const out = await tryCallModel(preferred);
+          if (out.text) return { text: out.text };
+          lastReason = out.reason ?? lastReason;
+        }
+      }
+    } catch {
+      // Abaikan error discovery
     }
   }
 
