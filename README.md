@@ -213,28 +213,68 @@ Tambahkan baris berikut (jalan otomatis setiap jam `02:00`):
 ```
 
 ### Setup Off-Site Backup ke Google Drive (`rclone`)
-Agar data tetap aman walaupun disk VPS bermasalah:
+Agar data tetap aman walaupun disk VPS rusak, hubungkan `rclone` ke Google Drive pribadi dengan **Google OAuth Client ID sendiri** (gratis & permanen, tidak terdampak pensiunnya shared client ID rclone di 2026).
 
-1. **Install `rclone` di VPS:**
+#### Tahap 1 — Buat Google Client ID & Secret (Gratis, 1x Saja)
+1. Buka **https://console.cloud.google.com/** → buat Project baru (mis. `LumaPOS`).
+2. Menu kiri **APIs & Services → Library** → cari **Google Drive API** → klik **Enable**.
+3. Menu kiri **Google Auth Platform → Audience** (`https://console.cloud.google.com/auth/audience`):
+   - Atur User Type **External**, isi nama aplikasi `LumaPOS` dan email Anda.
+   - Di bagian **Test users**, klik **+ Add users** → masukkan alamat Gmail Google Drive Anda → klik **Save** *(wajib, kalau terlewat akan muncul `Error 403: access_denied`)*.
+4. Menu kiri **APIs & Services → Credentials** (`https://console.cloud.google.com/apis/credentials`):
+   - Klik **+ CREATE CREDENTIALS → OAuth client ID**.
+   - **Application type wajib pilih `Desktop app`** (agar **Client Secret** muncul) → beri nama `rclone` → **Create**.
+   - Simpan **Client ID** dan **Client Secret**.
+
+#### Tahap 2 — Install & Konfigurasi `rclone` di VPS
+1. Install `rclone` di VPS:
    ```bash
    curl https://rclone.org/install.sh | sudo bash
    ```
-2. **Hubungkan ke Google Drive:**
+2. Jalankan konfigurasi interaktif:
    ```bash
    rclone config
    ```
-   - Pilih `n` (New remote) → beri nama **`gdrive`**
-   - Pilih storage **Google Drive** (`drive`)
-   - `client_id` & `client_secret`: tekan **Enter** (kosongkan)
-   - `scope`: pilih **`1`** (Full access)
-   - `Use web browser to automatically authenticate?`: pilih **`n`** (karena VPS tanpa GUI)
-   - Salin perintah `rclone authorize "drive"` yang muncul lalu jalankan di komputer/laptop lokal Anda (unduh `rclone` di https://rclone.org/downloads/), login akun Google di browser, lalu salin token JSON hasilnya kembali ke terminal VPS → simpan (`y` lalu `q`).
-3. **Uji kirim backup ke Google Drive:**
+   Isi jawaban secara berurutan:
+   - `n` (New remote) → beri nama **`gdrive`**
+   - Storage → pilih **Google Drive** (`drive`)
+   - `client_id>` → paste **Client ID** dari Tahap 1
+   - `client_secret>` → paste **Client Secret** dari Tahap 1
+   - `scope>` → pilih **`1`** (`drive` / Full access)
+   - `service_account_file>` → tekan **Enter** (kosongkan)
+   - `Edit advanced config?` → ketik **`n`**
+   - `Use web browser to automatically authenticate...` → ketik **`n`** *(karena VPS tanpa browser)*
+3. Terminal VPS akan menampilkan perintah `rclone authorize "drive" "..."`. **Jangan tutup terminal VPS**, lalu di **laptop Windows Anda**:
+   - Install `rclone` via PowerShell: `winget install Rclone.Rclone` (atau unduh di https://rclone.org/downloads/).
+   - Jalankan perintah `rclone authorize "drive" "..."` persis seperti yang ditampilkan VPS.
+   - Login akun Google Anda di browser → jika muncul peringatan *"Google hasn't verified this app"*, klik **Advanced / Lanjutan → Go to LumaPOS (unsafe) → Allow**.
+   - Copy 1 baris token JSON `{"access_token":...}` yang muncul di PowerShell laptop, lalu **paste** ke `config_token>` di terminal VPS → Enter.
+4. Selesaikan prompt terakhir di VPS:
+   - `Configure this as a Shared Drive (Team Drive)?` → **`n`**
+   - `Keep this "gdrive" remote?` → **`y`**
+   - Keluar → **`q`**
+
+#### Tahap 3 — Uji Backup & Pasang Cron Harian
+1. Pastikan nama remote cocok (cek dengan `rclone listremotes`, misalnya keluar `gdrive:`):
    ```bash
+   chmod +x ~/lumapos/scripts/backup-lumapos.sh
    RCLONE_REMOTE="gdrive:lumapos-backups" /root/lumapos/scripts/backup-lumapos.sh
    ```
-4. **Aktifkan di `crontab -e`:**
+   Pastikan di Google Drive muncul folder **`lumapos-backups`** berisi **2 file**:
+   - `lumapos-db-YYYY-MM-DD_HHMM.sql.gz` (seluruh database PostgreSQL)
+   - `lumapos-uploads-YYYY-MM-DD_HHMM.tar.gz` (foto produk, logo struk, QRIS, selfie shift)
+2. Daftarkan cron otomatis setiap jam `02:00` (ganti `gdrive` jika nama remote Anda berbeda):
    ```bash
-   0 2 * * * RCLONE_REMOTE="gdrive:lumapos-backups" /root/lumapos/scripts/backup-lumapos.sh >> /var/log/lumapos-backup.log 2>&1
+   (crontab -l 2>/dev/null | grep -v backup-lumapos.sh; echo '0 2 * * * RCLONE_REMOTE="gdrive:lumapos-backups" /root/lumapos/scripts/backup-lumapos.sh >> /var/log/lumapos-backup.log 2>&1') | crontab -
+   crontab -l
    ```
-   Cek log backup kapan saja dengan `tail -n 30 /var/log/lumapos-backup.log`.
+   Cek log backup kapan saja: `tail -n 30 /var/log/lumapos-backup.log`.
+
+#### Cara Restore Cepat dari File Backup
+```bash
+# 1. Restore Database PostgreSQL
+gunzip -c ~/lumapos-backups/lumapos-db-YYYY-MM-DD_HHMM.sql.gz | docker exec -i lumapos-db psql -U lumapos -d lumapos_db
+
+# 2. Restore Folder Uploads (foto produk, logo, QRIS, selfie)
+docker exec -i lumapos-web tar -xzf - -C /app < ~/lumapos-backups/lumapos-uploads-YYYY-MM-DD_HHMM.tar.gz
+```
