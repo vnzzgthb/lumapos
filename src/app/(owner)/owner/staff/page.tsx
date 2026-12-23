@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
+import Decimal from "decimal.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -22,7 +23,12 @@ import {
   Settings2,
   Upload,
   QrCode,
+  Printer,
+  Trash2,
+  Clock,
+  ExternalLink,
 } from "lucide-react";
+import { NumericInput } from "@/components/ui/NumericInput";
 import {
   useAdminStore,
   type OutletConfig,
@@ -52,9 +58,19 @@ export default function OwnerStaffPage() {
   const { demoMode, me } = useOwnerSession();
   const queryClient = useQueryClient();
 
+  const now = new Date();
+  const [payrollMonth, setPayrollMonth] = useState(
+    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`
+  );
+  const [adjModalStaff, setAdjModalStaff] = useState<{ id: string; fullName: string } | null>(null);
+  const [adjType, setAdjType] = useState<"deduction" | "bonus" | "commission">("deduction");
+  const [adjAmount, setAdjAmount] = useState<number>(0);
+  const [adjReason, setAdjReason] = useState("");
+  const [selfiePreview, setSelfiePreview] = useState<{ name: string; url: string; subtitle: string } | null>(null);
+
   const staffQuery = useQuery({
-    queryKey: ["owner-staff"],
-    queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
+    queryKey: ["owner-staff", payrollMonth],
+    queryFn: () => lumaposApi.getOwnerStaff(payrollMonth) as Promise<LiveStaffPayload>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
@@ -78,13 +94,35 @@ export default function OwnerStaffPage() {
     }));
   }, [demoMode, demoStore.outlets, staffQuery.data?.outlets]);
 
-  const staffMembers: StaffMember[] = useMemo(() => {
+  const staffMembers: (StaffMember & {
+    isOnShift?: boolean;
+    lastSelfiePath?: string | null;
+    lastCheckinLat?: number | null;
+    lastCheckinLng?: number | null;
+    autoShortageDeduction?: number;
+    autoLateDeduction?: number;
+    lateShiftsCount?: number;
+    manualDeductions?: number;
+  })[] = useMemo(() => {
     if (demoMode) return demoStore.staffMembers;
     return (staffQuery.data?.staffMemberships ?? []).map((m) => {
       const emailStr = m.email || "-";
       const displayLogin = emailStr.endsWith("@staff.lumapos.local")
         ? emailStr.replace(/(\.[a-f0-9]{8})?@staff\.lumapos\.local$/i, "")
         : emailStr;
+      const autoShort = Number(m.auto_shortage_deduction ?? 0);
+      const autoLate = Number(m.auto_late_deduction ?? 0);
+      const manualDed = Number(m.manual_deductions ?? 0);
+      const totalDed = new Decimal(autoShort).plus(autoLate).plus(manualDed).toNumber();
+      const shiftsCount = Number(m.shifts_this_month ?? 0);
+      const lastOpenStr = m.last_shift_opened_at
+        ? new Date(m.last_shift_opened_at).toLocaleString("id-ID", {
+            day: "2-digit",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : null;
       return {
         id: m.id,
         fullName: m.full_name || displayLogin || "Staf Terdaftar",
@@ -105,13 +143,26 @@ export default function OwnerStaffPage() {
         maxDiscountPct: Number(m.max_discount_pct ?? 0),
         isActive: Boolean(m.is_active),
         baseSalary: Number(m.base_salary ?? 0),
-        accruedCommission: 0,
-        deductions: 0,
-        shiftsThisMonth: 0,
-        lastSelfieCheckin: "Belum ada shift",
+        accruedCommission: Number(m.accrued_commission ?? 0),
+        deductions: totalDed,
+        autoShortageDeduction: autoShort,
+        autoLateDeduction: autoLate,
+        lateShiftsCount: Number(m.late_shifts_count ?? 0),
+        manualDeductions: manualDed,
+        shiftsThisMonth: shiftsCount,
+        isOnShift: Boolean(m.is_on_shift),
+        lastSelfiePath: m.last_selfie_path ?? null,
+        lastCheckinLat: m.last_checkin_lat ?? null,
+        lastCheckinLng: m.last_checkin_lng ?? null,
+        lastSelfieCheckin: lastOpenStr
+          ? `${lastOpenStr}${m.last_selfie_path ? " (Selfie ada)" : " (Tanpa foto)"}`
+          : "Belum ada shift",
       };
     });
   }, [demoMode, demoStore.staffMembers, staffQuery.data?.staffMemberships]);
+
+  const shiftLogs = staffQuery.data?.shiftLogs ?? [];
+  const payrollAdjustments = staffQuery.data?.payrollAdjustments ?? [];
 
   const [tab, setTab] = useState<"whitelist" | "payroll" | "outlets">("whitelist");
 
@@ -153,6 +204,9 @@ export default function OwnerStaffPage() {
     taxInclusive: boolean;
     serviceChargeRate: number;
     enabledModes: string[];
+    shiftStartTime: string;
+    lateToleranceMinutes: number;
+    latePenaltyAmount: number;
   } | null>(null);
   const [uploadingQris, setUploadingQris] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -365,6 +419,9 @@ export default function OwnerStaffPage() {
       taxInclusive: o.taxInclusive,
       serviceChargeRate: o.serviceChargeRate,
       enabledModes: o.enabledModes.length > 0 ? [...o.enabledModes] : ["retail"],
+      shiftStartTime: raw?.shift_start_time ?? "",
+      lateToleranceMinutes: Number(raw?.late_tolerance_minutes ?? 15),
+      latePenaltyAmount: Number(raw?.late_penalty_amount ?? 0),
     });
   };
 
@@ -437,6 +494,9 @@ export default function OwnerStaffPage() {
         taxInclusive: editOutlet.taxInclusive,
         serviceChargeRate: editOutlet.serviceChargeRate,
         enabledModes: editOutlet.enabledModes,
+        shiftStartTime: editOutlet.shiftStartTime.trim() || undefined,
+        lateToleranceMinutes: editOutlet.lateToleranceMinutes,
+        latePenaltyAmount: editOutlet.latePenaltyAmount,
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-staff"] }),
@@ -449,6 +509,112 @@ export default function OwnerStaffPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleAddPayrollAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjModalStaff || adjAmount <= 0 || !adjReason.trim()) return;
+    setErrorMsg(null);
+    if (demoMode) {
+      setAdjModalStaff(null);
+      setAdjAmount(0);
+      setAdjReason("");
+      return;
+    }
+    try {
+      setBusy(true);
+      await lumaposApi.mutateOwnerStaff({
+        action: "add_payroll_adjustment",
+        membershipId: adjModalStaff.id,
+        periodMonth: payrollMonth,
+        adjustmentType: adjType,
+        amount: adjAmount,
+        reason: adjReason.trim(),
+      });
+      await queryClient.invalidateQueries({ queryKey: ["owner-staff"] });
+      setFeedback(
+        `${adjType === "deduction" ? "Potongan" : adjType === "bonus" ? "Bonus" : "Komisi"} ${formatIDR(adjAmount)} untuk ${adjModalStaff.fullName} tersimpan.`
+      );
+      setAdjModalStaff(null);
+      setAdjAmount(0);
+      setAdjReason("");
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeletePayrollAdjustment = async (adjustmentId: string) => {
+    setErrorMsg(null);
+    if (demoMode) return;
+    try {
+      setBusy(true);
+      await lumaposApi.mutateOwnerStaff({
+        action: "delete_payroll_adjustment",
+        adjustmentId,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["owner-staff"] });
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleShiftWaive = async (shiftId: string, waived: boolean) => {
+    setErrorMsg(null);
+    if (demoMode) return;
+    try {
+      setBusy(true);
+      await lumaposApi.patchOwnerStaff({
+        action: "toggle_shift_variance_waive",
+        shiftId,
+        waived,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["owner-staff"] });
+      setFeedback(
+        waived
+          ? "Potongan selisih kas pada shift ini dibebaskan (tetap tercatat di log audit)."
+          : "Potongan selisih kas pada shift ini diaktifkan kembali ke payroll."
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePrintPayslip = (st: (typeof staffMembers)[number]) => {
+    const takeHome = new Decimal(st.baseSalary)
+      .plus(st.accruedCommission)
+      .minus(st.deductions)
+      .toNumber();
+    const esc = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const bizName = staffQuery.data?.business?.name || "LumaPOS UMKM";
+    const win = window.open("", "_blank", "width=540,height=680");
+    if (!win) return;
+    win.document.open();
+    win.document.write(`<!doctype html><html><head><meta charset="utf-8"/><title>Slip Gaji - ${esc(st.fullName)}</title>
+      <style>body{font-family:system-ui,sans-serif;padding:24px;color:#1F1D36;max-width:460px;margin:0 auto;}h1{font-size:18px;margin:0;}p.sub{font-size:12px;color:#6B6885;margin:4px 0 16px;}table{width:100%;border-collapse:collapse;font-size:13px;margin:12px 0;}td{padding:8px 0;border-bottom:1px solid #eee;}td.r{text-align:right;font-variant-numeric:tabular-nums;}.tot{font-size:16px;font-weight:800;border-top:2px solid #1F1D36;padding-top:10px;}</style>
+      </head><body>
+      <h1>SLIP GAJI PEGAWAI</h1>
+      <p class="sub">${esc(bizName)} • Periode ${esc(payrollMonth)}</p>
+      <table>
+        <tr><td>Nama Pegawai</td><td class="r"><strong>${esc(st.fullName)}</strong></td></tr>
+        <tr><td>Jabatan / Cabang</td><td class="r">${esc(ROLE_LABELS[st.role])} • ${esc(st.outletName)}</td></tr>
+        <tr><td>Kehadiran Shift</td><td class="r">${st.shiftsThisMonth} shift</td></tr>
+        <tr><td>Gaji Pokok</td><td class="r">${formatIDR(st.baseSalary)}</td></tr>
+        <tr><td>Komisi &amp; Bonus</td><td class="r" style="color:#168A68">+${formatIDR(st.accruedCommission)}</td></tr>
+        <tr><td>Potongan Selisih Kas (Blind Closing)</td><td class="r" style="color:#D64560">-${formatIDR(st.autoShortageDeduction ?? 0)}</td></tr>
+        <tr><td>Potongan Keterlambatan (${st.lateShiftsCount ?? 0}x)</td><td class="r" style="color:#D64560">-${formatIDR(st.autoLateDeduction ?? 0)}</td></tr>
+        <tr><td>Potongan Manual (Kasbon/Denda)</td><td class="r" style="color:#D64560">-${formatIDR(st.manualDeductions ?? 0)}</td></tr>
+        <tr><td class="tot">Total Diterima (Take Home Pay)</td><td class="r tot">${formatIDR(takeHome)}</td></tr>
+      </table>
+      <p class="sub" style="margin-top:24px;">Dicetak otomatis oleh LumaPOS pada ${new Date().toLocaleString("id-ID")}</p>
+      <script>window.onload=function(){window.print();};</script></body></html>`);
+    win.document.close();
   };
 
   const handleCreateOutlet = async (e: React.FormEvent) => {
@@ -882,67 +1048,365 @@ export default function OwnerStaffPage() {
 
       {/* TAB 2: ABSENSI SHIFT, KOMISI & GAJI */}
       {tab === "payroll" && (
-        <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden">
-          <div className="flex items-center justify-between border-b border-pastel-lilac px-6 py-4">
-            <div className="flex items-center gap-2">
-              <BadgeDollarSign className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
-              <div>
-                <h2 className="text-sm font-bold text-ink-primary">
-                  Rekap Absensi Selfie Shift, Komisi &amp; Estimasi Gaji Bulanan
-                </h2>
-                <p className="text-xs text-ink-secondary">
-                  Formula: Gaji Pokok + Komisi Jasa/Produk - Potongan Kasbon/Denda
-                </p>
+        <div className="space-y-4">
+          <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-pastel-lilac px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <BadgeDollarSign className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
+                <div>
+                  <h2 className="text-sm font-bold text-ink-primary">
+                    Rekap Absensi Selfie Shift, Komisi &amp; Potongan Otomatis
+                  </h2>
+                  <p className="text-[11px] text-ink-secondary">
+                    Gaji Pokok + Komisi/Bonus - (Tekor Kas Blind Closing + Potongan Manual)
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-[11px] font-semibold text-ink-secondary">Periode:</label>
+                <input
+                  type="month"
+                  value={payrollMonth}
+                  onChange={(e) => setPayrollMonth(e.target.value)}
+                  className="h-9 rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
+                />
               </div>
             </div>
-          </div>
 
-          <div className="max-h-[calc(100vh-360px)] overflow-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
-                <tr>
-                  <th className="px-5 py-3.5">Staf &amp; Absensi Terakhir</th>
-                  <th className="px-4 py-3.5 text-right">Shift Bln Ini</th>
-                  <th className="px-4 py-3.5 text-right">Gaji Pokok</th>
-                  <th className="px-4 py-3.5 text-right">Komisi Jasa/POS</th>
-                  <th className="px-4 py-3.5 text-right">Potongan</th>
-                  <th className="px-5 py-3.5 text-right">Estimasi Take-Home</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-pastel-lilac/70">
-                {staffMembers.map((st) => {
-                  const takeHome = st.baseSalary + st.accruedCommission - st.deductions;
-                  return (
-                    <tr key={st.id} className="hover:bg-pastel-lilac/20">
-                      <td className="px-5 py-4">
-                        <p className="font-bold text-ink-primary">{st.fullName}</p>
-                        <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-ink-muted">
-                          <Camera className="h-3 w-3 text-accent-violet" strokeWidth={1.75} />
-                          Selfie: {st.lastSelfieCheckin}
-                        </p>
-                      </td>
-                      <td className="px-4 py-4 text-right font-semibold tabular-nums">
-                        {st.shiftsThisMonth} shift
-                      </td>
-                      <td className="px-4 py-4 text-right tabular-nums">
-                        {formatIDR(st.baseSalary)}
-                      </td>
-                      <td className="px-4 py-4 text-right font-semibold text-semantic-up tabular-nums">
-                        +{formatIDR(st.accruedCommission)}
-                      </td>
-                      <td className="px-4 py-4 text-right text-semantic-down tabular-nums">
-                        {st.deductions > 0 ? `(${formatIDR(st.deductions)})` : "—"}
-                      </td>
-                      <td className="px-5 py-4 text-right font-bold text-ink-primary tabular-nums">
-                        {formatIDR(takeHome)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </motion.div>
+            <div className="max-h-[340px] overflow-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
+                  <tr>
+                    <th className="px-4 py-3">Staf &amp; Absensi Terakhir</th>
+                    <th className="px-3 py-3 text-right">Shift</th>
+                    <th className="px-3 py-3 text-right">Gaji Pokok</th>
+                    <th className="px-3 py-3 text-right">Komisi / Bonus</th>
+                    <th className="px-3 py-3 text-right">Potongan</th>
+                    <th className="px-3 py-3 text-right">Take-Home</th>
+                    <th className="px-4 py-3 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-pastel-lilac/70">
+                  {staffMembers.map((st) => {
+                    const takeHome = new Decimal(st.baseSalary)
+                      .plus(st.accruedCommission)
+                      .minus(st.deductions)
+                      .toNumber();
+                    return (
+                      <tr key={st.id} className="hover:bg-pastel-lilac/20">
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2">
+                            <p className="font-bold text-ink-primary">{st.fullName}</p>
+                            {st.isOnShift && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-semantic-upBg px-2 py-0.5 text-[10px] font-bold text-semantic-up">
+                                <Clock className="h-2.5 w-2.5" strokeWidth={2} />
+                                Sedang Bertugas
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+                            <span className="inline-flex items-center gap-1">
+                              <Camera className="h-3 w-3 text-accent-violet" strokeWidth={1.75} />
+                              {st.lastSelfieCheckin}
+                            </span>
+                            {st.lastSelfiePath && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelfiePreview({
+                                    name: st.fullName,
+                                    url: lumaposApi.getUploadUrl(st.lastSelfiePath!),
+                                    subtitle: st.lastSelfieCheckin,
+                                  })
+                                }
+                                className="font-semibold text-accent-violet hover:underline"
+                              >
+                                Lihat Selfie
+                              </button>
+                            )}
+                            {st.lastCheckinLat != null && st.lastCheckinLng != null && (
+                              <a
+                                href={`https://www.google.com/maps?q=${st.lastCheckinLat},${st.lastCheckinLng}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 font-semibold text-accent-periwinkle hover:underline"
+                              >
+                                <MapPin className="h-3 w-3" strokeWidth={1.75} />
+                                GPS
+                                <ExternalLink className="h-2.5 w-2.5" strokeWidth={1.75} />
+                              </a>
+                            )}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right font-semibold tabular-nums">
+                          {st.shiftsThisMonth} shift
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
+                          {formatIDR(st.baseSalary)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right font-semibold text-semantic-up tabular-nums">
+                          +{formatIDR(st.accruedCommission)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right text-semantic-down tabular-nums">
+                          {st.deductions > 0 ? (
+                            <div>
+                              <p className="font-bold">({formatIDR(st.deductions)})</p>
+                              {(st.autoShortageDeduction ?? 0) > 0 && (
+                                <p className="text-[10px] text-ink-muted">
+                                  Tekor: {formatIDR(st.autoShortageDeduction ?? 0)}
+                                </p>
+                              )}
+                              {(st.autoLateDeduction ?? 0) > 0 && (
+                                <p className="text-[10px] text-semantic-warn">
+                                  Telat ({st.lateShiftsCount ?? 0}x): {formatIDR(st.autoLateDeduction ?? 0)}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right font-bold text-ink-primary tabular-nums">
+                          {formatIDR(takeHome)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setErrorMsg(null);
+                                setAdjModalStaff({ id: st.id, fullName: st.fullName });
+                                setAdjType("deduction");
+                                setAdjAmount(0);
+                                setAdjReason("");
+                              }}
+                              className="inline-flex h-7 items-center gap-1 rounded-control border border-pastel-lavender bg-white px-2 text-[11px] font-semibold text-accent-violet hover:bg-pastel-lilac/40"
+                            >
+                              <Plus className="h-3 w-3" strokeWidth={2} />
+                              <span>Potongan/Bonus</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePrintPayslip(st)}
+                              title="Cetak Slip Gaji"
+                              className="inline-flex h-7 items-center gap-1 rounded-control border border-pastel-lilac bg-white px-2 text-[11px] font-semibold text-ink-secondary hover:text-accent-violet"
+                            >
+                              <Printer className="h-3 w-3" strokeWidth={1.75} />
+                              <span>Slip</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </motion.div>
+
+          {/* Log Riwayat Shift & Audit Blind Closing */}
+          {!demoMode && (
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+              <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden xl:col-span-8">
+                <div className="flex items-center justify-between border-b border-pastel-lilac px-5 py-3">
+                  <div>
+                    <h3 className="text-xs font-bold text-ink-primary">
+                      Log Riwayat Shift Kasir &amp; Audit Blind Closing ({shiftLogs.length})
+                    </h3>
+                    <p className="text-[11px] text-ink-secondary">
+                      Selisih kas minus otomatis masuk potongan payroll kecuali dibebaskan Owner
+                    </p>
+                  </div>
+                </div>
+                <div className="max-h-72 overflow-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 text-[10px] font-bold uppercase text-ink-secondary">
+                      <tr>
+                        <th className="px-4 py-2.5">Kasir &amp; Waktu</th>
+                        <th className="px-3 py-2.5 text-right">Ekspektasi</th>
+                        <th className="px-3 py-2.5 text-right">Fisik</th>
+                        <th className="px-3 py-2.5 text-right">Selisih</th>
+                        <th className="px-4 py-2.5 text-right">Bukti / Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-pastel-lilac/60">
+                      {shiftLogs.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-6 text-center text-xs text-ink-muted">
+                            Belum ada riwayat shift kasir tercatat.
+                          </td>
+                        </tr>
+                      ) : (
+                        shiftLogs.map((sh) => {
+                          const variance = Number(sh.cash_variance ?? 0);
+                          const isShortage = sh.status === "closed" && variance < 0;
+                          return (
+                            <tr key={sh.id} className="hover:bg-pastel-lilac/15">
+                              <td className="px-4 py-2.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-ink-primary">{sh.cashier_name}</span>
+                                  <span
+                                    className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                                      sh.status === "open"
+                                        ? "bg-semantic-upBg text-semantic-up"
+                                        : "bg-pastel-lilac text-ink-secondary"
+                                    }`}
+                                  >
+                                    {sh.status === "open" ? "Aktif" : "Tutup"}
+                                  </span>
+                                  {(sh.late_minutes ?? 0) > 0 && (
+                                    <span className="rounded-full bg-semantic-warnBg px-1.5 py-0.5 text-[9px] font-bold text-semantic-warn tabular-nums">
+                                      Telat {sh.late_minutes} mnt
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] text-ink-muted">
+                                  {sh.outlet_name || "Cabang"} •{" "}
+                                  {new Date(sh.opened_at).toLocaleString("id-ID", {
+                                    day: "2-digit",
+                                    month: "short",
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}
+                                  {sh.closed_at
+                                    ? ` s/d ${new Date(sh.closed_at).toLocaleTimeString("id-ID", {
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                      })}`
+                                    : ""}
+                                </p>
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-ink-secondary">
+                                {sh.expected_cash != null ? formatIDR(Number(sh.expected_cash)) : "—"}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums font-semibold text-ink-primary">
+                                {sh.actual_cash != null ? formatIDR(Number(sh.actual_cash)) : "—"}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                                {sh.status === "open" ? (
+                                  <span className="text-[11px] text-ink-muted">Berjalan</span>
+                                ) : (
+                                  <div>
+                                    <span
+                                      className={`font-bold ${
+                                        variance < 0
+                                          ? "text-semantic-down"
+                                          : variance > 0
+                                          ? "text-semantic-up"
+                                          : "text-ink-primary"
+                                      }`}
+                                    >
+                                      {variance > 0 ? "+" : ""}
+                                      {formatIDR(variance)}
+                                    </span>
+                                    {isShortage && sh.variance_waived && (
+                                      <p className="text-[9px] font-semibold text-accent-violet">
+                                        Potongan Dibebaskan
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {sh.checkin_selfie_path && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelfiePreview({
+                                          name: sh.cashier_name,
+                                          url: lumaposApi.getUploadUrl(sh.checkin_selfie_path!),
+                                          subtitle: new Date(sh.opened_at).toLocaleString("id-ID"),
+                                        })
+                                      }
+                                      className="rounded-md bg-pastel-lilac px-2 py-1 text-[10px] font-bold text-accent-violet"
+                                    >
+                                      Selfie
+                                    </button>
+                                  )}
+                                  {sh.checkin_lat != null && sh.checkin_lng != null && (
+                                    <a
+                                      href={`https://www.google.com/maps?q=${sh.checkin_lat},${sh.checkin_lng}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="rounded-md bg-pastel-periwinkle/30 px-2 py-1 text-[10px] font-bold text-accent-periwinkle"
+                                    >
+                                      GPS
+                                    </a>
+                                  )}
+                                  {isShortage && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleToggleShiftWaive(sh.id, !sh.variance_waived)}
+                                      className={`rounded-md border px-2 py-1 text-[10px] font-bold ${
+                                        sh.variance_waived
+                                          ? "border-semantic-down/30 bg-semantic-downBg text-semantic-down"
+                                          : "border-pastel-lavender bg-white text-accent-violet"
+                                      }`}
+                                    >
+                                      {sh.variance_waived ? "Potong Lagi" : "Bebaskan"}
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </motion.div>
+
+              <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden xl:col-span-4">
+                <div className="border-b border-pastel-lilac px-4 py-3">
+                  <h3 className="text-xs font-bold text-ink-primary">
+                    Potongan &amp; Bonus Manual ({payrollMonth})
+                  </h3>
+                  <p className="text-[11px] text-ink-secondary">
+                    Kasbon pegawai, denda telat, atau komisi tambahan
+                  </p>
+                </div>
+                <div className="max-h-72 divide-y divide-pastel-lilac/60 overflow-y-auto">
+                  {payrollAdjustments.length === 0 ? (
+                    <p className="p-6 text-center text-xs text-ink-muted">
+                      Belum ada catatan potongan/bonus manual pada periode ini.
+                    </p>
+                  ) : (
+                    payrollAdjustments.map((adj) => (
+                      <div key={adj.id} className="flex items-start justify-between gap-2 px-4 py-3 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-bold text-ink-primary">{adj.staff_name}</p>
+                          <p className="text-[11px] text-ink-secondary">{adj.reason}</p>
+                          <span
+                            className={`mt-1 inline-block font-bold tabular-nums ${
+                              adj.adjustment_type === "deduction"
+                                ? "text-semantic-down"
+                                : "text-semantic-up"
+                            }`}
+                          >
+                            {adj.adjustment_type === "deduction" ? "-" : "+"}
+                            {formatIDR(Number(adj.amount))}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDeletePayrollAdjustment(adj.id)}
+                          className="rounded-lg p-1 text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
+                          aria-label="Hapus catatan"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* TAB 3: MULTI-OUTLETS & GEOFENCING */}
@@ -1280,6 +1744,63 @@ export default function OwnerStaffPage() {
                 </div>
               </div>
 
+              {/* Aturan Jam Masuk Shift & Denda Telat */}
+              <div className="grid grid-cols-1 gap-3 rounded-2xl border border-pastel-lilac bg-pastel-lilac/25 p-3.5 sm:grid-cols-3">
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-[11px] font-semibold text-ink-secondary">
+                      Jam Masuk Shift (WIB)
+                    </label>
+                    {editOutlet.shiftStartTime && (
+                      <button
+                        type="button"
+                        onClick={() => setEditOutlet({ ...editOutlet, shiftStartTime: "" })}
+                        className="text-[10px] font-bold text-semantic-down hover:underline"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="time"
+                    value={editOutlet.shiftStartTime}
+                    onChange={(e) =>
+                      setEditOutlet({ ...editOutlet, shiftStartTime: e.target.value })
+                    }
+                    className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-bold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                    Toleransi (Menit)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={180}
+                    value={editOutlet.lateToleranceMinutes}
+                    onChange={(e) =>
+                      setEditOutlet({
+                        ...editOutlet,
+                        lateToleranceMinutes: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-bold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                    Potongan Telat (Rp)
+                  </label>
+                  <NumericInput
+                    value={editOutlet.latePenaltyAmount}
+                    onChange={(v) => setEditOutlet({ ...editOutlet, latePenaltyAmount: v })}
+                    placeholder="0"
+                    className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-bold tabular-nums"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="mb-1.5 block text-[11px] font-semibold text-ink-secondary">
                   Mode POS Aktif (Menyaring Menu Sidebar Kasir)
@@ -1477,6 +1998,123 @@ export default function OwnerStaffPage() {
                 Simpan Cabang
               </button>
             </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal Input Potongan / Bonus Manual */}
+      <AnimatePresence>
+        {adjModalStaff && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              onSubmit={(e) => void handleAddPayrollAdjustment(e)}
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-sm space-y-3.5 p-6"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-ink-primary">Catat Potongan / Bonus</h3>
+                  <p className="text-[11px] text-ink-secondary">
+                    {adjModalStaff.fullName} • Periode {payrollMonth}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAdjModalStaff(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-secondary">Tipe Catatan</label>
+                <select
+                  value={adjType}
+                  onChange={(e) => setAdjType(e.target.value as "deduction" | "bonus" | "commission")}
+                  className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary"
+                >
+                  <option value="deduction">Potongan (Kasbon / Telat / Denda)</option>
+                  <option value="bonus">Bonus / Lembur</option>
+                  <option value="commission">Komisi Penjualan / Jasa</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-secondary">Nominal (Rp)</label>
+                <NumericInput
+                  value={adjAmount}
+                  onChange={setAdjAmount}
+                  placeholder="Contoh: 50000"
+                  className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums text-ink-primary focus:border-accent-violet focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-secondary">Keterangan</label>
+                <input
+                  required
+                  value={adjReason}
+                  onChange={(e) => setAdjReason(e.target.value)}
+                  placeholder="Contoh: Kasbon harian / Bonus target"
+                  className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy || adjAmount <= 0}
+                className="cta-pastel-gradient h-10 w-full rounded-control text-xs font-bold disabled:opacity-55"
+              >
+                {busy ? "Menyimpan..." : "Simpan ke Payroll"}
+              </button>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal Preview Foto Selfie Absensi */}
+      <AnimatePresence>
+        {selfiePreview && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setSelfiePreview(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/40 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              onClick={(e) => e.stopPropagation()}
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-sm space-y-3 p-5"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-ink-primary">Selfie Check-In: {selfiePreview.name}</h3>
+                  <p className="text-[11px] text-ink-secondary">{selfiePreview.subtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelfiePreview(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={selfiePreview.url}
+                alt={`Selfie ${selfiePreview.name}`}
+                className="max-h-80 w-full rounded-2xl border border-pastel-lilac object-cover"
+              />
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

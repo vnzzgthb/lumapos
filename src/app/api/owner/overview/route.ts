@@ -14,7 +14,7 @@ export async function GET(request: Request) {
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
-      const [ovRes, kdsRes, jobsRes] = await Promise.all([
+      const [ovRes, kdsRes, jobsRes, activeShiftsRes] = await Promise.all([
         client.query(
           "SELECT public.get_owner_dashboard_overview($1, $2, COALESCE($3::date, CURRENT_DATE - 6), COALESCE($4::date, CURRENT_DATE)) AS overview",
           [session.businessId, outletId, startDate, endDate]
@@ -37,6 +37,7 @@ export async function GET(request: Request) {
            FROM public.orders o
            WHERE o.business_id = $1
              AND o.status <> 'voided'
+             AND o.order_type IN ('dine_in', 'ojol', 'takeaway', 'delivery')
              AND o.kds_status IS NOT NULL
              AND ($2::uuid IS NULL OR o.outlet_id = $2::uuid)
            ORDER BY CASE WHEN o.kds_status <> 'served' THEN 0 ELSE 1 END, o.created_at DESC
@@ -59,6 +60,53 @@ export async function GET(request: Request) {
            LIMIT 20`,
           [session.businessId, outletId]
         ),
+        client.query<{
+          id: string;
+          outlet_id: string;
+          outlet_name: string;
+          cashier_name: string;
+          opening_cash: string;
+          cash_sales: string;
+          cash_in: string;
+          cash_out: string;
+          estimated_drawer_cash: string;
+          orders_count: number;
+          opened_at: string;
+        }>(
+          `SELECT cs.id, cs.outlet_id,
+                  COALESCE(o.name, 'Cabang') AS outlet_name,
+                  COALESCE(up.full_name, au.full_name, au.email, 'Kasir') AS cashier_name,
+                  cs.opening_cash,
+                  COALESCE(sales.cash_sales, 0) AS cash_sales,
+                  COALESCE(logs.cash_in, 0) AS cash_in,
+                  COALESCE(logs.cash_out, 0) AS cash_out,
+                  (cs.opening_cash + COALESCE(sales.cash_sales, 0) + COALESCE(logs.cash_in, 0) - COALESCE(logs.cash_out, 0)) AS estimated_drawer_cash,
+                  COALESCE(sales.orders_count, 0)::int AS orders_count,
+                  cs.opened_at
+           FROM public.cashier_shifts cs
+           LEFT JOIN public.outlets o ON o.id = cs.outlet_id
+           LEFT JOIN public.app_users au ON au.id = cs.cashier_id
+           LEFT JOIN public.users_profile up ON up.id = cs.cashier_id
+           LEFT JOIN LATERAL (
+             SELECT COALESCE(SUM(op.amount), 0) AS cash_sales, COUNT(DISTINCT ord.id) AS orders_count
+             FROM public.orders ord
+             LEFT JOIN public.order_payments op ON op.order_id = ord.id AND op.method = 'cash'
+             WHERE ord.shift_id = cs.id AND ord.status = 'completed'
+           ) sales ON TRUE
+           LEFT JOIN LATERAL (
+             SELECT
+               COALESCE(SUM(CASE WHEN l.log_type = 'cash_in' THEN l.amount ELSE 0 END), 0) AS cash_in,
+               COALESCE(SUM(CASE WHEN l.log_type IN ('petty_cash_out', 'cash_drop') THEN l.amount ELSE 0 END), 0) AS cash_out
+             FROM public.shift_cash_logs l
+             WHERE l.shift_id = cs.id
+           ) logs ON TRUE
+           WHERE cs.business_id = $1
+             AND cs.status = 'open'
+             AND ($2::uuid IS NULL OR cs.outlet_id = $2::uuid)
+           ORDER BY cs.opened_at DESC
+           LIMIT 10`,
+          [session.businessId, outletId]
+        ),
       ]);
 
       const overview = (ovRes.rows[0]?.overview ?? {}) as Record<string, unknown>;
@@ -71,6 +119,7 @@ export async function GET(request: Request) {
 
       return {
         ...overview,
+        active_shifts: activeShiftsRes.rows,
         live_operations: {
           kds_pending_count: kdsPendingCount,
           jobs_pending_count: jobsPendingCount,

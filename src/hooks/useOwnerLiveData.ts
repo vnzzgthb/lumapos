@@ -53,10 +53,14 @@ export interface LiveOutletRow {
   enabled_modes: string[];
   geofence_enabled: boolean;
   geofence_radius_m: number;
+  shift_start_time?: string | null;
+  late_tolerance_minutes?: number | null;
+  late_penalty_amount?: string | number | null;
   is_active: boolean;
 }
 
 export interface LiveStaffPayload {
+  periodMonth?: string;
   business?: {
     id: string;
     name: string;
@@ -81,7 +85,49 @@ export interface LiveStaffPayload {
     has_pin?: boolean;
     last_login_at?: string | null;
     active_sessions_count?: number;
+    shifts_this_month?: number;
+    is_on_shift?: boolean;
+    last_shift_opened_at?: string | null;
+    last_selfie_path?: string | null;
+    last_checkin_lat?: number | null;
+    last_checkin_lng?: number | null;
+    auto_shortage_deduction?: string | number;
+    auto_late_deduction?: string | number;
+    late_shifts_count?: number;
+    manual_deductions?: string | number;
+    accrued_commission?: string | number;
     created_at: string;
+  }[];
+  shiftLogs?: {
+    id: string;
+    outlet_id: string;
+    outlet_name: string | null;
+    cashier_id: string;
+    cashier_name: string;
+    status: "open" | "closed";
+    opening_cash: string | number;
+    expected_cash: string | number | null;
+    actual_cash: string | number | null;
+    cash_variance: string | number | null;
+    variance_waived: boolean;
+    checkin_selfie_path: string | null;
+    checkin_lat: number | null;
+    checkin_lng: number | null;
+    notes: string | null;
+    opened_at: string;
+    closed_at: string | null;
+    late_minutes?: number;
+  }[];
+  payrollAdjustments?: {
+    id: string;
+    staff_membership_id: string;
+    user_id: string;
+    period_month: string;
+    adjustment_type: "deduction" | "bonus" | "commission";
+    amount: string | number;
+    reason: string;
+    created_at: string;
+    staff_name: string;
   }[];
   invitations: {
     id: string;

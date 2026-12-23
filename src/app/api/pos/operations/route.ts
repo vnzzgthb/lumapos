@@ -309,6 +309,28 @@ export async function POST(request: Request) {
       return NextResponse.json({ data }, { status: 201 });
     }
 
+    if (body.action === "delete_table") {
+      if (!isUuid(body.tableId)) {
+        return NextResponse.json({ error: "tableId tidak valid." }, { status: 400 });
+      }
+      const deleted = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `DELETE FROM public.outlet_tables
+           WHERE id = $1 AND business_id = $2 AND status = 'available'
+           RETURNING id, table_number`,
+          [body.tableId, session.businessId]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (!deleted) {
+        return NextResponse.json(
+          { error: "Meja tidak ditemukan atau sedang terisi (kosongkan dulu)." },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({ data: deleted });
+    }
+
     if (body.action === "create_job") {
       const objectLabel = strField(body.objectLabel, 140);
       if (!isUuid(outletId) || !objectLabel) {

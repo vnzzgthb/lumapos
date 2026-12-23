@@ -136,6 +136,8 @@ export default function PosCashierPage() {
   const [memberErr, setMemberErr] = useState<string | null>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [selectedTableNumber, setSelectedTableNumber] = useState("");
+  const [dineInGuestName, setDineInGuestName] = useState("");
+  const [dineInGuestCount, setDineInGuestCount] = useState<number>(2);
   const [optionPickerProduct, setOptionPickerProduct] = useState<PosCatalogItem | null>(null);
   const [promoInputOpen, setPromoInputOpen] = useState(false);
   const [promoDraft, setPromoDraft] = useState("");
@@ -259,6 +261,26 @@ export default function PosCashierPage() {
   const taxInclusive = demoMode ? false : Boolean(ops?.outlet?.tax_inclusive);
   const serviceChargePct = demoMode ? 0 : Number(ops?.outlet?.service_charge_rate ?? 0);
   const roundingUnit = (demoMode ? 100 : Number(ops?.outlet?.rounding_unit ?? 0)) as 0 | 100 | 500;
+
+  const visibleOrderTypes = useMemo(() => {
+    const modes = ops?.outlet?.enabled_modes;
+    if (demoMode || !modes || modes.length === 0 || modes.includes("hybrid")) {
+      return ORDER_TYPES;
+    }
+    const allowed = ORDER_TYPES.filter((t) => {
+      if (t.id === "retail") return modes.includes("retail");
+      if (t.id === "dine_in" || t.id === "ojol") return modes.includes("fnb");
+      if (t.id === "service") return modes.includes("service");
+      return true;
+    });
+    return allowed.length > 0 ? allowed : ORDER_TYPES;
+  }, [demoMode, ops?.outlet?.enabled_modes]);
+
+  useEffect(() => {
+    if (!visibleOrderTypes.some((t) => t.id === orderType)) {
+      setOrderType(visibleOrderTypes[0].id);
+    }
+  }, [visibleOrderTypes, orderType, setOrderType]);
 
   // Otomatis sinkronkan harga item di keranjang saat ganti channel (misal Ritel <-> Ojol)
   useEffect(() => {
@@ -673,6 +695,14 @@ export default function PosCashierPage() {
       customer_id: selectedCustomerId,
       order_type: orderType,
       table_number: orderType === "dine_in" && selectedTableNumber.trim() ? selectedTableNumber.trim() : null,
+      dine_in_guest_name:
+        orderType === "dine_in" && selectedTableNumber.trim()
+          ? (dineInGuestName.trim() || customerName || `Meja ${selectedTableNumber.trim()}`)
+          : null,
+      dine_in_guest_count:
+        orderType === "dine_in" && selectedTableNumber.trim()
+          ? Math.max(1, Math.round(dineInGuestCount || 1))
+          : null,
       voucher_code: voucherCode || null,
       items: items.map((i) => ({
         product_id: i.productId,
@@ -755,6 +785,8 @@ export default function PosCashierPage() {
       clearCart();
       setSelectedCustomerId(null);
       setSelectedTableNumber("");
+      setDineInGuestName("");
+      setDineInGuestCount(2);
       setCashTendered(0);
       setSplitEnabled(false);
       setSplitAmount1(0);
@@ -1108,8 +1140,11 @@ export default function PosCashierPage() {
       <aside className="flex w-full flex-col justify-between bg-white/55 p-3.5 sm:p-4 md:w-[320px] lg:w-[375px] md:shrink-0 min-h-0">
         <div className="flex flex-col min-h-0 flex-1">
           {/* Segmented Order Type Control */}
-          <div className="mb-3 grid grid-cols-4 rounded-control border border-pastel-lilac bg-white/75 p-1">
-            {ORDER_TYPES.map((t) => {
+          <div
+            className="mb-3 grid rounded-control border border-pastel-lilac bg-white/75 p-1"
+            style={{ gridTemplateColumns: `repeat(${visibleOrderTypes.length}, minmax(0, 1fr))` }}
+          >
+            {visibleOrderTypes.map((t) => {
               const active = orderType === t.id;
               return (
                 <button
@@ -1134,29 +1169,58 @@ export default function PosCashierPage() {
 
           {/* Pilih Meja Cepat untuk Mode Dine-In */}
           {orderType === "dine_in" && (
-            <div className="mb-3 flex items-center gap-2 rounded-control border border-pastel-lilac bg-white/85 px-3 py-1.5 text-xs">
-              <UtensilsCrossed className="h-3.5 w-3.5 shrink-0 text-accent-violet" strokeWidth={1.75} />
-              {(ops?.tables ?? []).length > 0 ? (
-                <select
-                  value={selectedTableNumber}
-                  onChange={(e) => setSelectedTableNumber(e.target.value)}
-                  className="h-7 flex-1 bg-transparent text-xs font-semibold text-ink-primary focus:outline-none"
-                >
-                  <option value="">Pilih Meja (Opsional)</option>
-                  {(ops?.tables ?? []).map((t) => (
-                    <option key={t.id} value={t.table_number}>
-                      Meja {t.table_number} {t.zone_name ? `(${t.zone_name})` : ""} —{" "}
-                      {t.status === "available" ? "Kosong" : "Terisi"}
+            <div className="mb-3 space-y-2 rounded-control border border-pastel-lilac bg-white/85 px-3 py-2 text-xs">
+              <div className="flex items-center gap-2">
+                <UtensilsCrossed className="h-3.5 w-3.5 shrink-0 text-accent-violet" strokeWidth={1.75} />
+                {(ops?.tables ?? []).length > 0 ? (
+                  <select
+                    value={selectedTableNumber}
+                    onChange={(e) => setSelectedTableNumber(e.target.value)}
+                    className="h-7 flex-1 bg-transparent text-xs font-semibold text-ink-primary focus:outline-none"
+                  >
+                    <option value="">
+                      Pilih Meja Kosong (
+                      {(ops?.tables ?? []).filter((t) => t.status === "available").length} tersedia)
                     </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  value={selectedTableNumber}
-                  onChange={(e) => setSelectedTableNumber(e.target.value)}
-                  placeholder="Nomor Meja (opsional, misal: M-01)"
-                  className="h-7 flex-1 bg-transparent text-xs font-semibold text-ink-primary placeholder:text-ink-muted focus:outline-none"
-                />
+                    {(ops?.tables ?? []).map((t) => (
+                      <option
+                        key={t.id}
+                        value={t.table_number}
+                        disabled={t.status !== "available"}
+                      >
+                        Meja {t.table_number} {t.zone_name ? `(${t.zone_name})` : ""} • Kap.{" "}
+                        {t.capacity} — {t.status === "available" ? "Kosong" : "Penuh / Terisi"}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    value={selectedTableNumber}
+                    onChange={(e) => setSelectedTableNumber(e.target.value)}
+                    placeholder="Nomor Meja (opsional, misal: M-01)"
+                    className="h-7 flex-1 bg-transparent text-xs font-semibold text-ink-primary placeholder:text-ink-muted focus:outline-none"
+                  />
+                )}
+              </div>
+              {selectedTableNumber.trim() && (
+                <div className="grid grid-cols-3 gap-1.5 border-t border-pastel-lilac/70 pt-2">
+                  <input
+                    value={dineInGuestName}
+                    onChange={(e) => setDineInGuestName(e.target.value)}
+                    placeholder={customerName ? `Tamu: ${customerName}` : "Nama tamu"}
+                    className="col-span-2 h-7 rounded-lg border border-pastel-lilac bg-white px-2 text-[11px] text-ink-primary focus:border-accent-violet focus:outline-none"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={dineInGuestCount}
+                    onChange={(e) => setDineInGuestCount(Math.max(1, Number(e.target.value) || 1))}
+                    title="Jumlah orang"
+                    placeholder="Org"
+                    className="h-7 rounded-lg border border-pastel-lilac bg-white px-2 text-center text-[11px] font-bold tabular-nums text-ink-primary focus:border-accent-violet focus:outline-none"
+                  />
+                </div>
               )}
             </div>
           )}
@@ -1857,6 +1921,77 @@ export default function PosCashierPage() {
                       <X className="h-4 w-4" strokeWidth={1.75} />
                     </button>
                   </div>
+
+                  {/* Pilihan Meja Kosong & Info Tamu Dine-In langsung di Menu Bayar */}
+                  {orderType === "dine_in" && (
+                    <div className="mb-4 space-y-2 rounded-2xl border border-pastel-lavender/70 bg-pastel-lilac/35 p-3">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-accent-violet">
+                          <UtensilsCrossed className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          Meja Dine-In
+                        </span>
+                        <span className="font-semibold text-ink-secondary tabular-nums">
+                          {(ops?.tables ?? []).filter((t) => t.status === "available").length} meja kosong
+                        </span>
+                      </div>
+                      {(ops?.tables ?? []).length > 0 ? (
+                        <select
+                          value={selectedTableNumber}
+                          onChange={(e) => setSelectedTableNumber(e.target.value)}
+                          className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
+                        >
+                          <option value="">-- Pilih Meja Kosong --</option>
+                          {(ops?.tables ?? []).map((t) => (
+                            <option
+                              key={t.id}
+                              value={t.table_number}
+                              disabled={t.status !== "available"}
+                            >
+                              Meja {t.table_number} {t.zone_name ? `(${t.zone_name})` : ""} • Kap.{" "}
+                              {t.capacity} org — {t.status === "available" ? "Kosong" : "Penuh"}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          value={selectedTableNumber}
+                          onChange={(e) => setSelectedTableNumber(e.target.value)}
+                          placeholder="Nomor Meja (opsional, misal: M-01)"
+                          className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
+                        />
+                      )}
+                      {selectedTableNumber.trim() && (
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="col-span-2">
+                            <label className="mb-0.5 block text-[10px] font-semibold text-ink-secondary">
+                              Nama Pemesan / Tamu
+                            </label>
+                            <input
+                              value={dineInGuestName}
+                              onChange={(e) => setDineInGuestName(e.target.value)}
+                              placeholder={customerName || "Contoh: Kak Budi"}
+                              className="h-8 w-full rounded-lg border border-pastel-lilac bg-white px-2.5 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-ink-secondary">
+                              Jumlah Org
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={50}
+                              value={dineInGuestCount}
+                              onChange={(e) =>
+                                setDineInGuestCount(Math.max(1, Number(e.target.value) || 1))
+                              }
+                              className="h-8 w-full rounded-lg border border-pastel-lilac bg-white px-2 text-center text-xs font-bold tabular-nums text-ink-primary focus:border-accent-violet focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="mb-5 grid grid-cols-2 gap-2.5">
                     {[

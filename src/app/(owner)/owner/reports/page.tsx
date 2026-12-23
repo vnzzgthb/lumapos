@@ -289,7 +289,26 @@ export default function OwnerReportsPage() {
       };
     }
 
-    // Default SAK EMKM Trial Balance / P&L Export
+    if (selectedReport.previewKey === "pnl") {
+      const pnlRows = st.trialBalance.filter(
+        (r) =>
+          (r.category === "revenue" || r.category === "cogs" || r.category === "expense") &&
+          (r.totalDebit > 0 || r.totalCredit > 0 || r.endingBalance !== 0)
+      );
+      return {
+        title: `#${selectedReport.no} ${selectedReport.title}`,
+        subtitle: `${periodSubtitle} • Laporan Laba Rugi (SAK EMKM)`,
+        headers: ["Kode CoA", "Nama Akun Laba Rugi", "Kategori", "Saldo (Rp)"],
+        numericColumns: [3],
+        rows: [
+          ...pnlRows.map((r) => [r.code, r.name, r.category, r.endingBalance]),
+          ["TOTAL", "Laba Kotor (Gross Profit)", `GPM ${st.pnl.gpmPct}%`, st.pnl.grossProfit],
+          ["TOTAL", "Laba Bersih (Net Profit)", `NPM ${st.pnl.npmPct}%`, st.pnl.netProfit],
+        ],
+      };
+    }
+
+    // Default SAK EMKM Trial Balance Export
     const activeTb = st.trialBalance.filter((r) => r.totalDebit > 0 || r.totalCredit > 0);
     const sourceRows = activeTb.length > 0 ? activeTb : st.trialBalance;
     return {

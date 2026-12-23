@@ -14,6 +14,8 @@ import {
   X,
   ShoppingBag,
   AlertCircle,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import { useOperationsStore, type OutletTable, type TableStatus } from "@/stores/useOperationsStore";
 import { lumaposApi } from "@/lib/api/client";
@@ -24,24 +26,30 @@ import { bentoCardVariants, bentoContainerVariants, modalVariants } from "@/lib/
 const BASE_ZONES = ["Semua", "Indoor", "Outdoor", "VIP"];
 
 export default function PosTablesPage() {
-  const { demoMode, ops, invalidatePos } = usePosLiveData();
+  const { demoMode, ops, effectiveOutletId, invalidatePos } = usePosLiveData();
   const demoStore = useOperationsStore();
 
   const [zone, setZone] = useState<string>("Semua");
-  const [selected, setSelected] = useState<OutletTable | null>(null);
+  const [selected, setSelected] = useState<
+    (OutletTable & { paidInvoice?: string | null }) | null
+  >(null);
   const [guestInput, setGuestInput] = useState(2);
   const [labelInput, setLabelInput] = useState("");
   const [actionMode, setActionMode] = useState<"detail" | "move" | "merge">("detail");
   const [targetTableId, setTargetTableId] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newTableNo, setNewTableNo] = useState("");
+  const [newTableZone, setNewTableZone] = useState("Indoor");
+  const [newTableCap, setNewTableCap] = useState(4);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const tables: OutletTable[] = useMemo(() => {
+  const tables: (OutletTable & { paidInvoice?: string | null })[] = useMemo(() => {
     if (demoMode) return demoStore.tables;
     return (ops?.tables ?? []).map((t) => {
       const snap =
         t.held_snapshot && typeof t.held_snapshot === "object" && !Array.isArray(t.held_snapshot)
-          ? (t.held_snapshot as { guestCount?: number })
+          ? (t.held_snapshot as { guestCount?: number; invoiceNumber?: string | null })
           : null;
       return {
         id: t.id,
@@ -50,6 +58,7 @@ export default function PosTablesPage() {
         capacity: t.capacity,
         status: t.status,
         guestCount: snap?.guestCount ?? (t.status === "available" ? 0 : 2),
+        paidInvoice: snap?.invoiceNumber ?? null,
         orderLabel:
           t.order_label ?? (t.status !== "available" ? `Meja ${t.table_number}` : undefined),
         estimatedTotal: Number(t.estimated_total ?? 0),
@@ -73,8 +82,10 @@ export default function PosTablesPage() {
 
   const counts = {
     available: tables.filter((t) => t.status === "available").length,
-    occupied: tables.filter((t) => t.status === "occupied").length,
-    awaiting: tables.filter((t) => t.status === "awaiting_payment").length,
+    occupied: tables.filter(
+      (t) => t.status === "occupied" || (t.status === "awaiting_payment" && Boolean(t.paidInvoice))
+    ).length,
+    awaiting: tables.filter((t) => t.status === "awaiting_payment" && !t.paidInvoice).length,
   };
 
   const getStatusStyle = (status: TableStatus) => {
@@ -131,6 +142,61 @@ export default function PosTablesPage() {
       setSelected(null);
     } catch (err) {
       setErrorMsg((err as Error).message || "Gagal memperbarui status meja.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateTable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = newTableNo.trim().toUpperCase();
+    if (!num) return;
+    setErrorMsg(null);
+    if (demoMode) {
+      setCreateOpen(false);
+      setNewTableNo("");
+      return;
+    }
+    if (!effectiveOutletId) {
+      setErrorMsg("Cabang aktif tidak ditemukan.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await lumaposApi.mutatePosOperations({
+        action: "create_table",
+        outletId: effectiveOutletId,
+        tableNumber: num,
+        zoneName: newTableZone,
+        capacity: Math.max(1, Math.round(newTableCap || 4)),
+      });
+      invalidatePos();
+      setNewTableNo("");
+      setNewTableCap(4);
+      setCreateOpen(false);
+    } catch (err) {
+      setErrorMsg((err as Error).message || "Gagal menambah meja baru.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteTable = async (table: OutletTable) => {
+    setErrorMsg(null);
+    if (demoMode) {
+      setSelected(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      await lumaposApi.mutatePosOperations({
+        action: "delete_table",
+        tableId: table.id,
+      });
+      invalidatePos();
+      setSelected(null);
+    } catch (err) {
+      setErrorMsg((err as Error).message || "Gagal menghapus meja.");
     } finally {
       setBusy(false);
     }
@@ -215,6 +281,17 @@ export default function PosTablesPage() {
           <span className="rounded-full bg-pastel-rose/80 px-3 py-1.5 text-semantic-warn tabular-nums">
             Menunggu Bayar: {counts.awaiting}
           </span>
+          <button
+            type="button"
+            onClick={() => {
+              setErrorMsg(null);
+              setCreateOpen(true);
+            }}
+            className="cta-pastel-gradient inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold shadow-bento"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>Tambah Meja</span>
+          </button>
         </div>
       </div>
 
@@ -253,7 +330,9 @@ export default function PosTablesPage() {
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {filtered.map((t) => {
-            const st = getStatusStyle(t.status);
+            const effectiveStatus: TableStatus =
+              t.status === "awaiting_payment" && t.paidInvoice ? "occupied" : t.status;
+            const st = getStatusStyle(effectiveStatus);
             return (
               <motion.button
                 key={t.id}
@@ -277,9 +356,16 @@ export default function PosTablesPage() {
                       Zona {t.zone} • Kapasitas {t.capacity}
                     </p>
                   </div>
-                  <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${st.badge}`}>
-                    {st.label}
-                  </span>
+                  <div className="flex items-center gap-1">
+                    {t.status !== "available" && t.paidInvoice && (
+                      <span className="rounded-full bg-semantic-upBg px-2 py-0.5 text-[10px] font-bold text-semantic-up">
+                        Lunas
+                      </span>
+                    )}
+                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${st.badge}`}>
+                      {st.label}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="mt-4">
@@ -385,65 +471,110 @@ export default function PosTablesPage() {
                   >
                     {busy ? "Menyimpan..." : "Buka Meja & Tandai Terisi"}
                   </button>
+                  {!demoMode && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteTable(selected)}
+                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-control border border-semantic-down/25 bg-semantic-downBg text-xs font-semibold text-semantic-down disabled:opacity-55"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span>Hapus Meja Ini</span>
+                    </button>
+                  )}
                 </div>
               ) : actionMode === "detail" ? (
                 <div className="space-y-3">
                   <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-4">
                     <div className="flex justify-between text-xs text-ink-secondary">
-                      <span>Label Tamu</span>
+                      <span>Nama Tamu</span>
                       <span className="font-bold text-ink-primary">{selected.orderLabel}</span>
                     </div>
                     <div className="mt-1.5 flex justify-between text-xs text-ink-secondary">
-                      <span>Estimasi Tagihan</span>
-                      <span className="font-bold text-accent-violet tabular-nums">
-                        {formatIDR(selected.estimatedTotal)}
+                      <span>Jumlah Tamu</span>
+                      <span className="font-bold text-ink-primary tabular-nums">
+                        {selected.guestCount} orang
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex justify-between text-xs text-ink-secondary">
+                      <span>{selected.paidInvoice ? "Status Pembayaran" : "Estimasi Tagihan"}</span>
+                      <span
+                        className={`font-bold tabular-nums ${
+                          selected.paidInvoice ? "text-semantic-up" : "text-accent-violet"
+                        }`}
+                      >
+                        {selected.paidInvoice
+                          ? `Lunas (${formatIDR(selected.estimatedTotal)})`
+                          : formatIDR(selected.estimatedTotal)}
                       </span>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <button
-                      onClick={() => setActionMode("move")}
-                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
-                    >
-                      <ArrowRightLeft className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
-                      <span>Pindah Meja</span>
-                    </button>
-                    <button
-                      onClick={() => setActionMode("merge")}
-                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
-                    >
-                      <Merge className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
-                      <span>Gabung Meja</span>
-                    </button>
-                  </div>
+                  {selected.paidInvoice ? (
+                    <div className="space-y-2.5">
+                      <button
+                        disabled={busy}
+                        onClick={() => void handleSetTableStatus(selected, "available")}
+                        className="cta-pastel-gradient flex h-11 w-full items-center justify-center gap-2 rounded-control text-xs font-bold disabled:opacity-55"
+                      >
+                        <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
+                        <span>Tamu Pulang — Kosongkan Meja</span>
+                      </button>
+                      <button
+                        onClick={() => setActionMode("move")}
+                        className="flex h-10 w-full items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
+                      >
+                        <ArrowRightLeft className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
+                        <span>Pindah Meja</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          onClick={() => setActionMode("move")}
+                          className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
+                        >
+                          <ArrowRightLeft className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
+                          <span>Pindah Meja</span>
+                        </button>
+                        <button
+                          onClick={() => setActionMode("merge")}
+                          className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
+                        >
+                          <Merge className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
+                          <span>Gabung Meja</span>
+                        </button>
+                      </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <button
-                      disabled={busy}
-                      onClick={() => void handleSetTableStatus(selected, "awaiting_payment")}
-                      className="flex h-10 items-center justify-center gap-1.5 rounded-control bg-pastel-rose/80 text-xs font-semibold text-semantic-warn disabled:opacity-55"
-                    >
-                      <Receipt className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      <span>Minta Bill</span>
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() => void handleSetTableStatus(selected, "available")}
-                      className="flex h-10 items-center justify-center gap-1.5 rounded-control bg-semantic-upBg text-xs font-semibold text-semantic-up disabled:opacity-55"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      <span>Kosongkan Meja</span>
-                    </button>
-                  </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          disabled={busy}
+                          onClick={() => void handleSetTableStatus(selected, "awaiting_payment")}
+                          className="flex h-10 items-center justify-center gap-1.5 rounded-control bg-pastel-rose/80 text-xs font-semibold text-semantic-warn disabled:opacity-55"
+                        >
+                          <Receipt className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          <span>Minta Bill</span>
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => void handleSetTableStatus(selected, "available")}
+                          className="flex h-10 items-center justify-center gap-1.5 rounded-control bg-semantic-upBg text-xs font-semibold text-semantic-up disabled:opacity-55"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          <span>Kosongkan Meja</span>
+                        </button>
+                      </div>
 
-                  <Link
-                    href="/pos"
-                    className="cta-pastel-gradient flex h-11 w-full items-center justify-center gap-2 rounded-control text-xs font-bold"
-                  >
-                    <ShoppingBag className="h-4 w-4" strokeWidth={1.75} />
-                    <span>Buka di Mesin Kasir &amp; Bayar</span>
-                  </Link>
+                      <Link
+                        href="/pos"
+                        className="cta-pastel-gradient flex h-11 w-full items-center justify-center gap-2 rounded-control text-xs font-bold"
+                      >
+                        <ShoppingBag className="h-4 w-4" strokeWidth={1.75} />
+                        <span>Buka di Mesin Kasir &amp; Bayar</span>
+                      </Link>
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -488,6 +619,81 @@ export default function PosTablesPage() {
                 </div>
               )}
             </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {/* Modal Tambah Meja Baru */}
+      <AnimatePresence>
+        {createOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+          >
+            <motion.form
+              onSubmit={(e) => void handleCreateTable(e)}
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="glass-app-shell w-full max-w-sm space-y-4 p-6"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-ink-primary">Tambah Meja Cabang</h2>
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                  Nomor / Kode Meja
+                </label>
+                <input
+                  required
+                  value={newTableNo}
+                  onChange={(e) => setNewTableNo(e.target.value)}
+                  placeholder="Contoh: M-01, A1, VIP-1"
+                  className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 font-mono text-xs uppercase text-ink-primary focus:border-accent-violet focus:outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">Zona</label>
+                  <select
+                    value={newTableZone}
+                    onChange={(e) => setNewTableZone(e.target.value)}
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs text-ink-primary"
+                  >
+                    <option value="Indoor">Indoor</option>
+                    <option value="Outdoor">Outdoor</option>
+                    <option value="VIP">VIP</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">Kapasitas (Org)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={newTableCap}
+                    onChange={(e) => setNewTableCap(Number(e.target.value))}
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums text-ink-primary"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-55"
+              >
+                {busy ? "Menyimpan..." : "Simpan Meja ke Denah"}
+              </button>
+            </motion.form>
           </motion.div>
         )}
       </AnimatePresence>

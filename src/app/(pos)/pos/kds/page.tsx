@@ -17,7 +17,11 @@ export default function PosKdsPage() {
   const tickets: KdsTicket[] = useMemo(() => {
     if (demoMode) return demoTickets;
     return (ops?.orders ?? [])
-      .filter((o) => o.status === "completed")
+      .filter(
+        (o) =>
+          o.status === "completed" &&
+          ["dine_in", "ojol", "takeaway", "delivery"].includes(o.order_type)
+      )
       .map((o) => {
         const isBar = o.items.some((it) => it.kitchen_station?.toLowerCase() === "bar");
         const mins = Math.max(

@@ -423,3 +423,225 @@ COMMIT;
 
 -- Tambahan kolom nama kampanye voucher CRM (Audit QA)
 ALTER TABLE public.vouchers ADD COLUMN IF NOT EXISTS name VARCHAR(140);
+
+-- ============================================================================
+-- Paket 1 HR & Anti-Fraud Real-Time: Shift Waive, Potongan/Bonus, & SSE Triggers
+-- ============================================================================
+ALTER TABLE public.cashier_shifts
+  ADD COLUMN IF NOT EXISTS variance_waived BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE IF NOT EXISTS public.staff_payroll_adjustments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES public.businesses(id) ON DELETE CASCADE,
+  staff_membership_id UUID NOT NULL REFERENCES public.staff_memberships(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+  period_month VARCHAR(7) NOT NULL,
+  adjustment_type VARCHAR(20) NOT NULL CHECK (adjustment_type IN ('deduction', 'bonus', 'commission')),
+  amount NUMERIC(18,2) NOT NULL CHECK (amount > 0),
+  reason TEXT NOT NULL,
+  created_by UUID REFERENCES public.app_users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_staff_payroll_adj_biz_month
+  ON public.staff_payroll_adjustments (business_id, period_month, staff_membership_id);
+
+ALTER TABLE public.staff_payroll_adjustments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS rls_staff_payroll_adjustments_tenant ON public.staff_payroll_adjustments;
+CREATE POLICY rls_staff_payroll_adjustments_tenant ON public.staff_payroll_adjustments
+  FOR ALL USING (public.is_business_member(business_id))
+  WITH CHECK (public.is_business_member(business_id));
+
+CREATE OR REPLACE FUNCTION public.notify_lumapos_event()
+RETURNS TRIGGER AS $$
+DECLARE
+  v_payload JSONB;
+BEGIN
+  IF TG_TABLE_NAME = 'orders' THEN
+    v_payload := jsonb_build_object(
+      'event', 'order_created',
+      'business_id', NEW.business_id,
+      'outlet_id', NEW.outlet_id,
+      'order_id', NEW.id,
+      'invoice_number', NEW.invoice_number,
+      'net_amount', NEW.net_amount
+    );
+  ELSIF TG_TABLE_NAME = 'approval_requests' THEN
+    v_payload := jsonb_build_object(
+      'event', 'approval_updated',
+      'business_id', NEW.business_id,
+      'request_id', NEW.id,
+      'status', NEW.status,
+      'request_type', NEW.request_type
+    );
+  ELSIF TG_TABLE_NAME = 'active_sessions' THEN
+    IF COALESCE(NEW.is_revoked, FALSE) = FALSE THEN
+      RETURN NEW;
+    END IF;
+    v_payload := jsonb_build_object(
+      'event', 'session_revoked',
+      'business_id', NEW.business_id,
+      'user_id', NEW.user_id,
+      'session_id', NEW.id
+    );
+  ELSIF TG_TABLE_NAME = 'products' THEN
+    v_payload := jsonb_build_object(
+      'event', 'catalog_updated',
+      'business_id', NEW.business_id,
+      'product_id', NEW.id
+    );
+  ELSIF TG_TABLE_NAME = 'cashier_shifts' THEN
+    v_payload := jsonb_build_object(
+      'event', 'shift_updated',
+      'business_id', NEW.business_id,
+      'outlet_id', NEW.outlet_id,
+      'shift_id', NEW.id,
+      'cashier_id', NEW.cashier_id,
+      'status', NEW.status,
+      'cash_variance', NEW.cash_variance
+    );
+  ELSIF TG_TABLE_NAME = 'shift_cash_logs' THEN
+    v_payload := jsonb_build_object(
+      'event', 'cash_log_created',
+      'business_id', NEW.business_id,
+      'outlet_id', NEW.outlet_id,
+      'log_id', NEW.id,
+      'log_type', NEW.log_type,
+      'amount', NEW.amount,
+      'notes', NEW.notes
+    );
+  ELSIF TG_TABLE_NAME = 'cart_cancellation_logs' THEN
+    v_payload := jsonb_build_object(
+      'event', 'cart_cancel_logged',
+      'business_id', NEW.business_id,
+      'outlet_id', NEW.outlet_id,
+      'product_name', NEW.product_name_snapshot,
+      'cancelled_value', NEW.cancelled_value
+    );
+  ELSE
+    RETURN NEW;
+  END IF;
+
+  PERFORM pg_notify('lumapos_events', v_payload::TEXT);
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_notify_shifts ON public.cashier_shifts;
+CREATE TRIGGER trg_notify_shifts
+  AFTER INSERT OR UPDATE ON public.cashier_shifts
+  FOR EACH ROW EXECUTE FUNCTION public.notify_lumapos_event();
+
+DROP TRIGGER IF EXISTS trg_notify_cash_logs ON public.shift_cash_logs;
+CREATE TRIGGER trg_notify_cash_logs
+  AFTER INSERT ON public.shift_cash_logs
+  FOR EACH ROW EXECUTE FUNCTION public.notify_lumapos_event();
+
+DROP TRIGGER IF EXISTS trg_notify_cart_cancels ON public.cart_cancellation_logs;
+CREATE TRIGGER trg_notify_cart_cancels
+  AFTER INSERT ON public.cart_cancellation_logs
+  FOR EACH ROW EXECUTE FUNCTION public.notify_lumapos_event();
+
+-- ============================================================================
+-- Paket 2: Aturan Telat Shift per Cabang & Sync 2 Arah SSE (Vouchers/Outlets/Tables)
+-- ============================================================================
+ALTER TABLE public.outlets
+  ADD COLUMN IF NOT EXISTS shift_start_time VARCHAR(5),
+  ADD COLUMN IF NOT EXISTS late_tolerance_minutes INTEGER NOT NULL DEFAULT 15,
+  ADD COLUMN IF NOT EXISTS late_penalty_amount NUMERIC(18,2) NOT NULL DEFAULT 0.00;
+
+CREATE OR REPLACE FUNCTION public.notify_lumapos_event()
+RETURNS TRIGGER AS $$
+DECLARE
+  v_payload JSONB;
+BEGIN
+  IF TG_TABLE_NAME = 'orders' THEN
+    v_payload := jsonb_build_object(
+      'event', 'order_created',
+      'business_id', NEW.business_id,
+      'outlet_id', NEW.outlet_id,
+      'order_id', NEW.id,
+      'invoice_number', NEW.invoice_number,
+      'net_amount', NEW.net_amount
+    );
+  ELSIF TG_TABLE_NAME = 'approval_requests' THEN
+    v_payload := jsonb_build_object(
+      'event', 'approval_updated',
+      'business_id', NEW.business_id,
+      'request_id', NEW.id,
+      'status', NEW.status,
+      'request_type', NEW.request_type
+    );
+  ELSIF TG_TABLE_NAME = 'active_sessions' THEN
+    IF COALESCE(NEW.is_revoked, FALSE) = FALSE THEN
+      RETURN NEW;
+    END IF;
+    v_payload := jsonb_build_object(
+      'event', 'session_revoked',
+      'business_id', NEW.business_id,
+      'user_id', NEW.user_id,
+      'session_id', NEW.id
+    );
+  ELSIF TG_TABLE_NAME = 'products' THEN
+    v_payload := jsonb_build_object(
+      'event', 'catalog_updated',
+      'business_id', NEW.business_id,
+      'product_id', NEW.id
+    );
+  ELSIF TG_TABLE_NAME = 'cashier_shifts' THEN
+    v_payload := jsonb_build_object(
+      'event', 'shift_updated',
+      'business_id', NEW.business_id,
+      'outlet_id', NEW.outlet_id,
+      'shift_id', NEW.id,
+      'cashier_id', NEW.cashier_id,
+      'status', NEW.status,
+      'cash_variance', NEW.cash_variance
+    );
+  ELSIF TG_TABLE_NAME = 'shift_cash_logs' THEN
+    v_payload := jsonb_build_object(
+      'event', 'cash_log_created',
+      'business_id', NEW.business_id,
+      'outlet_id', NEW.outlet_id,
+      'log_id', NEW.id,
+      'log_type', NEW.log_type,
+      'amount', NEW.amount,
+      'notes', NEW.notes
+    );
+  ELSIF TG_TABLE_NAME = 'cart_cancellation_logs' THEN
+    v_payload := jsonb_build_object(
+      'event', 'cart_cancel_logged',
+      'business_id', NEW.business_id,
+      'outlet_id', NEW.outlet_id,
+      'product_name', NEW.product_name_snapshot,
+      'cancelled_value', NEW.cancelled_value
+    );
+  ELSIF TG_TABLE_NAME IN ('vouchers', 'outlets', 'outlet_tables') THEN
+    v_payload := jsonb_build_object(
+      'event', 'ops_updated',
+      'business_id', COALESCE(NEW.business_id, OLD.business_id),
+      'entity', TG_TABLE_NAME
+    );
+  ELSE
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+
+  PERFORM pg_notify('lumapos_events', v_payload::TEXT);
+  RETURN COALESCE(NEW, OLD);
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_notify_vouchers ON public.vouchers;
+CREATE TRIGGER trg_notify_vouchers
+  AFTER INSERT OR UPDATE OR DELETE ON public.vouchers
+  FOR EACH ROW EXECUTE FUNCTION public.notify_lumapos_event();
+
+DROP TRIGGER IF EXISTS trg_notify_outlets ON public.outlets;
+CREATE TRIGGER trg_notify_outlets
+  AFTER UPDATE ON public.outlets
+  FOR EACH ROW EXECUTE FUNCTION public.notify_lumapos_event();
+
+DROP TRIGGER IF EXISTS trg_notify_outlet_tables ON public.outlet_tables;
+CREATE TRIGGER trg_notify_outlet_tables
+  AFTER INSERT OR UPDATE OR DELETE ON public.outlet_tables
+  FOR EACH ROW EXECUTE FUNCTION public.notify_lumapos_event();

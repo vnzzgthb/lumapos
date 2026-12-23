@@ -23,70 +23,233 @@ const ALL_STAFF_ROLES: readonly StaffRole[] = [
 ];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await requireRole(GET_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
 
+  const rawMonth = new URL(request.url).searchParams.get("month") ?? "";
+  const now = new Date();
+  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const periodMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth;
+  const monthStart = `${periodMonth}-01`;
+
   try {
     const [data, tenantAccess] = await Promise.all([
       withUserDbContext(session.userId, async (client) => {
-        const [bizRes, outlets, memberships, invitations] = await Promise.all([
-          client.query<{ id: string; name: string; store_code: string | null }>(
-            `SELECT id, name, store_code FROM public.businesses WHERE id = $1 LIMIT 1`,
-            [session.businessId]
-          ),
-          client.query(
-            `SELECT id, name, code, phone, address, invoice_prefix, receipt_footer,
-                    google_review_url, qris_image_path, receipt_logo_path, tax_rate, tax_inclusive,
-                    service_charge_rate, enabled_modes, geofence_enabled, geofence_lat,
-                    geofence_lng, geofence_radius_m, is_active, created_at
-             FROM public.outlets
-             WHERE business_id = $1
-             ORDER BY created_at ASC`,
-            [session.businessId]
-          ),
-          // Exclude pin_hash value from API output, only expose boolean has_pin + live monitoring stats.
-          client.query(
-            `SELECT sm.id, sm.outlet_id, o.name AS outlet_name, sm.user_id,
-                    COALESCE(up.full_name, au.full_name) AS full_name,
-                    COALESCE(up.email, au.email) AS email,
-                    up.avatar_url, sm.role,
-                    sm.max_discount_pct, sm.base_salary, sm.is_active,
-                    (sm.pin_hash IS NOT NULL) AS has_pin,
-                    au.last_login_at,
-                    (
-                      SELECT COUNT(*)::int
-                      FROM public.active_sessions s
-                      WHERE s.business_id = sm.business_id
-                        AND s.user_id = sm.user_id
-                        AND s.is_revoked = FALSE
-                    ) AS active_sessions_count,
-                    sm.pin_locked_until, sm.created_at
-             FROM public.staff_memberships sm
-             LEFT JOIN public.app_users au ON au.id = sm.user_id
-             LEFT JOIN public.users_profile up ON up.id = sm.user_id
-             LEFT JOIN public.outlets o ON o.id = sm.outlet_id
-             WHERE sm.business_id = $1
-             ORDER BY sm.created_at ASC`,
-            [session.businessId]
-          ),
-          client.query(
-            `SELECT si.id, si.outlet_id, o.name AS outlet_name, si.email, si.role,
-                    si.max_discount_pct, si.status, si.expires_at, si.accepted_at, si.created_at
-             FROM public.staff_invitations si
-             LEFT JOIN public.outlets o ON o.id = si.outlet_id
-             WHERE si.business_id = $1
-             ORDER BY si.created_at DESC`,
-            [session.businessId]
-          ),
-        ]);
+        const [bizRes, outlets, memberships, invitations, shiftLogs, payrollAdjustments] =
+          await Promise.all([
+            client.query<{ id: string; name: string; store_code: string | null }>(
+              `SELECT id, name, store_code FROM public.businesses WHERE id = $1 LIMIT 1`,
+              [session.businessId]
+            ),
+            client.query(
+              `SELECT id, name, code, phone, address, invoice_prefix, receipt_footer,
+                      google_review_url, qris_image_path, receipt_logo_path, tax_rate, tax_inclusive,
+                      service_charge_rate, enabled_modes, geofence_enabled, geofence_lat,
+                      geofence_lng, geofence_radius_m, shift_start_time, late_tolerance_minutes,
+                      late_penalty_amount, is_active, created_at
+               FROM public.outlets
+               WHERE business_id = $1
+               ORDER BY created_at ASC`,
+              [session.businessId]
+            ),
+            // Exclude pin_hash value from API output, expose live shift, attendance, and payroll stats.
+            client.query(
+              `SELECT sm.id, sm.outlet_id, o.name AS outlet_name, sm.user_id,
+                      COALESCE(up.full_name, au.full_name) AS full_name,
+                      COALESCE(up.email, au.email) AS email,
+                      up.avatar_url, sm.role,
+                      sm.max_discount_pct, sm.base_salary, sm.is_active,
+                      (sm.pin_hash IS NOT NULL) AS has_pin,
+                      au.last_login_at,
+                      (
+                        SELECT COUNT(*)::int
+                        FROM public.active_sessions s
+                        WHERE s.business_id = sm.business_id
+                          AND s.user_id = sm.user_id
+                          AND s.is_revoked = FALSE
+                      ) AS active_sessions_count,
+                      (
+                        SELECT COUNT(*)::int
+                        FROM public.cashier_shifts cs
+                        WHERE cs.business_id = sm.business_id
+                          AND cs.cashier_id = sm.user_id
+                          AND cs.opened_at >= ($2::date)
+                          AND cs.opened_at < ($2::date + INTERVAL '1 month')
+                      ) AS shifts_this_month,
+                      EXISTS (
+                        SELECT 1
+                        FROM public.cashier_shifts cs
+                        WHERE cs.business_id = sm.business_id
+                          AND cs.cashier_id = sm.user_id
+                          AND cs.status = 'open'
+                      ) AS is_on_shift,
+                      (
+                        SELECT cs.opened_at
+                        FROM public.cashier_shifts cs
+                        WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
+                        ORDER BY cs.opened_at DESC LIMIT 1
+                      ) AS last_shift_opened_at,
+                      (
+                        SELECT cs.checkin_selfie_path
+                        FROM public.cashier_shifts cs
+                        WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
+                        ORDER BY cs.opened_at DESC LIMIT 1
+                      ) AS last_selfie_path,
+                      (
+                        SELECT cs.checkin_lat
+                        FROM public.cashier_shifts cs
+                        WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
+                        ORDER BY cs.opened_at DESC LIMIT 1
+                      ) AS last_checkin_lat,
+                      (
+                        SELECT cs.checkin_lng
+                        FROM public.cashier_shifts cs
+                        WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
+                        ORDER BY cs.opened_at DESC LIMIT 1
+                      ) AS last_checkin_lng,
+                      COALESCE((
+                        SELECT SUM(ABS(cs.cash_variance))
+                        FROM public.cashier_shifts cs
+                        WHERE cs.business_id = sm.business_id
+                          AND cs.cashier_id = sm.user_id
+                          AND cs.status = 'closed'
+                          AND cs.cash_variance < 0
+                          AND COALESCE(cs.variance_waived, FALSE) = FALSE
+                          AND cs.opened_at >= ($2::date)
+                          AND cs.opened_at < ($2::date + INTERVAL '1 month')
+                      ), 0) AS auto_shortage_deduction,
+                      COALESCE((
+                        SELECT SUM(pa.amount)
+                        FROM public.staff_payroll_adjustments pa
+                        WHERE pa.business_id = sm.business_id
+                          AND pa.staff_membership_id = sm.id
+                          AND pa.period_month = $3
+                          AND pa.adjustment_type = 'deduction'
+                      ), 0) AS manual_deductions,
+                      COALESCE((
+                        SELECT SUM(pa.amount)
+                        FROM public.staff_payroll_adjustments pa
+                        WHERE pa.business_id = sm.business_id
+                          AND pa.staff_membership_id = sm.id
+                          AND pa.period_month = $3
+                          AND pa.adjustment_type IN ('bonus', 'commission')
+                      ), 0) AS accrued_commission,
+                      sm.pin_locked_until, sm.created_at
+               FROM public.staff_memberships sm
+               LEFT JOIN public.app_users au ON au.id = sm.user_id
+               LEFT JOIN public.users_profile up ON up.id = sm.user_id
+               LEFT JOIN public.outlets o ON o.id = sm.outlet_id
+               WHERE sm.business_id = $1
+               ORDER BY sm.created_at ASC`,
+              [session.businessId, monthStart, periodMonth]
+            ),
+            client.query(
+              `SELECT si.id, si.outlet_id, o.name AS outlet_name, si.email, si.role,
+                      si.max_discount_pct, si.status, si.expires_at, si.accepted_at, si.created_at
+               FROM public.staff_invitations si
+               LEFT JOIN public.outlets o ON o.id = si.outlet_id
+               WHERE si.business_id = $1
+               ORDER BY si.created_at DESC`,
+              [session.businessId]
+            ),
+            client.query(
+              `SELECT cs.id, cs.outlet_id, o.name AS outlet_name, cs.cashier_id,
+                      COALESCE(up.full_name, au.full_name, au.email, 'Kasir') AS cashier_name,
+                      cs.status, cs.opening_cash, cs.expected_cash, cs.actual_cash,
+                      cs.cash_variance, COALESCE(cs.variance_waived, FALSE) AS variance_waived,
+                      cs.checkin_selfie_path, cs.checkin_lat, cs.checkin_lng,
+                      cs.notes, cs.opened_at, cs.closed_at
+               FROM public.cashier_shifts cs
+               LEFT JOIN public.outlets o ON o.id = cs.outlet_id
+               LEFT JOIN public.app_users au ON au.id = cs.cashier_id
+               LEFT JOIN public.users_profile up ON up.id = cs.cashier_id
+               WHERE cs.business_id = $1
+               ORDER BY cs.opened_at DESC
+               LIMIT 50`,
+              [session.businessId]
+            ),
+            client.query(
+              `SELECT pa.id, pa.staff_membership_id, pa.user_id, pa.period_month,
+                      pa.adjustment_type, pa.amount, pa.reason, pa.created_at,
+                      COALESCE(up.full_name, au.full_name, 'Staf') AS staff_name
+               FROM public.staff_payroll_adjustments pa
+               LEFT JOIN public.app_users au ON au.id = pa.user_id
+               LEFT JOIN public.users_profile up ON up.id = pa.user_id
+               WHERE pa.business_id = $1 AND pa.period_month = $2
+               ORDER BY pa.created_at DESC`,
+              [session.businessId, periodMonth]
+            ),
+          ]);
+
+        const outletRuleMap = new Map<
+          string,
+          { startMin: number; tolerance: number; penalty: number }
+        >();
+        for (const o of outlets.rows as {
+          id: string;
+          shift_start_time?: string | null;
+          late_tolerance_minutes?: number | null;
+          late_penalty_amount?: string | number | null;
+        }[]) {
+          if (o.shift_start_time && /^\d{2}:\d{2}$/.test(o.shift_start_time)) {
+            const [hh, mm] = o.shift_start_time.split(":").map(Number);
+            outletRuleMap.set(o.id, {
+              startMin: hh * 60 + mm,
+              tolerance: Math.max(0, Number(o.late_tolerance_minutes ?? 15)),
+              penalty: Math.max(0, Number(o.late_penalty_amount ?? 0)),
+            });
+          }
+        }
+
+        const jakartaFmt = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Asia/Jakarta",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        });
+        const computeLateMinutes = (outletId: string, openedAt: string): { lateMin: number; penalty: number } => {
+          const rule = outletRuleMap.get(outletId);
+          if (!rule) return { lateMin: 0, penalty: 0 };
+          const parts = jakartaFmt.format(new Date(openedAt)).split(":").map(Number);
+          const openMin = (parts[0] || 0) * 60 + (parts[1] || 0);
+          const diff = openMin - (rule.startMin + rule.tolerance);
+          return diff > 0 ? { lateMin: diff, penalty: rule.penalty } : { lateMin: 0, penalty: 0 };
+        };
+
+        const lateByUser = new Map<string, { count: number; penalty: Decimal }>();
+        const enrichedShiftLogs = (shiftLogs.rows as Record<string, unknown>[]).map((sh) => {
+          const openedAt = String(sh.opened_at ?? "");
+          const outletId = String(sh.outlet_id ?? "");
+          const cashierId = String(sh.cashier_id ?? "");
+          const { lateMin, penalty } = computeLateMinutes(outletId, openedAt);
+          if (lateMin > 0 && openedAt.slice(0, 7) === periodMonth) {
+            const cur = lateByUser.get(cashierId) ?? { count: 0, penalty: new Decimal(0) };
+            cur.count += 1;
+            cur.penalty = cur.penalty.plus(penalty);
+            lateByUser.set(cashierId, cur);
+          }
+          return { ...sh, late_minutes: lateMin };
+        });
+
+        const enrichedMemberships = (memberships.rows as Record<string, unknown>[]).map((m) => {
+          const late = lateByUser.get(String(m.user_id ?? ""));
+          return {
+            ...m,
+            late_shifts_count: late?.count ?? 0,
+            auto_late_deduction: late ? late.penalty.toFixed(2) : "0.00",
+          };
+        });
 
         return {
+          periodMonth,
           business: bizRes.rows[0] ?? null,
           outlets: outlets.rows,
-          staffMemberships: memberships.rows,
+          staffMemberships: enrichedMemberships,
           invitations: invitations.rows,
+          shiftLogs: enrichedShiftLogs,
+          payrollAdjustments: payrollAdjustments.rows,
         };
       }),
       checkTenantAccessByBusinessId(session.businessId),
@@ -115,6 +278,77 @@ export async function POST(request: Request) {
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
   try {
+    if (body.action === "add_payroll_adjustment") {
+      if (session.role !== "owner" && session.role !== "co_owner_finance") {
+        return NextResponse.json({ error: "Hanya Owner/Finance yang dapat mencatat potongan atau bonus." }, { status: 403 });
+      }
+      const adjType =
+        body.adjustmentType === "deduction" ||
+        body.adjustmentType === "bonus" ||
+        body.adjustmentType === "commission"
+          ? body.adjustmentType
+          : null;
+      const amount = parseDecimal(body.amount, { allowZero: false });
+      const reason = strField(body.reason, 200);
+      const rawPeriod = strField(body.periodMonth, 7);
+      const now = new Date();
+      const periodMonth = /^\d{4}-\d{2}$/.test(rawPeriod)
+        ? rawPeriod
+        : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+
+      if (!isUuid(body.membershipId) || !adjType || !amount || !reason) {
+        return NextResponse.json(
+          { error: "Pegawai, tipe, nominal > 0, dan keterangan wajib diisi." },
+          { status: 400 }
+        );
+      }
+
+      const data = await withUserDbContext(session.userId, async (client) => {
+        const st = await client.query<{ id: string; user_id: string }>(
+          "SELECT id, user_id FROM public.staff_memberships WHERE id = $1 AND business_id = $2",
+          [body.membershipId, session.businessId]
+        );
+        if (!st.rows[0]) return null;
+        const res = await client.query(
+          `INSERT INTO public.staff_payroll_adjustments
+             (business_id, staff_membership_id, user_id, period_month, adjustment_type, amount, reason, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING *`,
+          [
+            session.businessId,
+            st.rows[0].id,
+            st.rows[0].user_id,
+            periodMonth,
+            adjType,
+            amount.toFixed(2),
+            reason,
+            session.userId,
+          ]
+        );
+        return res.rows[0];
+      });
+      if (!data) return NextResponse.json({ error: "Pegawai tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data }, { status: 201 });
+    }
+
+    if (body.action === "delete_payroll_adjustment") {
+      if (session.role !== "owner" && session.role !== "co_owner_finance") {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      if (!isUuid(body.adjustmentId)) {
+        return NextResponse.json({ error: "adjustmentId tidak valid." }, { status: 400 });
+      }
+      const deleted = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          "DELETE FROM public.staff_payroll_adjustments WHERE id = $1 AND business_id = $2 RETURNING id",
+          [body.adjustmentId, session.businessId]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (!deleted) return NextResponse.json({ error: "Catatan tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data: deleted });
+    }
+
     if (body.action === "create_outlet") {
       if (session.role !== "owner") {
         return NextResponse.json({ error: "Hanya Owner yang dapat menambah cabang." }, { status: 403 });
@@ -540,6 +774,15 @@ export async function PATCH(request: Request) {
         );
       }
 
+      const rawShiftStart = strField(body.shiftStartTime, 5);
+      const shiftStartTime = /^\d{2}:\d{2}$/.test(rawShiftStart) ? rawShiftStart : null;
+      const lateToleranceMinutes = Math.min(
+        180,
+        Math.max(0, Math.round(Number(body.lateToleranceMinutes ?? 15) || 0))
+      );
+      const latePenaltyAmount =
+        parseDecimal(body.latePenaltyAmount ?? 0) ?? new Decimal(0);
+
       const updated = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
           `UPDATE public.outlets
@@ -554,10 +797,14 @@ export async function PATCH(request: Request) {
                tax_inclusive = $9,
                service_charge_rate = $10,
                enabled_modes = $11::text[],
+               shift_start_time = $12,
+               late_tolerance_minutes = $13,
+               late_penalty_amount = $14,
                updated_at = NOW()
-           WHERE id = $12 AND business_id = $13
+           WHERE id = $15 AND business_id = $16
            RETURNING id, name, code, phone, address, receipt_footer, google_review_url,
-                     qris_image_path, receipt_logo_path, tax_rate, tax_inclusive, service_charge_rate, enabled_modes`,
+                     qris_image_path, receipt_logo_path, tax_rate, tax_inclusive, service_charge_rate,
+                     enabled_modes, shift_start_time, late_tolerance_minutes, late_penalty_amount`,
           [
             name,
             phone,
@@ -570,6 +817,9 @@ export async function PATCH(request: Request) {
             body.taxInclusive === true,
             serviceChargeRate.toFixed(2),
             enabledModes,
+            shiftStartTime,
+            lateToleranceMinutes,
+            latePenaltyAmount.toFixed(2),
             body.outletId,
             session.businessId,
           ]
@@ -591,6 +841,27 @@ export async function PATCH(request: Request) {
         return res.rows[0] ?? null;
       });
       if (!updated) return NextResponse.json({ error: "Cabang tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data: updated });
+    }
+
+    if (body.action === "toggle_shift_variance_waive") {
+      if (session.role !== "owner" && session.role !== "co_owner_finance") {
+        return NextResponse.json({ error: "Hanya Owner/Finance yang dapat membebaskan potongan selisih kas." }, { status: 403 });
+      }
+      if (!isUuid(body.shiftId) || typeof body.waived !== "boolean") {
+        return NextResponse.json({ error: "shiftId dan waived (boolean) wajib valid." }, { status: 400 });
+      }
+      const updated = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `UPDATE public.cashier_shifts
+           SET variance_waived = $1
+           WHERE id = $2 AND business_id = $3
+           RETURNING id, cash_variance, variance_waived`,
+          [body.waived, body.shiftId, session.businessId]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (!updated) return NextResponse.json({ error: "Shift tidak ditemukan." }, { status: 404 });
       return NextResponse.json({ data: updated });
     }
 

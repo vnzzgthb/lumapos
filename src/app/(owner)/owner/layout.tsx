@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import { MOTION_SPRINGS } from "@/lib/motion/presets";
 import { lumaposApi } from "@/lib/api/client";
-import { useRealtimeSync } from "@/hooks/useRealtimeSync";
+import { useRealtimeSync, type LiveOwnerAlert } from "@/hooks/useRealtimeSync";
 import {
   useOwnerFilterStore,
   useOwnerSession,
@@ -82,11 +82,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
   const [dateOpen, setDateOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
-  const [approvalToast, setApprovalToast] = useState<{
-    id: string;
-    requestType: string;
-    status: string;
-  } | null>(null);
+  const [liveToast, setLiveToast] = useState<LiveOwnerAlert | null>(null);
 
   const staffQuery = useQuery({
     queryKey: ["owner-staff"],
@@ -104,11 +100,20 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
   });
 
   const handleApprovalNotification = useCallback((payload: Record<string, unknown>) => {
-    setApprovalToast({
+    setLiveToast({
       id: String(payload.request_id ?? Date.now()),
-      requestType: String(payload.request_type ?? "void_order").replace(/_/g, " "),
-      status: String(payload.status ?? "pending"),
+      title: `Pembaruan Remote Approval (${String(payload.request_type ?? "void_order")
+        .replace(/_/g, " ")
+        .toUpperCase()})`,
+      detail: `Status: ${String(payload.status ?? "pending")}. Periksa di Security Hub.`,
+      href: "/owner/security",
+      linkLabel: "Buka Antrean Approval",
+      tone: "warn",
     });
+  }, []);
+
+  const handleLiveAlert = useCallback((alert: LiveOwnerAlert) => {
+    setLiveToast(alert);
   }, []);
 
   useRealtimeSync({
@@ -116,6 +121,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     businessId: me?.businessId ?? undefined,
     userId: me?.userId,
     onApprovalRequest: handleApprovalNotification,
+    onLiveAlert: handleLiveAlert,
   });
 
   const liveOutlets = staffQuery.data?.outlets ?? [];
@@ -183,37 +189,47 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
       className="min-h-screen p-3 sm:p-5 lg:px-10 lg:py-6"
     >
       <SessionIdleGuard />
-      {/* Real-Time Approval Toast */}
+      {/* Real-Time Owner Alert Toast (Approval, Shift, Petty Cash, Anti-Fraud) */}
       <AnimatePresence>
-        {approvalToast && (
+        {liveToast && (
           <motion.div
-            key={approvalToast.id}
+            key={liveToast.id}
             initial={{ opacity: 0, y: -14, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.96 }}
             transition={MOTION_SPRINGS.toast}
-            className="fixed right-5 top-5 z-50 flex max-w-sm items-start gap-3 rounded-2xl border border-pastel-lavender bg-white/95 p-4 shadow-shell backdrop-blur-md"
+            className={`fixed right-5 top-5 z-50 flex max-w-sm items-start gap-3 rounded-2xl border bg-white/95 p-4 shadow-shell backdrop-blur-md ${
+              liveToast.tone === "danger"
+                ? "border-semantic-down/40"
+                : liveToast.tone === "warn"
+                ? "border-pastel-peach"
+                : "border-pastel-lavender"
+            }`}
           >
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-semantic-warnBg text-semantic-warn">
+            <span
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                liveToast.tone === "danger"
+                  ? "bg-semantic-downBg text-semantic-down"
+                  : liveToast.tone === "warn"
+                  ? "bg-semantic-warnBg text-semantic-warn"
+                  : "bg-pastel-lilac text-accent-violet"
+              }`}
+            >
               <ShieldAlert className="h-4 w-4" strokeWidth={1.75} />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold text-ink-primary">
-                Pembaruan Remote Approval ({approvalToast.requestType.toUpperCase()})
-              </p>
-              <p className="mt-0.5 text-[11px] text-ink-secondary">
-                Status: <strong>{approvalToast.status}</strong>. Periksa di Security Hub.
-              </p>
+              <p className="text-xs font-bold text-ink-primary">{liveToast.title}</p>
+              <p className="mt-0.5 text-[11px] text-ink-secondary">{liveToast.detail}</p>
               <Link
-                href="/owner/security"
-                onClick={() => setApprovalToast(null)}
+                href={liveToast.href}
+                onClick={() => setLiveToast(null)}
                 className="mt-1.5 inline-block text-[11px] font-bold text-accent-violet hover:underline"
               >
-                Buka Antrean Approval
+                {liveToast.linkLabel}
               </Link>
             </div>
             <button
-              onClick={() => setApprovalToast(null)}
+              onClick={() => setLiveToast(null)}
               aria-label="Tutup notifikasi"
               className="text-ink-muted hover:text-ink-primary"
             >

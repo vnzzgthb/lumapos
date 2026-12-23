@@ -139,6 +139,7 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
                     ? (ops?.orders ?? []).filter(
                         (o) =>
                           o.status !== "voided" &&
+                          ["dine_in", "ojol", "takeaway", "delivery"].includes(o.order_type) &&
                           Boolean(o.kds_status) &&
                           o.kds_status !== "served"
                       ).length

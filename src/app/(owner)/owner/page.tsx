@@ -73,6 +73,19 @@ interface RawOverviewResponse {
     }[];
   };
   cash_flow_bars?: { date: string; inflow: number | string; outflow: number | string }[];
+  active_shifts?: {
+    id: string;
+    outlet_id: string;
+    outlet_name: string;
+    cashier_name: string;
+    opening_cash: string | number;
+    cash_sales: string | number;
+    cash_in: string | number;
+    cash_out: string | number;
+    estimated_drawer_cash: string | number;
+    orders_count: number;
+    opened_at: string;
+  }[];
   live_operations?: {
     kds_pending_count: number;
     jobs_pending_count: number;
@@ -710,6 +723,58 @@ export default function OwnerOverviewPage() {
           <PastelCashFlowBars data={data.cash_flow_bars} />
         </motion.section>
       </div>
+
+      {/* Live Cash Drawer & Shift Aktif Monitor (Khusus Owner) */}
+      {!demoMode && (overviewQuery.data?.active_shifts?.length ?? 0) > 0 && (
+        <motion.section variants={bentoCardVariants} className="bento-card p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-ink-primary">
+                Monitor Shift Aktif &amp; Estimasi Uang Tunai di Laci (Live)
+              </h2>
+              <p className="text-[11px] text-ink-secondary">
+                Terhitung otomatis dari Modal Awal + Penjualan Tunai + Kas Masuk - Petty Cash/Cash Drop (tersembunyi dari kasir)
+              </p>
+            </div>
+            <Link
+              href="/owner/staff"
+              className="rounded-full bg-pastel-lilac px-3 py-1 text-[11px] font-bold text-accent-violet hover:bg-pastel-lavender/50"
+            >
+              Audit Semua Shift
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {(overviewQuery.data?.active_shifts ?? []).map((sh) => (
+              <div
+                key={sh.id}
+                className="flex items-center justify-between gap-3 rounded-2xl border border-pastel-lilac bg-white/85 px-4 py-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-semantic-up" />
+                    <p className="truncate text-xs font-bold text-ink-primary">
+                      {sh.cashier_name}
+                    </p>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-ink-secondary">
+                    {sh.outlet_name} • {sh.orders_count} struk • Buka{" "}
+                    {new Date(sh.opened_at).toLocaleTimeString("id-ID", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right tabular-nums">
+                  <p className="text-[10px] font-medium text-ink-muted">Estimasi Laci</p>
+                  <p className="text-sm font-bold text-accent-violet">
+                    {formatIDR(Number(sh.estimated_drawer_cash ?? 0))}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </motion.section>
+      )}
     </motion.div>
   );
 }

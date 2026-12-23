@@ -106,7 +106,8 @@ export const lumaposApi = {
       method: "PATCH",
       body: JSON.stringify({ voucherId, isActive }),
     }),
-  getOwnerStaff: () => apiFetch("/api/owner/staff"),
+  getOwnerStaff: (month?: string) =>
+    apiFetch(month ? `/api/owner/staff?month=${encodeURIComponent(month)}` : "/api/owner/staff"),
   mutateOwnerStaff: (payload: Record<string, unknown>) =>
     apiFetch("/api/owner/staff", {
       method: "POST",
