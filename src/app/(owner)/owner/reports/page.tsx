@@ -21,6 +21,7 @@ import {
   useOwnerFilterStore,
   useOwnerSession,
   type LiveAccountingResponse,
+  type LiveStaffPayload,
 } from "@/hooks/useOwnerLiveData";
 import {
   buildCsvString,
@@ -38,41 +39,49 @@ interface ReportCatalogEntry {
   group: Exclude<ReportGroup, "Semua">;
   title: string;
   desc: string;
-  previewKey: "sales" | "peak" | "abc" | "aging" | "pnl" | "tax";
 }
 
 const REPORT_CATALOG_23: ReportCatalogEntry[] = [
   // Penjualan (7)
-  { no: 1, group: "Penjualan", title: "Ringkasan Penjualan (Sales Summary)", desc: "Gross sales, diskon, retur, pajak PB1/PPN, net sales & basket size", previewKey: "sales" },
-  { no: 2, group: "Penjualan", title: "Heatmap Jam & Hari Ramai (Peak Hour)", desc: "Matriks penjualan per jam (08:00–22:00) vs hari untuk jadwal shift", previewKey: "peak" },
-  { no: 3, group: "Penjualan", title: "Performa Produk & Analisis ABC", desc: "Ranking kontributor omzet, laba kotor tertinggi & deteksi dead stock", previewKey: "abc" },
-  { no: 4, group: "Penjualan", title: "Penjualan Kategori, Varian & Channel", desc: "Komparasi Ritel vs Dine-In vs Takeaway vs Ojol", previewKey: "sales" },
-  { no: 5, group: "Penjualan", title: "Metode Pembayaran & Rekonsiliasi MDR", desc: "Tunai, QRIS, Transfer, EDC, Kasbon beserta potongan MDR & dana cair", previewKey: "sales" },
-  { no: 6, group: "Penjualan", title: "Performa Kasir & Rekap Komisi Staf", desc: "Total transaksi, upselling, dan komisi mekanik/kapster/terapis", previewKey: "abc" },
-  { no: 7, group: "Penjualan", title: "Efektivitas Promo, Diskon & Voucher", desc: "Jumlah klaim voucher, subsidi diskon, dan dampak margin", previewKey: "sales" },
+  { no: 1, group: "Penjualan", title: "Ringkasan Penjualan (Sales Summary)", desc: "Gross sales, diskon, retur, pajak PB1/PPN, net sales & laba bersih" },
+  { no: 2, group: "Penjualan", title: "Tren Penjualan Harian & Laba Kotor", desc: "Pergerakan omzet & laba kotor harian untuk evaluasi hari ramai" },
+  { no: 3, group: "Penjualan", title: "Performa Produk & Analisis ABC", desc: "Ranking kontributor omzet, qty terjual & estimasi laba kotor" },
+  { no: 4, group: "Penjualan", title: "Penjualan per Kategori & Kontribusi", desc: "Komposisi omzet & persentase kontribusi setiap kategori produk" },
+  { no: 5, group: "Penjualan", title: "Metode Pembayaran & Rekonsiliasi MDR", desc: "Daftar akun Kas, Bank, QRIS, EDC, Ojol beserta tarif MDR & saldo" },
+  { no: 6, group: "Penjualan", title: "Performa Kasir & Rekap Komisi Staf", desc: "Jumlah shift, gaji pokok, komisi/bonus & potongan tiap pegawai" },
+  { no: 7, group: "Penjualan", title: "Efektivitas Promo, Diskon & Voucher", desc: "Daftar voucher aktif/nonaktif, jumlah klaim & total subsidi diskon" },
   // Inventaris (5)
-  { no: 8, group: "Inventaris", title: "Kartu Stok (Stock Movement Ledger)", desc: "Saldo awal, masuk PO, transfer, keluar POS/BOM, opname, saldo akhir", previewKey: "abc" },
-  { no: 9, group: "Inventaris", title: "Valuasi Nilai Persediaan", desc: "Total aset stok berdasarkan HPP Moving Average / FIFO per batch", previewKey: "abc" },
-  { no: 10, group: "Inventaris", title: "Stok Kritis (ROP) & Batch Kedaluwarsa", desc: "Rekomendasi pembelian & peringatan H-30/H-7 expired", previewKey: "abc" },
-  { no: 11, group: "Inventaris", title: "Pemakaian Bahan Baku (BOM Variance)", desc: "Pemakaian teoretis resep terjual vs pemakaian aktual opname", previewKey: "abc" },
-  { no: 12, group: "Inventaris", title: "Rekap Pembelian Supplier & Selisih Opname", desc: "Tren fluktuasi harga beli supplier & nilai kerugian opname", previewKey: "abc" },
+  { no: 8, group: "Inventaris", title: "Kartu Stok & Saldo Gudang", desc: "Saldo stok fisik per produk, cabang, batas ROP & HPP rata-rata" },
+  { no: 9, group: "Inventaris", title: "Valuasi Nilai Persediaan", desc: "Total aset stok berdasarkan HPP Moving Average per produk & cabang" },
+  { no: 10, group: "Inventaris", title: "Stok Kritis (ROP) & Batch Kedaluwarsa", desc: "Daftar barang di bawah batas reorder & batch mendekati expired" },
+  { no: 11, group: "Inventaris", title: "Riwayat Stock Opname & Selisih Stok", desc: "Rekap hasil stock opname & nilai selisih persediaan" },
+  { no: 12, group: "Inventaris", title: "Rekap Pembelian Supplier (PO)", desc: "Daftar Purchase Order ke supplier, status penerimaan & nilai beli" },
   // Operasional & Anti-Fraud (2)
-  { no: 13, group: "Anti-Fraud", title: "Rekap Shift & Selisih Kas (Cash Variance)", desc: "Modal awal, petty cash, ekspektasi sistem vs fisik & selisih kasir", previewKey: "sales" },
-  { no: 14, group: "Anti-Fraud", title: "Laporan Audit & Anti-Fraud", desc: "Void, refund, cetak ulang struk, diskon besar & pre-payment cart cancel", previewKey: "sales" },
+  { no: 13, group: "Anti-Fraud", title: "Rekap Shift & Selisih Kas (Cash Variance)", desc: "Modal awal, ekspektasi sistem vs kas fisik & selisih tiap shift" },
+  { no: 14, group: "Anti-Fraud", title: "Laporan Audit & Anti-Fraud", desc: "Pengajuan void/refund & log penghapusan keranjang pra-bayar" },
   // Akuntansi SAK EMKM (7)
-  { no: 15, group: "Akuntansi", title: "Jurnal Umum (General Journal)", desc: "Seluruh entri double-entry debit-kredit otomatis & manual", previewKey: "pnl" },
-  { no: 16, group: "Akuntansi", title: "Buku Besar (General Ledger)", desc: "Mutasi rinci dan running balance untuk setiap akun CoA", previewKey: "pnl" },
-  { no: 17, group: "Akuntansi", title: "Neraca Saldo (Trial Balance)", desc: "Ringkasan saldo 29 akun CoA verifikasi keseimbangan", previewKey: "pnl" },
-  { no: 18, group: "Akuntansi", title: "Laporan Laba Rugi (Profit & Loss)", desc: "Pendapatan, HPP, Laba Kotor, OPEX, MDR, Penyusutan hingga Laba Bersih", previewKey: "pnl" },
-  { no: 19, group: "Akuntansi", title: "Laporan Arus Kas (Cash Flow)", desc: "Aktivitas Operasional, Investasi aset tetap, dan Pendanaan/Prive", previewKey: "pnl" },
-  { no: 20, group: "Akuntansi", title: "Neraca (Balance Sheet)", desc: "Posisi Aset = Kewajiban + Ekuitas standar SAK EMKM siap bank/KUR", previewKey: "pnl" },
-  { no: 21, group: "Akuntansi", title: "Laporan Perubahan Modal", desc: "Modal awal + suntikan modal + laba berjalan - prive = modal akhir", previewKey: "pnl" },
+  { no: 15, group: "Akuntansi", title: "Jurnal Umum (General Journal)", desc: "Seluruh entri double-entry debit-kredit otomatis & manual" },
+  { no: 16, group: "Akuntansi", title: "Buku Besar (General Ledger)", desc: "Ringkasan mutasi jumlah entri, debit, kredit & saldo tiap akun CoA" },
+  { no: 17, group: "Akuntansi", title: "Neraca Saldo (Trial Balance)", desc: "Ringkasan saldo 29 akun CoA verifikasi keseimbangan debit = kredit" },
+  { no: 18, group: "Akuntansi", title: "Laporan Laba Rugi (Profit & Loss)", desc: "Pendapatan, diskon, HPP, OPEX, MDR, pajak hingga Laba Bersih" },
+  { no: 19, group: "Akuntansi", title: "Laporan Arus Kas (Cash Flow)", desc: "Aktivitas Operasional, Investasi aset tetap, dan Pendanaan/Prive" },
+  { no: 20, group: "Akuntansi", title: "Neraca (Balance Sheet)", desc: "Posisi Aset = Kewajiban + Ekuitas kumulatif standar SAK EMKM" },
+  { no: 21, group: "Akuntansi", title: "Laporan Perubahan Modal", desc: "Modal awal + laba ditahan + laba berjalan - prive = modal akhir" },
   // AP/AR & Pajak (2)
-  { no: 22, group: "AP/AR & Pajak", title: "Umur Hutang & Piutang (AP/AR Aging)", desc: "Bucket jatuh tempo 0–30, 31–60, 61–90, dan >90 hari", previewKey: "aging" },
-  { no: 23, group: "AP/AR & Pajak", title: "Rekap Pajak UMKM (PPN/PB1 & PPh 0,5%)", desc: "Rekap pajak keluaran & estimasi PPh Final PP No. 55/2022", previewKey: "tax" },
+  { no: 22, group: "AP/AR & Pajak", title: "Umur Hutang & Piutang (AP/AR Aging)", desc: "Bucket jatuh tempo 0–30, 31–60, dan >60 hari" },
+  { no: 23, group: "AP/AR & Pajak", title: "Rekap Pajak UMKM (PPN/PB1 & PPh 0,5%)", desc: "Rekap pajak keluaran & estimasi PPh Final PP No. 55/2022" },
 ];
 
 interface LiveFinanceForReport {
+  accounts?: {
+    id: string;
+    name: string;
+    account_type: string;
+    coa_code: string;
+    mdr_rate_pct?: string | number;
+    mdr_min_amount?: string | number;
+    current_balance: string | number;
+  }[];
   apArLedgers?: {
     id: string;
     ledger_type: "ap_supplier" | "ar_customer";
@@ -83,6 +92,8 @@ interface LiveFinanceForReport {
 }
 
 interface LiveOverviewForReport {
+  balance_series?: { date: string; revenue: string | number; gross_profit: string | number }[];
+  category_breakdown?: { category_name: string; amount: string | number }[];
   watchlist_products?: {
     top_selling?: {
       id: string;
@@ -93,13 +104,95 @@ interface LiveOverviewForReport {
   };
 }
 
+interface LiveInventoryForReport {
+  balances?: {
+    id: string;
+    sku: string;
+    product_name: string;
+    variant_name?: string | null;
+    outlet_name: string;
+    qty_on_hand: string | number;
+    reorder_point: string | number;
+    avg_cost: string | number;
+  }[];
+  batches?: {
+    id: string;
+    product_name: string;
+    outlet_name: string;
+    batch_no?: string | null;
+    remaining_qty: string | number;
+    expiry_date?: string | null;
+  }[];
+  opnames?: {
+    id: string;
+    opname_number: string;
+    outlet_name: string;
+    status: string;
+    total_variance_value: string | number;
+    created_at: string;
+    items?: unknown[];
+  }[];
+}
+
+interface LivePurchasesForReport {
+  purchaseOrders?: {
+    id: string;
+    po_number: string;
+    supplier_name: string;
+    outlet_name: string;
+    payment_type: string;
+    status: string;
+    total_amount: string | number;
+    created_at: string;
+  }[];
+}
+
+interface LiveSecurityForReport {
+  approvals?: {
+    id: string;
+    outlet_name?: string | null;
+    request_type: string;
+    requested_by_name?: string | null;
+    reason?: string | null;
+    status: string;
+    payload?: Record<string, unknown> | null;
+    created_at: string;
+  }[];
+  cartCancellations?: {
+    id: string;
+    outlet_name?: string | null;
+    cashier_name?: string | null;
+    product_name_snapshot: string;
+    cancel_type: string;
+    cancelled_qty: string | number;
+    cancelled_value: string | number;
+    created_at: string;
+  }[];
+}
+
+interface LiveCrmForReport {
+  vouchers?: {
+    id: string;
+    code: string;
+    name?: string | null;
+    discount_type: string;
+    discount_value: string | number;
+    usage_count: number;
+    usage_limit?: number | null;
+    is_active: boolean;
+  }[];
+}
+
 export default function OwnerReportsPage() {
-  const { journals, taxEntityType, priorYtdGrossRevenue } = useFinanceStore();
+  const { journals: demoJournals, taxEntityType, priorYtdGrossRevenue } = useFinanceStore();
   const { demoMode, me } = useOwnerSession();
   const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
 
   const [groupFilter, setGroupFilter] = useState<ReportGroup>("Semua");
   const [selectedReport, setSelectedReport] = useState<ReportCatalogEntry>(REPORT_CATALOG_23[17]); // Default #18 Laba Rugi
+
+  const currentMonth = startDate ? startDate.slice(0, 7) : new Date().toISOString().slice(0, 7);
+  const canQueryLive = !demoMode && Boolean(me?.businessId);
 
   const accountingQuery = useQuery({
     queryKey: ["owner-accounting", startDate, endDate, selectedOutletId],
@@ -109,14 +202,14 @@ export default function OwnerReportsPage() {
         endDate,
         selectedOutletId || undefined
       ) as Promise<LiveAccountingResponse>,
-    enabled: !demoMode && Boolean(me?.businessId),
+    enabled: canQueryLive,
   });
 
   const financeQuery = useQuery({
     queryKey: ["owner-finance", selectedOutletId],
     queryFn: () =>
       lumaposApi.getOwnerFinance(selectedOutletId || undefined) as Promise<LiveFinanceForReport>,
-    enabled: !demoMode && Boolean(me?.businessId),
+    enabled: canQueryLive && [5, 22].includes(selectedReport.no),
   });
 
   const overviewQuery = useQuery({
@@ -127,15 +220,49 @@ export default function OwnerReportsPage() {
         startDate,
         endDate,
       }) as Promise<LiveOverviewForReport>,
-    enabled: !demoMode && Boolean(me?.businessId),
+    enabled: canQueryLive && [1, 2, 3, 4].includes(selectedReport.no),
+  });
+
+  const inventoryQuery = useQuery({
+    queryKey: ["owner-inventory", selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getOwnerInventory(selectedOutletId || undefined) as Promise<LiveInventoryForReport>,
+    enabled: canQueryLive && [8, 9, 10, 11].includes(selectedReport.no),
+  });
+
+  const purchasesQuery = useQuery({
+    queryKey: ["owner-purchases", selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getOwnerPurchases(selectedOutletId || undefined) as Promise<LivePurchasesForReport>,
+    enabled: canQueryLive && selectedReport.no === 12,
+  });
+
+  const staffQuery = useQuery({
+    queryKey: ["owner-staff", currentMonth, selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getOwnerStaff(currentMonth, selectedOutletId || undefined) as Promise<LiveStaffPayload>,
+    enabled: canQueryLive && [6, 13].includes(selectedReport.no),
+  });
+
+  const securityQuery = useQuery({
+    queryKey: ["owner-security", selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getOwnerSecurity(selectedOutletId || undefined) as Promise<LiveSecurityForReport>,
+    enabled: canQueryLive && selectedReport.no === 14,
+  });
+
+  const crmQuery = useQuery({
+    queryKey: ["owner-crm"],
+    queryFn: () => lumaposApi.getOwnerCrm() as Promise<LiveCrmForReport>,
+    enabled: canQueryLive && selectedReport.no === 7,
   });
 
   const st = useMemo(
     () =>
       demoMode
-        ? computeSakEmkmStatements(journals, taxEntityType, priorYtdGrossRevenue)
+        ? computeSakEmkmStatements(demoJournals, taxEntityType, priorYtdGrossRevenue)
         : computeLiveSakEmkmStatements(accountingQuery.data),
-    [demoMode, journals, taxEntityType, priorYtdGrossRevenue, accountingQuery.data]
+    [demoMode, demoJournals, taxEntityType, priorYtdGrossRevenue, accountingQuery.data]
   );
 
   const visibleReports = REPORT_CATALOG_23.filter(
@@ -143,202 +270,551 @@ export default function OwnerReportsPage() {
   );
 
   const periodSubtitle = demoMode
-    ? "Periode Desember 2026 • Seluruh Cabang"
+    ? "Periode Simulasi • Seluruh Cabang"
     : `Periode ${startDate} s/d ${endDate} • ${selectedOutletId ? "Filter Cabang Aktif" : "Seluruh Cabang"}`;
 
   const buildActiveExportPayload = (): ExportTablePayload => {
-    if (selectedReport.previewKey === "aging") {
-      if (demoMode) {
+    const title = `#${selectedReport.no} ${selectedReport.title}`;
+
+    switch (selectedReport.no) {
+      case 1:
         return {
-          title: `#${selectedReport.no} ${selectedReport.title}`,
-          subtitle: periodSubtitle,
-          headers: ["Pihak", "Tipe", "0–30 Hari", "31–60 Hari", ">60 Hari", "Total Sisa"],
-          numericColumns: [2, 3, 4, 5],
+          title,
+          subtitle: `${periodSubtitle} • Ringkasan Penjualan & Margin`,
+          headers: ["Indikator Penjualan", "Keterangan", "Nilai (Rp)"],
+          numericColumns: [2],
           rows: [
-            ["Warung Berkah Jaya", "Piutang (AR)", 0, 1450000, 0, 1450000],
-            ["Kafe Kopi Senja", "Piutang (AR)", 1000000, 0, 0, 1000000],
-            ["PT Distribusi Bahan Kafe", "Hutang (AP)", 2396000, 0, 0, 2396000],
-            ["CV Kemasan Pastel", "Hutang (AP)", 0, 1200000, 0, 1200000],
+            ["Penjualan Bruto (Gross Sales)", "CoA 4101 — Total penjualan sebelum potongan", st.pnl.grossSales],
+            ["Diskon & Voucher Penjualan", "CoA 4102 — Pengurang penjualan", -Math.abs(st.pnl.salesDiscounts)],
+            ["Retur & Void Penjualan", "CoA 4103 — Pengembalian dana / pembatalan", -Math.abs(st.pnl.salesReturns)],
+            ["Penjualan Bersih (Net Sales)", "Omzet bersih yang diakui", st.pnl.netSales],
+            ["Harga Pokok Penjualan (HPP)", "CoA 5101 — Modal bahan/produk terjual", -Math.abs(st.pnl.cogs)],
+            ["Laba Kotor (Gross Profit)", `Margin Kotor ${st.pnl.gpmPct}%`, st.pnl.grossProfit],
+            ["Total Biaya Operasional (OPEX)", "CoA 6101–6108", -Math.abs(st.pnl.totalOpex)],
+            ["Laba Bersih (Net Profit)", `Margin Bersih ${st.pnl.npmPct}%`, st.pnl.netProfit],
           ],
+        };
+
+      case 2: {
+        const series = overviewQuery.data?.balance_series ?? [];
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Tren Harian`,
+          headers: ["Tanggal", "Omzet Harian (Rp)", "Laba Kotor (Rp)", "Margin Kotor (%)"],
+          numericColumns: [1, 2],
+          rows: series.map((s) => {
+            const rev = Number(s.revenue ?? 0);
+            const gp = Number(s.gross_profit ?? 0);
+            const pct = rev > 0 ? `${((gp / rev) * 100).toFixed(1)}%` : "0%";
+            return [String(s.date).slice(0, 10), rev, gp, pct];
+          }),
         };
       }
 
-      const liveLedgers = (financeQuery.data?.apArLedgers ?? []).filter((l) =>
-        new Decimal(l.remaining_amount ?? 0).gt(0)
-      );
-      const agingRows: (string | number)[][] = liveLedgers.map((l) => {
-        const rem = new Decimal(l.remaining_amount ?? 0).toNumber();
-        const ageDays = l.due_date
-          ? Math.max(
-              0,
-              Math.floor((Date.now() - new Date(`${String(l.due_date).slice(0, 10)}T00:00:00`).getTime()) / 86_400_000)
-            )
-          : 0;
-        const b0_30 = ageDays <= 30 ? rem : 0;
-        const b31_60 = ageDays > 30 && ageDays <= 60 ? rem : 0;
-        const bOver60 = ageDays > 60 ? rem : 0;
-        return [
-          l.party_name || "Pihak Terkait",
-          l.ledger_type === "ap_supplier" ? "Hutang (AP)" : "Piutang (AR)",
-          b0_30,
-          b31_60,
-          bOver60,
-          rem,
-        ];
-      });
-
-      return {
-        title: `#${selectedReport.no} ${selectedReport.title}`,
-        subtitle: periodSubtitle,
-        headers: ["Pihak", "Tipe", "0–30 Hari", "31–60 Hari", ">60 Hari", "Total Sisa"],
-        numericColumns: [2, 3, 4, 5],
-        rows: agingRows,
-      };
-    }
-
-    if (selectedReport.previewKey === "abc") {
-      if (demoMode) {
+      case 3: {
+        const topSelling = overviewQuery.data?.watchlist_products?.top_selling ?? [];
+        const totalRev = topSelling.reduce((s, p) => s.plus(p.revenue ?? 0), new Decimal(0));
+        let runningRev = new Decimal(0);
+        const gpmRatio = new Decimal(st.pnl.gpmPct).div(100);
         return {
-          title: `#${selectedReport.no} ${selectedReport.title}`,
-          subtitle: `${periodSubtitle} • Analisis Margin & Kontribusi`,
-          headers: ["Produk", "Kelas ABC", "Qty Terjual", "Omzet (Rp)", "Laba Kotor (Rp)"],
+          title,
+          subtitle: `${periodSubtitle} • Analisis ABC`,
+          headers: ["Produk", "Kelas ABC", "Qty Terjual", "Omzet (Rp)", "Laba Kotor Est. (Rp)"],
           numericColumns: [2, 3, 4],
+          rows: topSelling.map((p) => {
+            const rev = new Decimal(p.revenue ?? 0);
+            runningRev = runningRev.plus(rev);
+            const share = totalRev.gt(0) ? runningRev.div(totalRev).toNumber() : 1;
+            const abcClass =
+              share <= 0.7 ? "Kelas A (Bintang)" : share <= 0.9 ? "Kelas B (Stabil)" : "Kelas C (Slow)";
+            return [
+              p.name,
+              abcClass,
+              Number(p.qty_sold ?? 0),
+              rev.toNumber(),
+              rev.times(gpmRatio).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber(),
+            ];
+          }),
+        };
+      }
+
+      case 4: {
+        const cats = overviewQuery.data?.category_breakdown ?? [];
+        const total = cats.reduce((s, c) => s.plus(c.amount ?? 0), new Decimal(0));
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Kontribusi Kategori`,
+          headers: ["Kategori", "Total Omzet (Rp)", "Kontribusi"],
+          numericColumns: [1],
+          rows: cats.map((c) => {
+            const amt = new Decimal(c.amount ?? 0);
+            const pct = total.gt(0) ? `${amt.div(total).times(100).toFixed(1)}%` : "0%";
+            return [c.category_name || "Lainnya", amt.toNumber(), pct];
+          }),
+        };
+      }
+
+      case 5: {
+        const accs = financeQuery.data?.accounts ?? [];
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Akun Pembayaran & Aturan MDR`,
+          headers: ["Nama Akun", "Tipe", "CoA", "Aturan MDR", "Saldo Saat Ini (Rp)"],
+          numericColumns: [4],
+          rows: accs.map((a) => {
+            const rate = Number(a.mdr_rate_pct ?? 0);
+            const minAmt = Number(a.mdr_min_amount ?? 0);
+            const mdrLabel =
+              rate <= 0
+                ? "0% (Gratis)"
+                : minAmt > 0
+                ? `${rate}% (> ${formatIDR(minAmt)})`
+                : `${rate}% (Semua transaksi)`;
+            return [a.name, a.account_type, a.coa_code, mdrLabel, Number(a.current_balance ?? 0)];
+          }),
+        };
+      }
+
+      case 6: {
+        const members = staffQuery.data?.staffMemberships ?? [];
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Rekap Staf & Payroll (${currentMonth})`,
+          headers: ["Nama Staf", "Cabang", "Role", "Jumlah Shift", "Gaji Pokok (Rp)", "Komisi/Bonus (Rp)", "Potongan (Rp)"],
+          numericColumns: [3, 4, 5, 6],
+          rows: members.map((m) => {
+            const ded = new Decimal(m.auto_shortage_deduction ?? 0)
+              .plus(m.auto_late_deduction ?? 0)
+              .plus(m.manual_deductions ?? 0)
+              .toNumber();
+            return [
+              m.full_name || m.email || "Staf",
+              m.outlet_name || "Pusat",
+              m.role,
+              Number(m.shifts_this_month ?? 0),
+              Number(m.base_salary ?? 0),
+              Number(m.accrued_commission ?? 0),
+              -Math.abs(ded),
+            ];
+          }),
+        };
+      }
+
+      case 7: {
+        const vouchers = crmQuery.data?.vouchers ?? [];
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Total Diskon Periode: ${formatIDR(st.pnl.salesDiscounts)}`,
+          headers: ["Kode Voucher", "Nama Promo", "Nilai Diskon", "Jumlah Klaim", "Status"],
+          numericColumns: [3],
           rows: [
-            ["Iced Matcha Oat Latte", "Kelas A (Bintang)", 142, 4544000, 2683800],
-            ["Kopi Susu Gula Aren", "Kelas A (Bintang)", 116, 2552000, 1566000],
-            ["Butter Croissant Artisan", "Kelas B (Stabil)", 98, 2352000, 1176000],
-            ["Hampers Pastel Gift Box", "Kelas C (Slow)", 8, 920000, 320000],
+            ...vouchers.map((v) => [
+              v.code,
+              v.name || "-",
+              v.discount_type === "percentage"
+                ? `${Number(v.discount_value)}%`
+                : formatIDR(Number(v.discount_value)),
+              Number(v.usage_count ?? 0),
+              v.is_active ? "Aktif" : "Nonaktif",
+            ]),
           ],
         };
       }
 
-      const topSelling = overviewQuery.data?.watchlist_products?.top_selling ?? [];
-      const totalRev = topSelling.reduce((s, p) => s.plus(p.revenue ?? 0), new Decimal(0));
-      let runningRev = new Decimal(0);
-      const gpmRatio = new Decimal(st.pnl.gpmPct).div(100);
+      case 8: {
+        const balances = inventoryQuery.data?.balances ?? [];
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Saldo Stok Gudang`,
+          headers: ["SKU", "Produk", "Cabang", "Qty Stok", "Qty ROP", "HPP Rata-Rata (Rp)"],
+          numericColumns: [3, 4, 5],
+          rows: balances.map((b) => [
+            b.sku,
+            b.variant_name ? `${b.product_name} (${b.variant_name})` : b.product_name,
+            b.outlet_name,
+            Number(b.qty_on_hand ?? 0),
+            Number(b.reorder_point ?? 0),
+            Number(b.avg_cost ?? 0),
+          ]),
+        };
+      }
 
-      const abcRows: (string | number)[][] = topSelling.map((p) => {
-        const rev = new Decimal(p.revenue ?? 0);
-        runningRev = runningRev.plus(rev);
-        const share = totalRev.gt(0) ? runningRev.div(totalRev).toNumber() : 1;
-        const abcClass =
-          share <= 0.7
-            ? "Kelas A (Bintang)"
-            : share <= 0.9
-            ? "Kelas B (Stabil)"
-            : "Kelas C (Slow)";
-        const estGross = rev.times(gpmRatio).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
-        return [
-          p.name,
-          abcClass,
-          Number(p.qty_sold ?? 0),
-          rev.toNumber(),
-          estGross,
+      case 9: {
+        const balances = inventoryQuery.data?.balances ?? [];
+        let grandTotal = new Decimal(0);
+        const rows: (string | number)[][] = balances.map((b) => {
+          const qty = new Decimal(b.qty_on_hand ?? 0);
+          const cost = new Decimal(b.avg_cost ?? 0);
+          const val = qty.times(cost).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+          grandTotal = grandTotal.plus(val);
+          return [
+            b.sku,
+            b.variant_name ? `${b.product_name} (${b.variant_name})` : b.product_name,
+            b.outlet_name,
+            qty.toNumber(),
+            cost.toNumber(),
+            val.toNumber(),
+          ];
+        });
+        if (rows.length > 0) {
+          rows.push(["TOTAL", "Total Valuasi Aset Persediaan", "-", 0, 0, grandTotal.toNumber()]);
+        }
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Valuasi HPP Moving Average`,
+          headers: ["SKU", "Produk", "Cabang", "Qty Stok", "HPP Satuan (Rp)", "Total Nilai (Rp)"],
+          numericColumns: [3, 4, 5],
+          rows,
+        };
+      }
+
+      case 10: {
+        const critical = (inventoryQuery.data?.balances ?? []).filter(
+          (b) => Number(b.qty_on_hand ?? 0) <= Number(b.reorder_point ?? 0)
+        );
+        const batches = (inventoryQuery.data?.batches ?? []).filter((bt) => Boolean(bt.expiry_date));
+        const rows: (string | number)[][] = [
+          ...critical.map((b) => [
+            b.product_name,
+            b.outlet_name,
+            Number(b.qty_on_hand ?? 0),
+            `ROP min ${Number(b.reorder_point ?? 0)}`,
+            Number(b.qty_on_hand ?? 0) <= 0 ? "Habis / Minus" : "Stok Kritis",
+          ]),
+          ...batches.map((bt) => [
+            `${bt.product_name} (${bt.batch_no || "Batch"})`,
+            bt.outlet_name,
+            Number(bt.remaining_qty ?? 0),
+            `Exp: ${String(bt.expiry_date).slice(0, 10)}`,
+            "Pantau Kedaluwarsa",
+          ]),
         ];
-      });
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Stok Kritis & Batch Expired`,
+          headers: ["Produk / Batch", "Cabang", "Qty Sisa", "Batas / Expired", "Status"],
+          numericColumns: [2],
+          rows,
+        };
+      }
 
-      return {
-        title: `#${selectedReport.no} ${selectedReport.title}`,
-        subtitle: `${periodSubtitle} • Analisis Margin & Kontribusi`,
-        headers: ["Produk", "Kelas ABC", "Qty Terjual", "Omzet (Rp)", "Laba Kotor Est. (Rp)"],
-        numericColumns: [2, 3, 4],
-        rows: abcRows,
-      };
-    }
+      case 11: {
+        const opnames = inventoryQuery.data?.opnames ?? [];
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Riwayat Stock Opname`,
+          headers: ["No Opname", "Tanggal", "Cabang", "Jumlah Item", "Nilai Selisih (Rp)", "Status"],
+          numericColumns: [3, 4],
+          rows: opnames.map((o) => [
+            o.opname_number,
+            String(o.created_at).slice(0, 10),
+            o.outlet_name,
+            Array.isArray(o.items) ? o.items.length : 0,
+            Number(o.total_variance_value ?? 0),
+            o.status,
+          ]),
+        };
+      }
 
-    if (!demoMode && selectedReport.previewKey === "tax") {
-      const ppnPayable =
-        st.trialBalance.find((r) => r.code === "2102")?.endingBalance ?? 0;
-      return {
-        title: `#${selectedReport.no} ${selectedReport.title}`,
-        subtitle: `${periodSubtitle} • Rekap Pajak UMKM PP No. 55/2022`,
-        headers: ["Komponen Pajak", "Status WP", "Nilai Dasar (Rp)", "Pajak Terutang (Rp)"],
-        numericColumns: [2, 3],
-        rows: [
-          [
-            "Omzet Bruto Kumulatif YTD",
-            st.taxEstimate.taxEntityType === "individual" ? "OP (Threshold 500jt)" : "Badan Usaha",
-            st.taxEstimate.ytdGrossRevenue,
-            0,
-          ],
-          [
-            "Omzet Kena Pajak Periode Ini (PPh Final 0,5%)",
-            st.taxEstimate.taxEntityType === "individual" ? "OP (PP 55/2022)" : "Badan (PP 55/2022)",
-            st.taxEstimate.taxablePeriodRevenue,
-            st.taxEstimate.estimatedPphFinal,
-          ],
-          [
-            "Saldo Hutang PPN / PB1 Keluaran (CoA 2102)",
-            "Pajak Daerah / PPN",
-            st.pnl.grossSales,
-            ppnPayable,
-          ],
-        ],
-      };
-    }
+      case 12: {
+        const pos = purchasesQuery.data?.purchaseOrders ?? [];
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Rekap Purchase Order Supplier`,
+          headers: ["No PO", "Tanggal", "Supplier", "Cabang", "Pembayaran", "Status", "Total (Rp)"],
+          numericColumns: [6],
+          rows: pos.map((po) => [
+            po.po_number,
+            String(po.created_at).slice(0, 10),
+            po.supplier_name,
+            po.outlet_name,
+            po.payment_type,
+            po.status,
+            Number(po.total_amount ?? 0),
+          ]),
+        };
+      }
 
-    if (selectedReport.previewKey === "sales") {
-      return {
-        title: `#${selectedReport.no} ${selectedReport.title}`,
-        subtitle: `${periodSubtitle} • Ringkasan Penjualan & Margin`,
-        headers: ["Indikator Penjualan", "Keterangan", "Nilai (Rp)"],
-        numericColumns: [2],
-        rows: [
-          ["Penjualan Bruto (Gross Sales)", "CoA 4101 — Total transaksi sebelum potongan", st.pnl.grossSales],
-          ["Diskon & Voucher Penjualan", "CoA 4102 — Pengurang penjualan", -Math.abs(st.pnl.salesDiscounts)],
-          ["Retur & Void Penjualan", "CoA 4103 — Pengembalian dana / pembatalan", -Math.abs(st.pnl.salesReturns)],
-          ["Penjualan Bersih (Net Sales)", "Omzet bersih yang diakui", st.pnl.netSales],
-          ["Harga Pokok Penjualan (HPP)", "CoA 5101 — Modal bahan/produk terjual", -Math.abs(st.pnl.cogs)],
-          ["Laba Kotor (Gross Profit)", `Margin Kotor ${st.pnl.gpmPct}%`, st.pnl.grossProfit],
-          ["Laba Bersih (Net Profit)", `Margin Bersih ${st.pnl.npmPct}%`, st.pnl.netProfit],
-        ],
-      };
-    }
+      case 13: {
+        const shifts = staffQuery.data?.shiftLogs ?? [];
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Rekap Shift & Selisih Laci Kas`,
+          headers: ["Waktu Buka", "Kasir", "Cabang", "Modal Awal (Rp)", "Ekspektasi (Rp)", "Kas Fisik (Rp)", "Selisih (Rp)"],
+          numericColumns: [3, 4, 5, 6],
+          rows: shifts.map((s) => [
+            String(s.opened_at).slice(0, 16).replace("T", " "),
+            s.cashier_name,
+            s.outlet_name || "Cabang",
+            Number(s.opening_cash ?? 0),
+            Number(s.expected_cash ?? 0),
+            Number(s.actual_cash ?? 0),
+            Number(s.cash_variance ?? 0),
+          ]),
+        };
+      }
 
-    if (selectedReport.previewKey === "pnl") {
-      const pnlCategories = new Set([
-        "revenue",
-        "contra_revenue",
-        "other_revenue",
-        "cogs",
-        "expense",
-        "tax_expense",
-      ]);
-      const pnlRows = st.trialBalance.filter(
-        (r) =>
-          pnlCategories.has(r.category) &&
-          (r.totalDebit > 0 || r.totalCredit > 0 || r.endingBalance !== 0)
-      );
-      return {
-        title: `#${selectedReport.no} ${selectedReport.title}`,
-        subtitle: `${periodSubtitle} • Laporan Laba Rugi (SAK EMKM)`,
-        headers: ["Kode CoA", "Nama Akun Laba Rugi", "Kategori", "Saldo (Rp)"],
-        numericColumns: [3],
-        rows: [
-          ...pnlRows.map((r) => [
+      case 14: {
+        const approvals = securityQuery.data?.approvals ?? [];
+        const cancels = securityQuery.data?.cartCancellations ?? [];
+        const rows: (string | number)[][] = [
+          ...approvals.map((a) => [
+            String(a.created_at).slice(0, 16).replace("T", " "),
+            `Approval: ${a.request_type}`,
+            a.outlet_name || "Cabang",
+            a.requested_by_name || "Kasir",
+            a.reason || "-",
+            Number(a.payload?.amount ?? a.payload?.net_amount ?? 0),
+          ]),
+          ...cancels.map((c) => [
+            String(c.created_at).slice(0, 16).replace("T", " "),
+            `Hapus Keranjang (${c.cancel_type})`,
+            c.outlet_name || "Cabang",
+            c.cashier_name || "Kasir",
+            `${c.product_name_snapshot} (${Number(c.cancelled_qty)}x)`,
+            Number(c.cancelled_value ?? 0),
+          ]),
+        ];
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Log Void, Refund & Batal Keranjang`,
+          headers: ["Waktu", "Tipe Kejadian", "Cabang", "Pelaku", "Keterangan", "Nilai (Rp)"],
+          numericColumns: [5],
+          rows,
+        };
+      }
+
+      case 15: {
+        const liveJournals = demoMode
+          ? demoJournals.map((j) => ({
+              entry_date: j.entryDate,
+              entry_number: j.entryNumber,
+              description: j.description,
+              lines: j.lines,
+            }))
+          : accountingQuery.data?.journals ?? [];
+        const rows: (string | number)[][] = [];
+        for (const je of liveJournals) {
+          for (const ln of je.lines ?? []) {
+            rows.push([
+              String(je.entry_date).slice(0, 10),
+              je.entry_number,
+              je.description,
+              ln.accountCode,
+              Number(ln.debit ?? 0),
+              Number(ln.credit ?? 0),
+            ]);
+          }
+        }
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Jurnal Umum Double-Entry`,
+          headers: ["Tanggal", "No Jurnal", "Keterangan", "CoA", "Debit (Rp)", "Kredit (Rp)"],
+          numericColumns: [4, 5],
+          rows,
+        };
+      }
+
+      case 16: {
+        const liveJournals = demoMode
+          ? demoJournals.map((j) => ({ lines: j.lines }))
+          : accountingQuery.data?.journals ?? [];
+        const countByCoa = new Map<string, number>();
+        for (const je of liveJournals) {
+          for (const ln of je.lines ?? []) {
+            countByCoa.set(ln.accountCode, (countByCoa.get(ln.accountCode) ?? 0) + 1);
+          }
+        }
+        const active = st.trialBalance.filter(
+          (r) => r.totalDebit !== 0 || r.totalCredit !== 0 || r.endingBalance !== 0
+        );
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Ringkasan Buku Besar per Akun CoA`,
+          headers: ["Kode CoA", "Nama Akun", "Jumlah Baris", "Total Debit (Rp)", "Total Kredit (Rp)", "Saldo Akhir (Rp)"],
+          numericColumns: [2, 3, 4, 5],
+          rows: active.map((r) => [
             r.code,
             r.name,
-            r.category,
-            r.category === "revenue" || r.category === "other_revenue"
-              ? r.endingBalance
-              : -Math.abs(r.endingBalance),
+            countByCoa.get(r.code) ?? 0,
+            r.totalDebit,
+            r.totalCredit,
+            r.endingBalance,
           ]),
-          ["TOTAL", "Laba Kotor (Gross Profit)", `GPM ${st.pnl.gpmPct}%`, st.pnl.grossProfit],
-          ["TOTAL", "Laba Bersih (Net Profit)", `NPM ${st.pnl.npmPct}%`, st.pnl.netProfit],
-        ],
-      };
-    }
+        };
+      }
 
-    // Default SAK EMKM Trial Balance Export
-    const activeTb = st.trialBalance.filter((r) => r.totalDebit > 0 || r.totalCredit > 0);
-    const sourceRows = activeTb.length > 0 ? activeTb : st.trialBalance;
-    return {
-      title: `#${selectedReport.no} ${selectedReport.title}`,
-      subtitle: `${periodSubtitle} • Standar SAK EMKM LumaPOS`,
-      headers: ["Kode CoA", "Nama Akun", "Kategori", "Total Debit (Rp)", "Total Kredit (Rp)", "Saldo Akhir (Rp)"],
-      numericColumns: [3, 4, 5],
-      rows: sourceRows.map((r) => [r.code, r.name, r.category, r.totalDebit, r.totalCredit, r.endingBalance]),
-    };
+      case 17: {
+        const activeTb = st.trialBalance.filter(
+          (r) => r.totalDebit !== 0 || r.totalCredit !== 0 || r.endingBalance !== 0
+        );
+        const sourceRows = activeTb.length > 0 ? activeTb : st.trialBalance;
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Neraca Saldo (${st.isJournalBalanced ? "SEIMBANG" : "SELISIH"})`,
+          headers: ["Kode CoA", "Nama Akun", "Kategori", "Total Debit (Rp)", "Total Kredit (Rp)", "Saldo Akhir (Rp)"],
+          numericColumns: [3, 4, 5],
+          rows: [
+            ...sourceRows.map((r) => [r.code, r.name, r.category, r.totalDebit, r.totalCredit, r.endingBalance]),
+            ["TOTAL", "Verifikasi Keseimbangan Debit = Kredit", "-", st.tbTotalDebit, st.tbTotalCredit, st.tbTotalDebit - st.tbTotalCredit],
+          ],
+        };
+      }
+
+      case 18: {
+        const pnlCategories = new Set([
+          "revenue",
+          "contra_revenue",
+          "other_revenue",
+          "cogs",
+          "expense",
+          "tax_expense",
+        ]);
+        const pnlRows = st.trialBalance.filter(
+          (r) =>
+            pnlCategories.has(r.category) &&
+            (r.totalDebit !== 0 || r.totalCredit !== 0 || r.endingBalance !== 0)
+        );
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Laporan Laba Rugi (SAK EMKM)`,
+          headers: ["Kode CoA", "Nama Akun Laba Rugi", "Kategori", "Saldo (Rp)"],
+          numericColumns: [3],
+          rows: [
+            ...pnlRows.map((r) => [
+              r.code,
+              r.name,
+              r.category,
+              r.category === "revenue" || r.category === "other_revenue"
+                ? r.endingBalance
+                : -Math.abs(r.endingBalance),
+            ]),
+            ["TOTAL", "Laba Kotor (Gross Profit)", `GPM ${st.pnl.gpmPct}%`, st.pnl.grossProfit],
+            ["TOTAL", "Laba Bersih (Net Profit)", `NPM ${st.pnl.npmPct}%`, st.pnl.netProfit],
+          ],
+        };
+      }
+
+      case 19:
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Laporan Arus Kas (SAK EMKM)`,
+          headers: ["Aktivitas Arus Kas", "Keterangan", "Nilai (Rp)"],
+          numericColumns: [2],
+          rows: [
+            ["Arus Kas Masuk Operasional", "Penerimaan penjualan tunai/non-tunai & pajak keluaran", st.cashFlow.operatingIn],
+            ["Arus Kas Keluar Operasional", "Pembayaran beban operasional (non-penyusutan)", -Math.abs(st.cashFlow.operatingOut)],
+            ["Arus Kas Neto Aktivitas Operasional", "Masuk - Keluar Operasional", st.cashFlow.netOperating],
+            ["Arus Kas Aktivitas Investasi", "Pembelian aset tetap / peralatan usaha", st.cashFlow.netInvesting],
+            ["Arus Kas Aktivitas Pendanaan", "Pengambilan pribadi pemilik (Prive)", st.cashFlow.netFinancing],
+            ["Kenaikan / (Penurunan) Kas Bersih", "Total perubahan kas periode ini", st.cashFlow.netChange],
+          ],
+        };
+
+      case 20:
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Neraca Kumulatif s/d ${endDate} (${st.balanceSheet.isBalanced ? "SEIMBANG" : "SELISIH"})`,
+          headers: ["Kelompok Neraca", "Pos Akun", "Saldo (Rp)"],
+          numericColumns: [2],
+          rows: [
+            ["ASET LANCAR", "Kas & Bank (1101–1103)", st.balanceSheet.cashAndBank],
+            ["ASET LANCAR", "Piutang Settlement QRIS/EDC/Ojol (1104)", st.balanceSheet.settlementReceivable],
+            ["ASET LANCAR", "Piutang Pelanggan / Kasbon (1105)", st.balanceSheet.customerReceivable],
+            ["ASET LANCAR", "Persediaan Barang & Bahan (1201)", st.balanceSheet.inventory],
+            ["ASET TETAP", "Aset Tetap Bruto (1301)", st.balanceSheet.fixedAssetsGross],
+            ["ASET TETAP", "Akumulasi Penyusutan (1309)", -Math.abs(st.balanceSheet.accumDep)],
+            ["TOTAL ASET", "Total Aset Lancar + Aset Tetap Neto", st.balanceSheet.totalAssets],
+            ["KEWAJIBAN", "Hutang Supplier (2101)", st.balanceSheet.apSupplier],
+            ["KEWAJIBAN", "Hutang Pajak PPN/PB1 & PPh (2102, 2104)", st.balanceSheet.taxPayable],
+            ["KEWAJIBAN", "Hutang Service Charge & Komisi (2103)", st.balanceSheet.otherPayable],
+            ["TOTAL KEWAJIBAN", "Jumlah Kewajiban", st.balanceSheet.totalLiabilities],
+            ["EKUITAS", "Modal Disetor Pemilik (3101)", st.balanceSheet.paidInCapital],
+            ["EKUITAS", "Laba Ditahan (3103)", st.balanceSheet.retainedEarnings],
+            ["EKUITAS", "Laba Bersih Periode Berjalan", st.balanceSheet.currentNetProfit],
+            ["EKUITAS", "Prive Pemilik (3102)", -Math.abs(st.balanceSheet.prive)],
+            ["TOTAL KEWAJIBAN + EKUITAS", "Verifikasi Neraca", st.balanceSheet.totalLiabilitiesAndEquity],
+          ],
+        };
+
+      case 21:
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Laporan Perubahan Modal (SAK EMKM)`,
+          headers: ["Komponen Ekuitas", "Keterangan", "Nilai (Rp)"],
+          numericColumns: [2],
+          rows: [
+            ["Modal Disetor (CoA 3101)", "Modal awal & tambahan setoran pemilik", st.balanceSheet.paidInCapital],
+            ["Laba Ditahan (CoA 3103)", "Akumulasi laba periode sebelumnya", st.balanceSheet.retainedEarnings],
+            ["(+) Laba Bersih Periode Berjalan", `Periode ${startDate} s/d ${endDate}`, st.balanceSheet.currentNetProfit],
+            ["(-) Prive Pemilik (CoA 3102)", "Pengambilan dana pribadi pemilik", -Math.abs(st.balanceSheet.prive)],
+            ["(=) Modal Akhir Pemilik", "Total Ekuitas Akhir", st.balanceSheet.endingEquity],
+          ],
+        };
+
+      case 22: {
+        const liveLedgers = (financeQuery.data?.apArLedgers ?? []).filter((l) =>
+          new Decimal(l.remaining_amount ?? 0).gt(0)
+        );
+        return {
+          title,
+          subtitle: periodSubtitle,
+          headers: ["Pihak", "Tipe", "0–30 Hari (Rp)", "31–60 Hari (Rp)", ">60 Hari (Rp)", "Total Sisa (Rp)"],
+          numericColumns: [2, 3, 4, 5],
+          rows: liveLedgers.map((l) => {
+            const rem = new Decimal(l.remaining_amount ?? 0).toNumber();
+            const ageDays = l.due_date
+              ? Math.max(
+                  0,
+                  Math.floor(
+                    (Date.now() - new Date(`${String(l.due_date).slice(0, 10)}T00:00:00`).getTime()) /
+                      86_400_000
+                  )
+                )
+              : 0;
+            return [
+              l.party_name || "Pihak Terkait",
+              l.ledger_type === "ap_supplier" ? "Hutang (AP)" : "Piutang (AR)",
+              ageDays <= 30 ? rem : 0,
+              ageDays > 30 && ageDays <= 60 ? rem : 0,
+              ageDays > 60 ? rem : 0,
+              rem,
+            ];
+          }),
+        };
+      }
+
+      case 23:
+      default: {
+        const ppnPayable = st.trialBalance.find((r) => r.code === "2102")?.endingBalance ?? 0;
+        return {
+          title,
+          subtitle: `${periodSubtitle} • Rekap Pajak UMKM PP No. 55/2022`,
+          headers: ["Komponen Pajak", "Status WP", "Nilai Dasar (Rp)", "Pajak Terutang (Rp)"],
+          numericColumns: [2, 3],
+          rows: [
+            [
+              "Omzet Bruto Kumulatif YTD",
+              st.taxEstimate.taxEntityType === "individual" ? "OP (Threshold 500jt)" : "Badan Usaha",
+              st.taxEstimate.ytdGrossRevenue,
+              0,
+            ],
+            [
+              "Omzet Kena Pajak Periode Ini (PPh Final 0,5%)",
+              st.taxEstimate.taxEntityType === "individual" ? "OP (PP 55/2022)" : "Badan (PP 55/2022)",
+              st.taxEstimate.taxablePeriodRevenue,
+              st.taxEstimate.estimatedPphFinal,
+            ],
+            [
+              "Saldo Hutang PPN / PB1 Keluaran (CoA 2102)",
+              "Pajak Daerah / PPN",
+              st.pnl.grossSales,
+              ppnPayable,
+            ],
+          ],
+        };
+      }
+    }
   };
 
   const handleExportCsv = () => {
@@ -514,49 +990,61 @@ export default function OwnerReportsPage() {
 
           {/* Live Data Preview Table */}
           <div className="mt-4 min-h-0 flex-1 overflow-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
-                <tr>
-                  {activePayload.headers.map((h, i) => (
-                    <th
-                      key={h}
-                      className={`px-3 py-2.5 whitespace-nowrap ${
-                        activePayload.numericColumns?.includes(i) ? "text-right" : "text-left"
-                      }`}
-                    >
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-pastel-lilac/70">
-                {activePayload.rows.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-pastel-lilac/20">
-                    {row.map((cell, cIdx) => {
-                      const isNum = activePayload.numericColumns?.includes(cIdx);
-                      const colHeader = (activePayload.headers[cIdx] ?? "").toLowerCase();
-                      const isQtyCol = colHeader.includes("qty") || colHeader.includes("jumlah");
-                      return (
-                        <td
-                          key={cIdx}
-                          className={`px-3 py-2.5 ${
-                            isNum
-                              ? "whitespace-nowrap text-right font-semibold tabular-nums text-ink-primary"
-                              : "font-medium text-ink-primary"
-                          }`}
-                        >
-                          {isNum && typeof cell === "number"
-                            ? isQtyCol
-                              ? cell.toLocaleString("id-ID")
-                              : formatIDR(cell)
-                            : cell}
-                        </td>
-                      );
-                    })}
+            {activePayload.rows.length === 0 ? (
+              <div className="flex h-48 flex-col items-center justify-center rounded-2xl border border-dashed border-pastel-lavender/70 bg-white/60 px-4 text-center">
+                <p className="text-xs font-bold text-ink-primary">
+                  Belum ada data untuk Laporan #{selectedReport.no} pada periode/cabang ini.
+                </p>
+                <p className="mt-1 text-[11px] text-ink-secondary">
+                  Ubah rentang tanggal atau cabang di header atas, atau mulai catat transaksi terkait.
+                </p>
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 z-10 border-b border-pastel-lilac bg-pastel-lilac/90 backdrop-blur-sm text-[11px] font-bold uppercase text-ink-secondary">
+                  <tr>
+                    {activePayload.headers.map((h, i) => (
+                      <th
+                        key={h}
+                        className={`px-3 py-2.5 whitespace-nowrap ${
+                          activePayload.numericColumns?.includes(i) ? "text-right" : "text-left"
+                        }`}
+                      >
+                        {h}
+                      </th>
+                    ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-pastel-lilac/70">
+                  {activePayload.rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-pastel-lilac/20">
+                      {row.map((cell, cIdx) => {
+                        const isNum = activePayload.numericColumns?.includes(cIdx);
+                        const colHeader = (activePayload.headers[cIdx] ?? "").toLowerCase();
+                        const isCountCol =
+                          colHeader.includes("qty") || colHeader.includes("jumlah");
+                        return (
+                          <td
+                            key={cIdx}
+                            className={`px-3 py-2.5 ${
+                              isNum
+                                ? "whitespace-nowrap text-right font-semibold tabular-nums text-ink-primary"
+                                : "font-medium text-ink-primary"
+                            }`}
+                          >
+                            {isNum && typeof cell === "number"
+                              ? isCountCol
+                                ? cell.toLocaleString("id-ID")
+                                : formatIDR(cell)
+                              : cell}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
 
