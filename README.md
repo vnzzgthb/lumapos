@@ -211,3 +211,30 @@ Tambahkan baris berikut (jalan otomatis setiap jam `02:00`):
 # Atau sekaligus kirim off-site ke Google Drive / S3 (butuh rclone config)
 # 0 2 * * * RCLONE_REMOTE="gdrive:lumapos-backups" /root/lumapos/scripts/backup-lumapos.sh >> /var/log/lumapos-backup.log 2>&1
 ```
+
+### Setup Off-Site Backup ke Google Drive (`rclone`)
+Agar data tetap aman walaupun disk VPS bermasalah:
+
+1. **Install `rclone` di VPS:**
+   ```bash
+   curl https://rclone.org/install.sh | sudo bash
+   ```
+2. **Hubungkan ke Google Drive:**
+   ```bash
+   rclone config
+   ```
+   - Pilih `n` (New remote) → beri nama **`gdrive`**
+   - Pilih storage **Google Drive** (`drive`)
+   - `client_id` & `client_secret`: tekan **Enter** (kosongkan)
+   - `scope`: pilih **`1`** (Full access)
+   - `Use web browser to automatically authenticate?`: pilih **`n`** (karena VPS tanpa GUI)
+   - Salin perintah `rclone authorize "drive"` yang muncul lalu jalankan di komputer/laptop lokal Anda (unduh `rclone` di https://rclone.org/downloads/), login akun Google di browser, lalu salin token JSON hasilnya kembali ke terminal VPS → simpan (`y` lalu `q`).
+3. **Uji kirim backup ke Google Drive:**
+   ```bash
+   RCLONE_REMOTE="gdrive:lumapos-backups" /root/lumapos/scripts/backup-lumapos.sh
+   ```
+4. **Aktifkan di `crontab -e`:**
+   ```bash
+   0 2 * * * RCLONE_REMOTE="gdrive:lumapos-backups" /root/lumapos/scripts/backup-lumapos.sh >> /var/log/lumapos-backup.log 2>&1
+   ```
+   Cek log backup kapan saja dengan `tail -n 30 /var/log/lumapos-backup.log`.
