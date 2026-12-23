@@ -40,6 +40,7 @@ import {
 import { useAdminStore } from "@/stores/useAdminStore";
 import { usePosCartStore } from "@/stores/usePosCartStore";
 import { SessionIdleGuard } from "@/components/guards/SessionIdleGuard";
+import { OwnerAiAssistant } from "@/components/owner/OwnerAiAssistant";
 import {
   resetTenantSessionScope,
   syncTenantStorageScope,
@@ -575,6 +576,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
           <main className="flex-1 p-3.5 sm:p-4">{children}</main>
         </div>
       </div>
+      <OwnerAiAssistant demoMode={demoMode} />
     </div>
   );
 }
