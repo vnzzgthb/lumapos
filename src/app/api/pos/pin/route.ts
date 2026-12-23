@@ -1,16 +1,24 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
-  getServerSession,
   getSessionCookieOptions,
   PIN_LOCK_COOKIE_NAME,
 } from "@/lib/auth/session";
+import { requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
+const ALL_PIN_ROLES = [
+  "owner",
+  "co_owner_finance",
+  "outlet_manager",
+  "cashier",
+  "warehouse_staff",
+] as const;
+
 export async function POST(request: Request) {
-  const session = await getServerSession();
-  if (!session?.businessId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireRole(ALL_PIN_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
   const cookieOpts = getSessionCookieOptions(request);
 
@@ -37,6 +45,13 @@ export async function POST(request: Request) {
     }
 
     if (action === "set") {
+      const store = await cookies();
+      if (store.get(PIN_LOCK_COOKIE_NAME)?.value === "1") {
+        return NextResponse.json(
+          { ok: false, error: "Layar sedang terkunci PIN. Verifikasi PIN lama terlebih dahulu." },
+          { status: 403 }
+        );
+      }
       await withUserDbContext(session.userId, async (client) => {
         await client.query("SELECT public.set_staff_shift_pin($1, $2)", [
           session.businessId,

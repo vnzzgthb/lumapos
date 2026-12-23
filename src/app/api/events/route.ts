@@ -1,14 +1,26 @@
-import { getServerSession } from "@/lib/auth/session";
+import { requireRole } from "@/lib/api/routeHelpers";
 import { subscribeBusinessEvents } from "@/lib/db/realtimeHub";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const ALL_EVENT_ROLES = [
+  "owner",
+  "co_owner_finance",
+  "outlet_manager",
+  "cashier",
+  "warehouse_staff",
+] as const;
+
 export async function GET(request: Request) {
-  const session = await getServerSession();
-  if (!session?.businessId || !process.env.DATABASE_URL) {
+  if (!process.env.DATABASE_URL) {
     return new Response("Unauthorized", { status: 401 });
   }
+  const auth = await requireRole(ALL_EVENT_ROLES);
+  if ("response" in auth) {
+    return new Response("Unauthorized", { status: auth.response.status });
+  }
+  const { session } = auth;
 
   const encoder = new TextEncoder();
   const businessId = session.businessId;
