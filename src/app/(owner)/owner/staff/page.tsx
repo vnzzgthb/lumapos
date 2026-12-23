@@ -213,6 +213,10 @@ export default function OwnerStaffPage() {
     shiftStartTime: string;
     lateToleranceMinutes: number;
     latePenaltyAmount: number;
+    geofenceEnabled: boolean;
+    geofenceLat: string;
+    geofenceLng: string;
+    geofenceRadiusM: number;
   } | null>(null);
   const [uploadingQris, setUploadingQris] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -456,6 +460,10 @@ export default function OwnerStaffPage() {
       shiftStartTime: raw?.shift_start_time ?? "",
       lateToleranceMinutes: Number(raw?.late_tolerance_minutes ?? 15),
       latePenaltyAmount: Number(raw?.late_penalty_amount ?? 0),
+      geofenceEnabled: Boolean(o.geofenceEnabled),
+      geofenceLat: raw?.geofence_lat != null ? String(raw.geofence_lat) : "",
+      geofenceLng: raw?.geofence_lng != null ? String(raw.geofence_lng) : "",
+      geofenceRadiusM: Number(o.geofenceRadiusM || 100),
     });
   };
 
@@ -531,6 +539,10 @@ export default function OwnerStaffPage() {
         shiftStartTime: editOutlet.shiftStartTime.trim() || undefined,
         lateToleranceMinutes: editOutlet.lateToleranceMinutes,
         latePenaltyAmount: editOutlet.latePenaltyAmount,
+        geofenceEnabled: editOutlet.geofenceEnabled,
+        geofenceLat: editOutlet.geofenceLat.trim() || null,
+        geofenceLng: editOutlet.geofenceLng.trim() || null,
+        geofenceRadiusM: editOutlet.geofenceRadiusM,
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-staff"] }),
@@ -1619,12 +1631,20 @@ export default function OwnerStaffPage() {
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setResetTarget(null)}
+                  onClick={() => {
+                    setResetTarget(null);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div role="alert" className="rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down">
+                  {errorMsg}
+                </div>
+              )}
               <input
                 required
                 inputMode="numeric"
@@ -1675,12 +1695,21 @@ export default function OwnerStaffPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setEditOutlet(null)}
+                  onClick={() => {
+                    setEditOutlet(null);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+
+              {errorMsg && (
+                <div role="alert" className="rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down">
+                  {errorMsg}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
@@ -1851,6 +1880,94 @@ export default function OwnerStaffPage() {
                 </div>
               </div>
 
+              {/* Geofencing GPS Absensi Cabang */}
+              <div className="space-y-2.5 rounded-2xl border border-pastel-lilac bg-white/80 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-ink-primary">
+                    <input
+                      type="checkbox"
+                      checked={editOutlet.geofenceEnabled}
+                      onChange={(e) =>
+                        setEditOutlet({ ...editOutlet, geofenceEnabled: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-[#7C5CBF]"
+                    />
+                    <span>Aktifkan Geofence GPS Check-In</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof navigator === "undefined" || !navigator.geolocation) {
+                        setErrorMsg("Browser tidak mendukung deteksi GPS.");
+                        return;
+                      }
+                      navigator.geolocation.getCurrentPosition(
+                        (pos) => {
+                          setEditOutlet((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  geofenceLat: pos.coords.latitude.toFixed(6),
+                                  geofenceLng: pos.coords.longitude.toFixed(6),
+                                }
+                              : null
+                          );
+                          setErrorMsg(null);
+                        },
+                        () => setErrorMsg("Izin GPS ditolak atau koordinat gagal diambil."),
+                        { enableHighAccuracy: true, timeout: 8000 }
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-pastel-lavender bg-pastel-lilac/40 px-2.5 py-1 text-[11px] font-bold text-accent-violet hover:bg-pastel-lilac"
+                  >
+                    <MapPin className="h-3 w-3" strokeWidth={1.75} />
+                    <span>Ambil GPS Saat Ini</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-ink-secondary">
+                      Latitude
+                    </label>
+                    <input
+                      value={editOutlet.geofenceLat}
+                      onChange={(e) => setEditOutlet({ ...editOutlet, geofenceLat: e.target.value })}
+                      placeholder="-6.200000"
+                      className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2.5 font-mono text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-ink-secondary">
+                      Longitude
+                    </label>
+                    <input
+                      value={editOutlet.geofenceLng}
+                      onChange={(e) => setEditOutlet({ ...editOutlet, geofenceLng: e.target.value })}
+                      placeholder="106.816666"
+                      className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2.5 font-mono text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-ink-secondary">
+                      Radius (m)
+                    </label>
+                    <input
+                      type="number"
+                      min={20}
+                      max={5000}
+                      value={editOutlet.geofenceRadiusM}
+                      onChange={(e) =>
+                        setEditOutlet({
+                          ...editOutlet,
+                          geofenceRadiusM: Math.max(20, Number(e.target.value) || 100),
+                        })
+                      }
+                      className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="mb-1.5 block text-[11px] font-semibold text-ink-secondary">
                   Mode POS Aktif (Menyaring Menu Sidebar Kasir)
@@ -2003,12 +2120,20 @@ export default function OwnerStaffPage() {
                 <h3 className="text-base font-bold text-ink-primary">Tambah Cabang Baru</h3>
                 <button
                   type="button"
-                  onClick={() => setOutletModalOpen(false)}
+                  onClick={() => {
+                    setOutletModalOpen(false);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div role="alert" className="rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down">
+                  {errorMsg}
+                </div>
+              )}
               <input
                 required
                 value={newOutletName}
@@ -2078,12 +2203,20 @@ export default function OwnerStaffPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setAdjModalStaff(null)}
+                  onClick={() => {
+                    setAdjModalStaff(null);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div role="alert" className="rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down">
+                  {errorMsg}
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-semibold text-ink-secondary">Tipe Catatan</label>
                 <select
@@ -2190,12 +2323,20 @@ export default function OwnerStaffPage() {
                 <h2 className="text-sm font-bold text-semantic-down">Hapus Akun Pegawai?</h2>
                 <button
                   type="button"
-                  onClick={() => setDeleteTarget(null)}
+                  onClick={() => {
+                    setDeleteTarget(null);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary hover:text-ink-primary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div role="alert" className="mb-3 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down">
+                  {errorMsg}
+                </div>
+              )}
               <p className="text-xs leading-relaxed text-ink-secondary">
                 Akun <strong className="text-ink-primary">{deleteTarget.fullName}</strong> (
                 <span className="font-mono">{deleteTarget.email}</span>) akan dihapus dari daftar

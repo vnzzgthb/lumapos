@@ -82,7 +82,7 @@ interface OwnerProductItem {
   category: string;
   categoryColor?: string;
   imageUrl?: string;
-  productType: "single" | "variant" | "bundle" | "service";
+  productType: "single" | "variant" | "bundle" | "service" | "raw_material" | "semi_finished";
   sellPrice: number;
   ojolPrice: number;
   directHpp: number;
@@ -130,6 +130,7 @@ interface LiveProductsPayload {
     price_tiers: { min_qty: string | number; tier_price: string | number }[];
     uom_conversions: {
       unit_id: string;
+      unit_name?: string;
       unit_short: string;
       conversion_factor: string | number;
       sell_price: string | number | null;
@@ -228,7 +229,9 @@ export default function OwnerProductsPage() {
 
   const [demoProducts, setDemoProducts] = useState<OwnerProductItem[]>(INITIAL_OWNER_PRODUCTS);
   const [search, setSearch] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"all" | "single" | "variant" | "bundle" | "service">("all");
+  const [typeFilter, setTypeFilter] = useState<
+    "all" | "single" | "variant" | "bundle" | "service" | "raw_material" | "semi_finished"
+  >("all");
   const [editing, setEditing] = useState<OwnerProductItem | null>(null);
   const [editorTab, setEditorTab] = useState<"basic" | "variants" | "bom" | "tiers" | "uom">("basic");
   const [busy, setBusy] = useState(false);
@@ -251,6 +254,8 @@ export default function OwnerProductsPage() {
   const [restockTarget, setRestockTarget] = useState<OwnerProductItem | null>(null);
   const [restockQty, setRestockQty] = useState<number>(10);
   const [restockCost, setRestockCost] = useState<number>(0);
+  const [restockOutletId, setRestockOutletId] = useState<string>("");
+  const [restockVariantId, setRestockVariantId] = useState<string>("");
 
   const handlePrintBarcodeLabels = (targets: OwnerProductItem[]) => {
     if (targets.length === 0) return;
@@ -351,6 +356,19 @@ export default function OwnerProductsPage() {
         return;
       }
       const delim = lines[0].includes(";") && !lines[0].includes(",") ? ";" : ",";
+      const parseCsvNumber = (raw?: string): number => {
+        const s = (raw || "").replace(/[^0-9.,-]/g, "").trim();
+        if (!s) return 0;
+        // Format ribuan Indonesia: "25.000" atau "1.250.000" atau "25.000,50"
+        if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) {
+          return Number(s.replace(/\./g, "").replace(",", ".")) || 0;
+        }
+        // Format desimal koma Indonesia: "1,5"
+        if (/^\d+,\d+$/.test(s)) {
+          return Number(s.replace(",", ".")) || 0;
+        }
+        return Number(s.replace(/,/g, "")) || 0;
+      };
       const parsedItems = lines.slice(1).map((line, idx) => {
         const cols = parseCsvLine(line, delim);
         const sku = cols[0] || `SKU-${Date.now()}-${idx}`;
@@ -358,12 +376,16 @@ export default function OwnerProductsPage() {
         const categoryName = cols[2] || "Umum";
         const rawType = (cols[3] || "single").toLowerCase();
         const productType: OwnerProductItem["productType"] =
-          rawType === "service" || rawType === "variant" || rawType === "bundle"
+          rawType === "service" ||
+          rawType === "variant" ||
+          rawType === "bundle" ||
+          rawType === "raw_material" ||
+          rawType === "semi_finished"
             ? rawType
             : "single";
-        const sellPrice = Number((cols[4] || "0").replace(/[^\d.]/g, "")) || 0;
-        const directHpp = Number((cols[5] || "0").replace(/[^\d.]/g, "")) || 0;
-        const stockQty = Number((cols[6] || "0").replace(/[^\d.]/g, "")) || 0;
+        const sellPrice = parseCsvNumber(cols[4]);
+        const directHpp = parseCsvNumber(cols[5]);
+        const stockQty = parseCsvNumber(cols[6]);
         const barcode = cols[7] || "";
         return { sku, name, categoryName, productType, sellPrice, directHpp, stockQty, barcode };
       }).filter((r) => r.name.length > 0);
@@ -463,7 +485,9 @@ export default function OwnerProductsPage() {
       const pType: OwnerProductItem["productType"] =
         r.product_type === "variant" ||
         r.product_type === "bundle" ||
-        r.product_type === "service"
+        r.product_type === "service" ||
+        r.product_type === "raw_material" ||
+        r.product_type === "semi_finished"
           ? r.product_type
           : "single";
       const catName = r.category_name ?? "Umum";
@@ -478,7 +502,7 @@ export default function OwnerProductsPage() {
         imageUrl: r.image_url ?? undefined,
         productType: pType,
         sellPrice: Number(r.sell_price),
-        ojolPrice: Number(r.ojol_price ?? r.sell_price),
+        ojolPrice: r.ojol_price !== null ? Number(r.ojol_price) : 0,
         directHpp: directCost,
         stockQty: Number(stockSum.toFixed(2)),
         hasBom: r.has_bom_recipe,
@@ -501,9 +525,9 @@ export default function OwnerProductsPage() {
         })),
         uomConversions: (r.uom_conversions ?? []).map((u) => ({
           unitId: u.unit_id,
-          unitName: u.unit_short,
+          unitName: u.unit_name || u.unit_short,
           factor: Number(u.conversion_factor),
-          sellPrice: Number(u.sell_price ?? r.sell_price),
+          sellPrice: u.sell_price !== null ? Number(u.sell_price) : 0,
         })),
         variants: (r.variants ?? []).map((v) => ({
           id: v.id,
@@ -577,22 +601,35 @@ export default function OwnerProductsPage() {
       setRestockTarget(null);
       return;
     }
+    const targetOutlet = selectedOutletId || restockOutletId || (businessOutlets.length === 1 ? businessOutlets[0].id : "");
+    if (!targetOutlet) {
+      setErrorMsg("Pilih cabang tujuan stok masuk terlebih dahulu.");
+      return;
+    }
+    const targetVariants = restockTarget.variants ?? [];
+    if (targetVariants.length > 0 && !restockVariantId) {
+      setErrorMsg("Pilih varian produk yang akan ditambah stoknya.");
+      return;
+    }
     try {
       setBusy(true);
       await lumaposApi.createOwnerProduct({
         action: "quick_restock",
         productId: restockTarget.id,
+        variantId: restockVariantId || undefined,
         qtyAdd: restockQty,
         unitCost: restockCost > 0 ? restockCost : undefined,
-        outletId: selectedOutletId || undefined,
+        outletId: targetOutlet,
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
         queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
       ]);
       setFeedback(`Stok "${restockTarget.name}" berhasil ditambah +${restockQty} di PostgreSQL.`);
       setRestockTarget(null);
+      setRestockVariantId("");
     } catch (err) {
       setErrorMsg((err as Error).message);
     } finally {
@@ -778,11 +815,11 @@ export default function OwnerProductsPage() {
       imageUrl: editing.imageUrl?.trim() || null,
       productType: editing.productType,
       sellPrice: editing.sellPrice,
-      ojolPrice: editing.ojolPrice > 0 ? editing.ojolPrice : editing.sellPrice,
+      ojolPrice: editing.ojolPrice > 0 ? editing.ojolPrice : null,
       trackInventory: editing.productType !== "service",
       hasBomRecipe: editing.hasBom && recipesBom.length > 0,
       directHpp: editing.directHpp,
-      stockQty: editing.stockQty,
+      ...(editing.isNew ? { stockQty: editing.stockQty } : {}),
       outletId: selectedOutletId || undefined,
       outletOverrides: {
         allowed_outlet_ids: editing.allowedOutletIds ?? [],
@@ -795,22 +832,18 @@ export default function OwnerProductsPage() {
           unitId: u.unitId,
           unitName: u.unitName.trim(),
           conversionFactor: u.factor,
-          sellPrice: u.sellPrice,
+          sellPrice: u.sellPrice > 0 ? u.sellPrice : null,
         })),
-      ...(editing.variants && editing.variants.length > 0
-        ? {
-            variants: editing.variants
-              .filter((v) => v.variantName.trim() && v.sku.trim())
-              .map((v) => ({
-                id: v.id,
-                sku: v.sku.trim(),
-                barcode: v.barcode?.trim() || null,
-                variantName: v.variantName.trim(),
-                sellPrice: v.sellPrice,
-                ojolPrice: v.ojolPrice && v.ojolPrice > 0 ? v.ojolPrice : null,
-              })),
-          }
-        : {}),
+      variants: (editing.variants ?? [])
+        .filter((v) => v.variantName.trim() && v.sku.trim())
+        .map((v) => ({
+          id: v.id,
+          sku: v.sku.trim(),
+          barcode: v.barcode?.trim() || null,
+          variantName: v.variantName.trim(),
+          sellPrice: v.sellPrice,
+          ojolPrice: v.ojolPrice && v.ojolPrice > 0 ? v.ojolPrice : null,
+        })),
     };
 
     setBusy(true);
@@ -1079,7 +1112,7 @@ export default function OwnerProductsPage() {
                       <td className="whitespace-nowrap px-3 py-3 text-right font-bold text-ink-primary tabular-nums">
                         {formatIDR(p.sellPrice)}
                         <p className="text-[10px] font-normal text-ink-muted">
-                          Ojol: {formatIDR(p.ojolPrice)}
+                          Ojol: {formatIDR(p.ojolPrice > 0 ? p.ojolPrice : p.sellPrice)}
                         </p>
                       </td>
                       <td className="whitespace-nowrap px-3 py-3 text-right font-semibold text-ink-secondary tabular-nums">
@@ -1112,6 +1145,11 @@ export default function OwnerProductsPage() {
                                 setRestockTarget(p);
                                 setRestockQty(10);
                                 setRestockCost(p.directHpp || 0);
+                                setRestockOutletId(
+                                  selectedOutletId ||
+                                    (businessOutlets.length === 1 ? businessOutlets[0].id : "")
+                                );
+                                setRestockVariantId(p.variants?.[0]?.id ?? "");
                               }}
                               title="Tambah stok masuk cepat (Quick Restock)"
                               className="inline-flex h-8 items-center gap-1 rounded-control border border-semantic-up/30 bg-semantic-upBg px-2 text-[11px] font-bold text-semantic-up hover:brightness-95"
@@ -1193,12 +1231,64 @@ export default function OwnerProductsPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setRestockTarget(null)}
+                  onClick={() => {
+                    setRestockTarget(null);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+              {!demoMode && !selectedOutletId && businessOutlets.length > 1 && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                    Cabang Tujuan Stok Masuk
+                  </label>
+                  <select
+                    required
+                    value={restockOutletId}
+                    onChange={(e) => setRestockOutletId(e.target.value)}
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
+                  >
+                    <option value="">-- Pilih Cabang --</option>
+                    {businessOutlets.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {(restockTarget.variants?.length ?? 0) > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                    Pilih Varian Produk
+                  </label>
+                  <select
+                    required
+                    value={restockVariantId}
+                    onChange={(e) => setRestockVariantId(e.target.value)}
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
+                  >
+                    <option value="">-- Pilih Varian --</option>
+                    {(restockTarget.variants ?? []).map((v) => (
+                      <option key={v.id ?? v.sku} value={v.id ?? ""}>
+                        {v.variantName} ({v.sku})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-semibold text-ink-secondary">
                   Jumlah Tambah Stok
@@ -1259,12 +1349,24 @@ export default function OwnerProductsPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setCatModalOpen(false)}
+                  onClick={() => {
+                    setCatModalOpen(false);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
 
               <form onSubmit={(e) => void handleSaveCategory(e)} className="space-y-3">
                 <input
@@ -1609,6 +1711,8 @@ export default function OwnerProductsPage() {
                         <option value="variant">Produk Varian (F&amp;B / Fashion)</option>
                         <option value="bundle">Paket Bundling</option>
                         <option value="service">Produk Jasa (Non-Stok)</option>
+                        <option value="raw_material">Bahan Baku (BOM)</option>
+                        <option value="semi_finished">Barang Setengah Jadi</option>
                       </select>
                     </div>
                     <div>
@@ -1720,7 +1824,7 @@ export default function OwnerProductsPage() {
                     </p>
                     {(editing.variants ?? []).map((v, idx) => (
                       <div key={v.id ?? idx} className="grid grid-cols-12 items-end gap-2 rounded-xl border border-pastel-lilac bg-white p-3">
-                        <div className="col-span-4">
+                        <div className="col-span-3">
                           <label className="text-[10px] font-semibold text-ink-muted">Nama Varian</label>
                           <input
                             value={v.variantName}
@@ -1746,7 +1850,7 @@ export default function OwnerProductsPage() {
                             className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2.5 font-mono text-xs"
                           />
                         </div>
-                        <div className="col-span-4">
+                        <div className="col-span-3">
                           <label className="text-[10px] font-semibold text-ink-muted">Harga Jual (Rp)</label>
                           <NumericInput
                             value={v.sellPrice}
@@ -1756,6 +1860,19 @@ export default function OwnerProductsPage() {
                               setEditing({ ...editing, variants: next });
                             }}
                             className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2.5 text-xs font-bold tabular-nums"
+                          />
+                        </div>
+                        <div className="col-span-2">
+                          <label className="text-[10px] font-semibold text-ink-muted">Ojol (Ops)</label>
+                          <NumericInput
+                            value={v.ojolPrice ?? 0}
+                            placeholder="Sama"
+                            onChange={(val) => {
+                              const next = [...(editing.variants ?? [])];
+                              next[idx] = { ...v, ojolPrice: val > 0 ? val : undefined };
+                              setEditing({ ...editing, variants: next });
+                            }}
+                            className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2 text-xs font-bold tabular-nums"
                           />
                         </div>
                         <div className="col-span-1 flex justify-end">
@@ -1874,25 +1991,36 @@ export default function OwnerProductsPage() {
                                 title="Takaran"
                               />
                               <input
-                                value={b.unit}
+                                type="number"
+                                step="0.05"
+                                min={0.05}
+                                max={1}
+                                value={b.yieldFactor}
                                 onChange={(e) => {
                                   const next = [...editing.bomItems];
-                                  next[idx] = { ...b, unit: e.target.value };
+                                  next[idx] = {
+                                    ...b,
+                                    yieldFactor: Math.min(1, Math.max(0.05, Number(e.target.value) || 1)),
+                                  };
                                   setEditing({ ...editing, bomItems: next });
                                 }}
-                                className="col-span-2 h-9 rounded-lg border border-pastel-lilac px-2 text-center"
-                                placeholder="gr/ml"
+                                className="col-span-2 h-9 rounded-lg border border-pastel-lilac px-2 text-center tabular-nums"
+                                title="Yield Factor (0.05 - 1.0)"
                               />
                               <input
                                 type="number"
+                                readOnly={!demoMode}
                                 value={b.unitCost}
                                 onChange={(e) => {
+                                  if (!demoMode) return;
                                   const next = [...editing.bomItems];
                                   next[idx] = { ...b, unitCost: Number(e.target.value) };
                                   setEditing({ ...editing, bomItems: next });
                                 }}
-                                className="col-span-3 h-9 rounded-lg border border-pastel-lilac px-2 text-right tabular-nums"
-                                title="HPP per Satuan"
+                                className={`col-span-3 h-9 rounded-lg border border-pastel-lilac px-2 text-right tabular-nums ${
+                                  !demoMode ? "bg-pastel-lilac/25 text-ink-secondary" : ""
+                                }`}
+                                title={demoMode ? "HPP per Satuan" : "HPP diambil otomatis dari stok bahan baku"}
                               />
                               <button
                                 type="button"
@@ -1946,15 +2074,15 @@ export default function OwnerProductsPage() {
                       Harga otomatis turun saat kasir menjual melebihi kuantitas minimal grosir.
                     </p>
                     {editing.priceTiers.map((tier, idx) => (
-                      <div key={idx} className="flex items-center gap-3 rounded-xl border border-pastel-lilac bg-white p-3">
+                      <div key={idx} className="flex items-end gap-3 rounded-xl border border-pastel-lilac bg-white p-3">
                         <div className="flex-1">
                           <label className="text-[10px] font-semibold text-ink-muted">Minimal Qty</label>
-                          <input
-                            type="number"
+                          <NumericInput
+                            allowDecimal
                             value={tier.minQty}
-                            onChange={(e) => {
+                            onChange={(val) => {
                               const next = [...editing.priceTiers];
-                              next[idx] = { ...tier, minQty: Number(e.target.value) };
+                              next[idx] = { ...tier, minQty: val };
                               setEditing({ ...editing, priceTiers: next });
                             }}
                             className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-3 text-xs font-bold tabular-nums"
@@ -1962,17 +2090,29 @@ export default function OwnerProductsPage() {
                         </div>
                         <div className="flex-1">
                           <label className="text-[10px] font-semibold text-ink-muted">Harga Satuan Grosir (Rp)</label>
-                          <input
-                            type="number"
+                          <NumericInput
                             value={tier.tierPrice}
-                            onChange={(e) => {
+                            onChange={(val) => {
                               const next = [...editing.priceTiers];
-                              next[idx] = { ...tier, tierPrice: Number(e.target.value) };
+                              next[idx] = { ...tier, tierPrice: val };
                               setEditing({ ...editing, priceTiers: next });
                             }}
                             className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-3 text-xs font-bold tabular-nums"
                           />
                         </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditing({
+                              ...editing,
+                              priceTiers: editing.priceTiers.filter((_, i) => i !== idx),
+                            })
+                          }
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
+                          aria-label="Hapus tingkat grosir"
+                        >
+                          <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
                       </div>
                     ))}
                     <button
@@ -2005,7 +2145,7 @@ export default function OwnerProductsPage() {
                             placeholder="Karton / Box"
                             onChange={(e) => {
                               const next = [...editing.uomConversions];
-                              next[idx] = { ...u, unitName: e.target.value };
+                              next[idx] = { ...u, unitId: undefined, unitName: e.target.value };
                               setEditing({ ...editing, uomConversions: next });
                             }}
                             className="mt-1 h-9 w-full rounded-lg border border-pastel-lilac px-2.5 text-xs font-medium"
@@ -2025,9 +2165,10 @@ export default function OwnerProductsPage() {
                           />
                         </div>
                         <div className="col-span-4">
-                          <label className="text-[10px] font-semibold text-ink-muted">Harga Jual Satuan (Rp)</label>
+                          <label className="text-[10px] font-semibold text-ink-muted">Harga Jual (0 = Otomatis)</label>
                           <NumericInput
                             value={u.sellPrice}
+                            placeholder="Otomatis"
                             onChange={(val) => {
                               const next = [...editing.uomConversions];
                               next[idx] = { ...u, sellPrice: val };

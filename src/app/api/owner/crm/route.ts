@@ -60,14 +60,36 @@ export async function POST(request: Request) {
   try {
     if (body.action === "create_customer") {
       const name = strField(body.name, 140);
-      const phoneWa = strField(body.phoneWa, 30);
+      const rawDigits = strField(body.phoneWa, 30).replace(/\D/g, "");
+      const phoneWa = rawDigits.startsWith("0") ? `62${rawDigits.slice(1)}` : rawDigits;
       const creditLimit = parseDecimal(body.creditLimit ?? 0);
       const rfmSegment = (body.rfmSegment ?? "new") as (typeof RFM_SEGMENTS)[number];
-      if (!name || !phoneWa || !creditLimit || !RFM_SEGMENTS.includes(rfmSegment)) {
-        return NextResponse.json({ error: "Data pelanggan wajib berisi nama dan phoneWa valid." }, { status: 400 });
+      if (!name || phoneWa.length < 9 || !creditLimit || !RFM_SEGMENTS.includes(rfmSegment)) {
+        return NextResponse.json(
+          { error: "Nama pelanggan, nomor WhatsApp valid (min. 9 digit), dan limit >= 0 wajib diisi." },
+          { status: 400 }
+        );
       }
 
       const data = await withUserDbContext(session.userId, async (client) => {
+        const dup = await client.query<{ id: string; name: string }>(
+          `SELECT id, name FROM public.customers
+           WHERE business_id = $1
+             AND CASE
+                   WHEN REGEXP_REPLACE(COALESCE(phone_wa, ''), '\D', '', 'g') LIKE '0%'
+                   THEN '62' || SUBSTRING(REGEXP_REPLACE(COALESCE(phone_wa, ''), '\D', '', 'g') FROM 2)
+                   ELSE REGEXP_REPLACE(COALESCE(phone_wa, ''), '\D', '', 'g')
+                 END = $2
+           LIMIT 1`,
+          [session.businessId, phoneWa]
+        );
+        if (dup.rows[0]) {
+          throw {
+            code: "P0001",
+            message: `Nomor WhatsApp ini sudah terdaftar atas nama member "${dup.rows[0].name}".`,
+          };
+        }
+
         const res = await client.query(
           `INSERT INTO public.customers
              (business_id, name, phone_wa, email, address, credit_enabled, credit_limit, rfm_segment)

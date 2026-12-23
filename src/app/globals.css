@@ -158,6 +158,9 @@
     size: 58mm auto;
     margin: 0;
   }
+  * {
+    transform: none !important;
+  }
   body * {
     visibility: hidden;
   }
@@ -166,9 +169,12 @@
     visibility: visible;
   }
   #thermal-receipt-print {
-    position: absolute;
+    position: fixed;
     left: 0;
     top: 0;
     width: 58mm;
+    background: #ffffff;
+    color: #111111;
+    padding: 3mm;
   }
 }

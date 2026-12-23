@@ -43,7 +43,9 @@ interface RawOverviewResponse {
     total_cost_opex?: number | string;
     opex_delta_pct?: number | string;
     net_profit?: number | string;
+    net_profit_delta_pct?: number | string;
     net_cash_flow?: number | string;
+    cash_flow_delta_pct?: number | string;
   };
   balance_series?: { date: string; revenue: number | string; gross_profit: number | string }[];
   category_breakdown?: {
@@ -70,6 +72,8 @@ interface RawOverviewResponse {
     top_selling?: { id: string; name: string; qty_sold: number | string; revenue: number | string }[];
     low_stock?: {
       id: string;
+      balance_id?: string;
+      outlet_name?: string | null;
       name: string;
       qty_on_hand: number | string;
       reorder_point: number | string;
@@ -186,19 +190,21 @@ export default function OwnerOverviewPage() {
     const catTotal = catRows.reduce((s, c) => s + Number(c.amount ?? 0), 0);
     const salesDelta = Number(raw.kpis?.net_sales_delta_pct ?? 0);
     const opexDelta = Number(raw.kpis?.opex_delta_pct ?? 0);
+    const profitDelta = Number(raw.kpis?.net_profit_delta_pct ?? 0);
+    const cashFlowDelta = Number(raw.kpis?.cash_flow_delta_pct ?? 0);
 
     return {
       kpis: {
         total_balance: Number(raw.kpis?.total_balance ?? 0),
-        total_balance_delta: salesDelta,
+        total_balance_delta: cashFlowDelta,
         net_sales: Number(raw.kpis?.net_sales ?? 0),
         net_sales_delta: salesDelta,
         total_cost_opex: Number(raw.kpis?.total_cost_opex ?? 0),
         opex_delta: opexDelta,
         net_profit: Number(raw.kpis?.net_profit ?? 0),
-        net_profit_delta: salesDelta,
+        net_profit_delta: profitDelta,
         net_cash_flow: Number(raw.kpis?.net_cash_flow ?? 0),
-        cash_flow_delta: salesDelta,
+        cash_flow_delta: cashFlowDelta,
       },
       balance_series: (raw.balance_series ?? []).map((b) => ({
         label: shortDateLabel(b.date),
@@ -245,9 +251,9 @@ export default function OwnerOverviewPage() {
         badgeColor: WATCHLIST_SWATCHES[idx % WATCHLIST_SWATCHES.length],
       })),
       low_stock: (raw.watchlist_products?.low_stock ?? []).map((s, idx) => ({
-        id: s.id,
+        id: s.balance_id || `${s.id}-${idx}`,
         name: s.name,
-        sub: `Sisa ${Number(s.qty_on_hand)} (Min: ${Number(s.reorder_point)})`,
+        sub: `${s.outlet_name ? `${s.outlet_name} • ` : ""}Sisa ${Number(s.qty_on_hand)} (Min: ${Number(s.reorder_point)})`,
         value: Number(s.qty_on_hand),
         delta: 0,
         badgeColor: WATCHLIST_SWATCHES[idx % WATCHLIST_SWATCHES.length],
@@ -345,6 +351,17 @@ export default function OwnerOverviewPage() {
       animate="visible"
       className="flex flex-col gap-3.5"
     >
+      {!demoMode && overviewQuery.isError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3.5 py-2.5 text-xs font-semibold text-semantic-down"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+          <span>
+            {(overviewQuery.error as Error)?.message || "Gagal memuat ringkasan dashboard dari server."}
+          </span>
+        </div>
+      )}
       {/* Panduan Mulai Cepat untuk UMKM baru yang belum memiliki transaksi */}
       {!demoMode && !quickStartDismissed && data.recent_transactions.length === 0 && (
         <motion.div
@@ -433,7 +450,9 @@ export default function OwnerOverviewPage() {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {kpiCards.map((kpi) => {
           const Icon = kpi.icon;
-          const isPositive = kpi.delta >= 0;
+          const isExpenseCard = kpi.label === "Total HPP & OPEX";
+          const isPositive = isExpenseCard ? kpi.delta <= 0 : kpi.delta >= 0 && kpi.value >= 0;
+          const isUpArrow = kpi.delta >= 0;
           return (
             <motion.div
               key={kpi.label}
@@ -464,7 +483,7 @@ export default function OwnerOverviewPage() {
                       : "bg-semantic-downBg text-semantic-down"
                   }`}
                 >
-                  {isPositive ? (
+                  {isUpArrow ? (
                     <ArrowUpRight className="h-3 w-3" strokeWidth={2} />
                   ) : (
                     <ArrowDownRight className="h-3 w-3" strokeWidth={2} />

@@ -1663,6 +1663,12 @@ BEGIN
     RAISE EXCEPTION 'Akses ditolak.';
   END IF;
 
+  IF NOT EXISTS (
+    SELECT 1 FROM public.outlets WHERE id = p_outlet_id AND business_id = p_business_id AND is_active = TRUE
+  ) THEN
+    RAISE EXCEPTION 'Cabang tidak ditemukan atau tidak aktif.';
+  END IF;
+
   RETURN (
     SELECT COALESCE(jsonb_agg(
       jsonb_build_object(
@@ -1683,6 +1689,7 @@ BEGIN
           SELECT jsonb_agg(jsonb_build_object(
             'id', pv.id, 'sku', pv.sku, 'barcode', pv.barcode,
             'variant_name', pv.variant_name, 'sell_price', pv.sell_price,
+            'ojol_price', COALESCE(pv.ojol_price, pv.sell_price),
             'qty_on_hand', COALESCE(ibv.qty_on_hand, 0)
           ))
           FROM public.product_variants pv
@@ -1692,6 +1699,7 @@ BEGIN
         ), '[]'::JSONB),
         'price_tiers', COALESCE((
           SELECT jsonb_agg(jsonb_build_object(
+            'variant_id', pt.variant_id,
             'min_qty', pt.min_qty, 'max_qty', pt.max_qty, 'tier_price', pt.tier_price
           ) ORDER BY pt.min_qty ASC)
           FROM public.product_price_tiers pt WHERE pt.product_id = p.id
@@ -1715,10 +1723,10 @@ $$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
 CREATE OR REPLACE FUNCTION public.process_pos_checkout(p_payload JSONB)
 RETURNS JSONB AS $$
 DECLARE
-  v_biz_id UUID := (p_payload->>'business_id')::UUID;
-  v_outlet_id UUID := (p_payload->>'outlet_id')::UUID;
-  v_shift_id UUID := (p_payload->>'shift_id')::UUID;
-  v_idem_key UUID := (p_payload->>'idempotency_key')::UUID;
+  v_biz_id UUID := NULLIF(p_payload->>'business_id', '')::UUID;
+  v_outlet_id UUID := NULLIF(p_payload->>'outlet_id', '')::UUID;
+  v_shift_id UUID := NULLIF(p_payload->>'shift_id', '')::UUID;
+  v_idem_key UUID := NULLIF(p_payload->>'idempotency_key', '')::UUID;
   v_customer_id UUID := NULLIF(p_payload->>'customer_id', '')::UUID;
   v_order_type public.order_type := COALESCE((p_payload->>'order_type')::public.order_type, 'retail');
   v_voucher_code TEXT := NULLIF(TRIM(p_payload->>'voucher_code'), '');
@@ -1755,8 +1763,10 @@ DECLARE
   v_line_gross NUMERIC(18,2);
   v_line_net NUMERIC(18,2);
   v_item_cogs NUMERIC(18,2);
+  v_bom_cogs NUMERIC(18,2);
   v_need_qty NUMERIC(18,4);
   v_take_qty NUMERIC(18,4);
+  v_sales_credit NUMERIC(18,2);
 
   v_gross_total NUMERIC(18,2) := 0.00;
   v_discount_total NUMERIC(18,2) := 0.00;
@@ -1775,8 +1785,24 @@ DECLARE
   v_journal_id UUID;
   v_cogs_breakdown JSONB := '[]'::JSONB;
 BEGIN
-  -- 1. Idempotency Guard (Anti-Duplikasi Offline Sync)
-  SELECT * INTO v_existing FROM public.orders WHERE idempotency_key = v_idem_key;
+  IF v_biz_id IS NULL OR v_outlet_id IS NULL OR v_shift_id IS NULL OR v_idem_key IS NULL THEN
+    RAISE EXCEPTION 'Payload transaksi POS tidak lengkap (business_id, outlet_id, shift_id, idempotency_key wajib diisi).';
+  END IF;
+
+  -- 1. Validasi Auth, Role & Tenant TERLEBIH DAHULU (mencegah kebocoran idempotency lintas tenant)
+  SELECT * INTO v_staff FROM public.staff_memberships
+  WHERE user_id = public.current_app_user_id() AND business_id = v_biz_id AND is_active = TRUE;
+  IF NOT FOUND OR v_staff.role NOT IN ('owner', 'outlet_manager', 'cashier') THEN
+    RAISE EXCEPTION 'AKSES DITOLAK: Anda tidak memiliki izin melakukan transaksi POS.';
+  END IF;
+
+  IF v_staff.role <> 'owner' AND v_staff.outlet_id IS NOT NULL AND v_staff.outlet_id <> v_outlet_id THEN
+    RAISE EXCEPTION 'AKSES DITOLAK: Akun Anda hanya diizinkan bertransaksi pada cabang yang ditugaskan.';
+  END IF;
+
+  -- 2. Idempotency Guard terisolasi per business_id (Anti-Duplikasi Offline Sync)
+  SELECT * INTO v_existing FROM public.orders
+  WHERE idempotency_key = v_idem_key AND business_id = v_biz_id;
   IF FOUND THEN
     RETURN jsonb_build_object(
       'order_id', v_existing.id,
@@ -1788,30 +1814,50 @@ BEGIN
       'service_charge_amount', v_existing.service_charge_amount,
       'rounding_amount', v_existing.rounding_amount,
       'net_amount', v_existing.net_amount,
+      'paid_amount', v_existing.paid_amount,
       'change_amount', v_existing.change_amount,
       'status', v_existing.status,
       'idempotent_replay', TRUE
     );
   END IF;
 
-  -- 2. Validasi Auth, Role, Shift Aktif & Non-Revoked Session
-  SELECT * INTO v_staff FROM public.staff_memberships
-  WHERE user_id = public.current_app_user_id() AND business_id = v_biz_id AND is_active = TRUE;
-  IF NOT FOUND OR v_staff.role NOT IN ('owner', 'outlet_manager', 'cashier') THEN
-    RAISE EXCEPTION 'AKSES DITOLAK: Anda tidak memiliki izin melakukan transaksi POS.';
+  IF jsonb_typeof(p_payload->'items') <> 'array' OR jsonb_array_length(p_payload->'items') = 0 THEN
+    RAISE EXCEPTION 'Keranjang transaksi tidak boleh kosong.';
+  END IF;
+
+  IF jsonb_typeof(p_payload->'payments') <> 'array' OR jsonb_array_length(p_payload->'payments') = 0 THEN
+    RAISE EXCEPTION 'Minimal 1 metode pembayaran wajib diisi.';
+  END IF;
+
+  -- 3. Validasi Bisnis, Cabang & Shift Aktif (Terisolasi per business_id)
+  SELECT * INTO v_biz FROM public.businesses WHERE id = v_biz_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Usaha tidak ditemukan.';
+  END IF;
+
+  SELECT * INTO v_outlet FROM public.outlets WHERE id = v_outlet_id AND business_id = v_biz_id AND is_active = TRUE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Cabang tidak ditemukan atau tidak aktif.';
   END IF;
 
   IF NOT EXISTS (
     SELECT 1 FROM public.cashier_shifts
-    WHERE id = v_shift_id AND outlet_id = v_outlet_id AND status = 'open'
+    WHERE id = v_shift_id AND business_id = v_biz_id AND outlet_id = v_outlet_id AND status = 'open'
   ) THEN
     RAISE EXCEPTION 'SHIFT TIDAK AKTIF: Buka shift kasir terlebih dahulu sebelum checkout.';
   END IF;
 
-  SELECT * INTO v_biz FROM public.businesses WHERE id = v_biz_id;
-  SELECT * INTO v_outlet FROM public.outlets WHERE id = v_outlet_id AND business_id = v_biz_id;
+  -- Kunci & validasi kepemilikan Member/Pelanggan di awal (anti lintas-tenant & 3-valued logic NULL)
+  IF v_customer_id IS NOT NULL THEN
+    SELECT * INTO v_cust FROM public.customers
+    WHERE id = v_customer_id AND business_id = v_biz_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Member/Pelanggan tidak ditemukan pada usaha ini.';
+    END IF;
+  END IF;
 
-  -- 3. Generate Nomor Faktur Unik
+  -- 4. Generate Nomor Faktur Unik
   v_invoice_no := format('%s-%s-%s-%s',
     v_outlet.invoice_prefix, v_outlet.code, TO_CHAR(NOW(), 'YYYYMMDD'),
     UPPER(SUBSTRING(gen_random_uuid()::TEXT FROM 1 FOR 6))
@@ -1830,23 +1876,41 @@ BEGIN
   )
   RETURNING id, public_receipt_token INTO v_order_id, v_receipt_token;
 
-  -- 4. Loop Setiap Item: Hitung Harga Server, Kunci Stok FOR UPDATE, Potong Stok/BOM, Hitung HPP
+  -- 5. Loop Setiap Item: Hitung Harga Server, Kunci Stok FOR UPDATE, Potong Stok/BOM, Hitung HPP
   FOR v_item IN SELECT * FROM jsonb_array_elements(p_payload->'items') LOOP
     v_var := NULL;
     v_tier_price := NULL;
     SELECT * INTO v_prod FROM public.products
-    WHERE id = (v_item->>'product_id')::UUID AND business_id = v_biz_id;
+    WHERE id = NULLIF(v_item->>'product_id', '')::UUID AND business_id = v_biz_id AND is_active = TRUE;
     IF NOT FOUND THEN
-      RAISE EXCEPTION 'Produk % tidak ditemukan.', v_item->>'product_id';
+      RAISE EXCEPTION 'Produk % tidak ditemukan atau sudah diarsipkan.', v_item->>'product_id';
     END IF;
 
-    v_qty := (v_item->>'qty')::NUMERIC(18,4);
-    v_conv := COALESCE((v_item->>'conversion_factor')::NUMERIC(18,4), 1.0000);
+    IF jsonb_typeof(v_prod.outlet_overrides->'allowed_outlet_ids') = 'array'
+       AND jsonb_array_length(v_prod.outlet_overrides->'allowed_outlet_ids') > 0
+       AND NOT ((v_prod.outlet_overrides->'allowed_outlet_ids') ? v_outlet_id::TEXT) THEN
+      RAISE EXCEPTION 'Produk % tidak tersedia untuk cabang ini.', v_prod.name;
+    END IF;
+
+    v_qty := NULLIF(v_item->>'qty', '')::NUMERIC(18,4);
+    IF v_qty IS NULL OR v_qty <= 0 THEN
+      RAISE EXCEPTION 'Qty produk % harus lebih besar dari 0.', v_prod.name;
+    END IF;
+
+    -- Jangan pernah percaya conversion_factor dari client; hanya pakai otoritatif dari DB
+    v_conv := 1.0000;
     v_uom_matched := FALSE;
 
-    -- Harga Dasar (Varian / Outlet Override / Ojol)
+    -- Harga Dasar (Varian terverifikasi milik produk & tenant ini / Outlet Override / Ojol)
     IF NULLIF(v_item->>'variant_id', '') IS NOT NULL THEN
-      SELECT * INTO v_var FROM public.product_variants WHERE id = (v_item->>'variant_id')::UUID;
+      SELECT * INTO v_var FROM public.product_variants
+      WHERE id = (v_item->>'variant_id')::UUID
+        AND product_id = v_prod.id
+        AND business_id = v_biz_id
+        AND is_active = TRUE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'Varian untuk produk % tidak valid atau sudah nonaktif.', v_prod.name;
+      END IF;
       v_unit_price := CASE WHEN v_order_type = 'ojol' THEN COALESCE(v_var.ojol_price, v_var.sell_price) ELSE v_var.sell_price END;
     ELSE
       v_unit_price := CASE
@@ -1865,8 +1929,8 @@ BEGIN
       LIMIT 1;
       IF FOUND THEN
         v_uom_matched := TRUE;
-        v_conv := v_uom.conversion_factor;
-        v_unit_price := COALESCE(v_uom.sell_price, ROUND(v_unit_price * v_uom.conversion_factor, 2));
+        v_conv := GREATEST(0.0001, v_uom.conversion_factor);
+        v_unit_price := COALESCE(v_uom.sell_price, ROUND(v_unit_price * v_conv, 2));
       END IF;
     END IF;
 
@@ -1879,7 +1943,7 @@ BEGIN
       WHERE product_id = v_prod.id
         AND (variant_id IS NULL OR variant_id = NULLIF(v_item->>'variant_id', '')::UUID)
         AND v_qty >= min_qty AND (max_qty IS NULL OR v_qty <= max_qty)
-      ORDER BY min_qty DESC LIMIT 1;
+      ORDER BY (variant_id IS NOT NULL) DESC, min_qty DESC LIMIT 1;
       IF v_tier_price IS NOT NULL THEN
         v_unit_price := v_tier_price;
       END IF;
@@ -1891,9 +1955,12 @@ BEGIN
     WHERE business_id = v_biz_id
       AND id = ANY(ARRAY(SELECT jsonb_array_elements_text(COALESCE(v_item->'modifiers', '[]'::JSONB))::UUID));
 
-    -- Validasi Batas Diskon Kasir
-    v_item_disc_pct := COALESCE((v_item->>'item_discount_pct')::NUMERIC(5,2), 0.00);
-    IF v_item_disc_pct > v_staff.max_discount_pct AND COALESCE((v_item->>'approved_override')::BOOLEAN, FALSE) = FALSE THEN
+    -- Validasi Ketat Batas Diskon Kasir (tanpa bypass approved_override dari client)
+    v_item_disc_pct := COALESCE(NULLIF(v_item->>'item_discount_pct', '')::NUMERIC(5,2), 0.00);
+    IF v_item_disc_pct < 0.00 OR v_item_disc_pct > 100.00 THEN
+      RAISE EXCEPTION 'Persentase diskon item harus berada di rentang 0%% hingga 100%%.';
+    END IF;
+    IF v_item_disc_pct > v_staff.max_discount_pct THEN
       RAISE EXCEPTION 'DISKON MELEBIHI BATAS: Maksimal diskon role Anda adalah % persen.', v_staff.max_discount_pct;
     END IF;
 
@@ -1917,17 +1984,18 @@ BEGIN
       NULLIF(v_item->>'assigned_staff_id', '')::UUID, v_item->>'kitchen_notes'
     );
 
-    -- Pengurangan Stok & Perhitungan HPP (BOM atau Direct Item)
+    -- Pengurangan Stok & Perhitungan HPP (BOM + FIFO atau Direct Item)
     v_item_cogs := 0.00;
 
     IF v_prod.has_bom_recipe THEN
-      -- Potong Bahan Baku & Kemasan berdasarkan Resep BOM
+      -- Potong Bahan Baku & Kemasan berdasarkan Resep BOM (mendukung FIFO & saldo negatif)
       FOR v_bom IN
         SELECT * FROM public.recipes_bom
         WHERE parent_product_id = v_prod.id
           AND (parent_variant_id IS NULL OR parent_variant_id = NULLIF(v_item->>'variant_id', '')::UUID)
       LOOP
-        v_need_qty := (v_bom.qty_required / v_bom.yield_factor) * v_base_qty;
+        v_need_qty := (v_bom.qty_required / GREATEST(0.0001, v_bom.yield_factor)) * v_base_qty;
+        v_bom_cogs := 0.00;
 
         SELECT * INTO v_inv FROM public.inventory_balances
         WHERE outlet_id = v_outlet_id AND product_id = v_bom.component_product_id
@@ -1935,7 +2003,34 @@ BEGIN
         FOR UPDATE;
 
         IF FOUND THEN
-          v_item_cogs := v_item_cogs + ROUND(v_need_qty * v_inv.avg_cost, 2);
+          IF v_biz.costing_method = 'fifo' THEN
+            DECLARE
+              v_rem_need NUMERIC(18,4) := v_need_qty;
+            BEGIN
+              FOR v_batch IN
+                SELECT * FROM public.inventory_batches
+                WHERE outlet_id = v_outlet_id AND product_id = v_bom.component_product_id
+                  AND COALESCE(variant_id, '00000000-0000-0000-0000-000000000000'::UUID) = COALESCE(v_bom.component_variant_id, '00000000-0000-0000-0000-000000000000'::UUID)
+                  AND remaining_qty > 0
+                ORDER BY received_at ASC
+                FOR UPDATE
+              LOOP
+                EXIT WHEN v_rem_need <= 0;
+                v_take_qty := LEAST(v_rem_need, v_batch.remaining_qty);
+                v_bom_cogs := v_bom_cogs + ROUND(v_take_qty * v_batch.unit_cost, 2);
+                UPDATE public.inventory_batches SET remaining_qty = remaining_qty - v_take_qty WHERE id = v_batch.id;
+                v_rem_need := v_rem_need - v_take_qty;
+              END LOOP;
+              IF v_rem_need > 0 THEN
+                v_bom_cogs := v_bom_cogs + ROUND(v_rem_need * v_inv.avg_cost, 2);
+              END IF;
+            END;
+          ELSE
+            v_bom_cogs := ROUND(v_need_qty * v_inv.avg_cost, 2);
+          END IF;
+
+          v_item_cogs := v_item_cogs + v_bom_cogs;
+
           UPDATE public.inventory_balances
           SET qty_on_hand = qty_on_hand - v_need_qty,
               negative_stock_flag = (qty_on_hand - v_need_qty < 0)
@@ -1946,7 +2041,23 @@ BEGIN
             qty_change, qty_after, unit_cost, reference_type, reference_id, created_by
           ) VALUES (
             v_biz_id, v_outlet_id, v_bom.component_product_id, v_bom.component_variant_id, 'bom_out',
-            -v_need_qty, v_inv.qty_on_hand - v_need_qty, v_inv.avg_cost, 'pos_order', v_order_id, public.current_app_user_id()
+            -v_need_qty, v_inv.qty_on_hand - v_need_qty,
+            CASE WHEN v_need_qty > 0 THEN ROUND(v_bom_cogs / v_need_qty, 4) ELSE v_inv.avg_cost END,
+            'pos_order', v_order_id, public.current_app_user_id()
+          );
+        ELSE
+          INSERT INTO public.inventory_balances (
+            business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost, negative_stock_flag
+          ) VALUES (
+            v_biz_id, v_outlet_id, v_bom.component_product_id, v_bom.component_variant_id, -v_need_qty, 0.0000, 0.0000, TRUE
+          );
+
+          INSERT INTO public.stock_movements (
+            business_id, outlet_id, product_id, variant_id, movement_type,
+            qty_change, qty_after, unit_cost, reference_type, reference_id, created_by
+          ) VALUES (
+            v_biz_id, v_outlet_id, v_bom.component_product_id, v_bom.component_variant_id, 'bom_out',
+            -v_need_qty, -v_need_qty, 0.0000, 'pos_order', v_order_id, public.current_app_user_id()
           );
         END IF;
       END LOOP;
@@ -1996,6 +2107,20 @@ BEGIN
           CASE WHEN v_base_qty > 0 THEN ROUND(v_item_cogs / v_base_qty, 4) ELSE v_inv.avg_cost END,
           'pos_order', v_order_id, public.current_app_user_id()
         );
+      ELSE
+        INSERT INTO public.inventory_balances (
+          business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost, negative_stock_flag
+        ) VALUES (
+          v_biz_id, v_outlet_id, v_prod.id, NULLIF(v_item->>'variant_id', '')::UUID, -v_base_qty, 0.0000, 0.0000, TRUE
+        );
+
+        INSERT INTO public.stock_movements (
+          business_id, outlet_id, product_id, variant_id, movement_type,
+          qty_change, qty_after, unit_cost, reference_type, reference_id, created_by
+        ) VALUES (
+          v_biz_id, v_outlet_id, v_prod.id, NULLIF(v_item->>'variant_id', '')::UUID, 'sale_out',
+          -v_base_qty, -v_base_qty, 0.0000, 'pos_order', v_order_id, public.current_app_user_id()
+        );
       END IF;
     END IF;
 
@@ -2003,11 +2128,13 @@ BEGIN
     v_cogs_breakdown := v_cogs_breakdown || jsonb_build_object('product_id', v_prod.id, 'cogs', v_item_cogs);
   END LOOP;
 
-  -- 5. Validasi & Terapkan Voucher (jika ada)
+  -- 6. Validasi & Terapkan Voucher (mendukung starts_at/ends_at NULL & batasi max diskon <= subtotal)
   IF v_voucher_code IS NOT NULL THEN
     SELECT * INTO v_voucher FROM public.vouchers
     WHERE business_id = v_biz_id AND UPPER(code) = UPPER(v_voucher_code)
-      AND is_active = TRUE AND NOW() BETWEEN starts_at AND ends_at
+      AND is_active = TRUE
+      AND (starts_at IS NULL OR starts_at <= NOW())
+      AND (ends_at IS NULL OR ends_at >= NOW())
       AND (usage_limit IS NULL OR usage_count < usage_limit)
     FOR UPDATE;
     IF NOT FOUND THEN
@@ -2023,11 +2150,13 @@ BEGIN
     IF v_voucher.max_discount_amount IS NOT NULL THEN
       v_voucher_disc := LEAST(v_voucher_disc, v_voucher.max_discount_amount);
     END IF;
+    -- Cegah diskon voucher melebihi sisa subtotal (mencegah ketidakseimbangan jurnal 4102 > 4101)
+    v_voucher_disc := LEAST(GREATEST(0.00, v_voucher_disc), GREATEST(0.00, v_gross_total - v_discount_total));
     v_discount_total := v_discount_total + v_voucher_disc;
     UPDATE public.vouchers SET usage_count = usage_count + 1 WHERE id = v_voucher.id;
   END IF;
 
-  -- 6. Hitung Service Charge, Pajak (Inclusive/Exclusive) & Pembulatan
+  -- 7. Hitung Service Charge, Pajak (Inclusive/Exclusive) & Pembulatan
   v_taxable_base := GREATEST(0.00, v_gross_total - v_discount_total);
   v_service_amt := ROUND(v_taxable_base * (v_outlet.service_charge_rate / 100.0), 2);
 
@@ -2051,7 +2180,7 @@ BEGIN
     v_rounding_amt := 0.00;
   END IF;
 
-  -- 7. Proses Split Payments, MDR, Kasbon AR & Jurnal Akuntansi Otomatis
+  -- 8. Proses Split Payments, MDR, Kasbon AR & Jurnal Akuntansi Otomatis
   INSERT INTO public.journal_entries (business_id, outlet_id, reference_type, reference_id, description, created_by)
   VALUES (v_biz_id, v_outlet_id, 'pos_order', v_order_id, format('Penjualan POS %s', v_invoice_no), public.current_app_user_id())
   RETURNING id INTO v_journal_id;
@@ -2059,13 +2188,20 @@ BEGIN
   FOR v_pay IN SELECT * FROM jsonb_array_elements(p_payload->'payments') LOOP
     DECLARE
       v_method public.payment_method := (v_pay->>'method')::public.payment_method;
-      v_pay_amt NUMERIC(18,2) := (v_pay->>'amount')::NUMERIC(18,2);
+      v_pay_amt NUMERIC(18,2) := NULLIF(v_pay->>'amount', '')::NUMERIC(18,2);
       v_applied_amt NUMERIC(18,2);
       v_mdr_rate NUMERIC(5,2) := 0.00;
       v_mdr_amt NUMERIC(18,2) := 0.00;
       v_net_settle NUMERIC(18,2);
       v_acc_code TEXT := '1101';
     BEGIN
+      IF v_pay_amt IS NULL OR v_pay_amt < 0.00 THEN
+        RAISE EXCEPTION 'Nominal pembayaran tidak boleh negatif.';
+      END IF;
+      IF v_pay_amt = 0.00 AND v_net_total > 0.00 THEN
+        RAISE EXCEPTION 'Nominal pembayaran harus lebih besar dari Rp0.';
+      END IF;
+
       v_fin_acc := NULL;
       v_total_paid := v_total_paid + v_pay_amt;
       -- Nilai yang diterapkan ke akuntansi tidak melebihi sisa tagihan (kelebihan tunai adalah kembalian)
@@ -2074,9 +2210,15 @@ BEGIN
 
       IF NULLIF(v_pay->>'financial_account_id', '') IS NOT NULL THEN
         SELECT * INTO v_fin_acc FROM public.financial_accounts
-        WHERE id = (v_pay->>'financial_account_id')::UUID AND business_id = v_biz_id;
+        WHERE id = (v_pay->>'financial_account_id')::UUID
+          AND business_id = v_biz_id
+          AND is_active = TRUE
+          AND (outlet_id IS NULL OR outlet_id = v_outlet_id);
         IF FOUND THEN
-          IF v_applied_amt > COALESCE(v_fin_acc.mdr_min_amount, 0.00) THEN
+          -- MDR tidak pernah dikenakan pada pembayaran tunai
+          IF v_method <> 'cash'
+             AND v_fin_acc.account_type NOT IN ('cash_drawer', 'cash_vault')
+             AND v_applied_amt > COALESCE(v_fin_acc.mdr_min_amount, 0.00) THEN
             v_mdr_rate := v_fin_acc.mdr_rate_pct;
           ELSE
             v_mdr_rate := 0.00;
@@ -2096,11 +2238,14 @@ BEGIN
         IF v_customer_id IS NULL THEN
           RAISE EXCEPTION 'Pembayaran Kasbon wajib memilih Member/Pelanggan terdaftar.';
         END IF;
-        SELECT * INTO v_cust FROM public.customers WHERE id = v_customer_id AND business_id = v_biz_id FOR UPDATE;
-        IF NOT v_cust.credit_enabled OR (v_cust.current_debt + v_applied_amt) > v_cust.credit_limit THEN
+        IF NOT COALESCE(v_cust.credit_enabled, FALSE) OR (v_cust.current_debt + v_applied_amt) > v_cust.credit_limit THEN
           RAISE EXCEPTION 'LIMIT KASBON TERLAMPAUI: Sisa limit pelanggan tidak mencukupi.';
         END IF;
-        UPDATE public.customers SET current_debt = current_debt + v_applied_amt WHERE id = v_customer_id;
+        UPDATE public.customers
+        SET current_debt = current_debt + v_applied_amt
+        WHERE id = v_customer_id AND business_id = v_biz_id
+        RETURNING * INTO v_cust;
+
         INSERT INTO public.ap_ar_ledgers (
           business_id, outlet_id, ledger_type, party_id, reference_type, reference_id, original_amount, due_date
         ) VALUES (
@@ -2117,12 +2262,13 @@ BEGIN
         business_id, order_id, financial_account_id, method, amount,
         mdr_rate_pct, mdr_fee_amount, net_settlement_amount, reference_code
       ) VALUES (
-        v_biz_id, v_order_id, NULLIF(v_pay->>'financial_account_id', '')::UUID, v_method, v_applied_amt,
+        v_biz_id, v_order_id, v_fin_acc.id, v_method, v_applied_amt,
         v_mdr_rate, v_mdr_amt, v_net_settle, v_pay->>'reference_code'
       );
 
       IF v_fin_acc.id IS NOT NULL AND v_method <> 'kasbon' THEN
-        UPDATE public.financial_accounts SET current_balance = current_balance + v_net_settle WHERE id = v_fin_acc.id;
+        UPDATE public.financial_accounts SET current_balance = current_balance + v_net_settle
+        WHERE id = v_fin_acc.id AND business_id = v_biz_id;
       END IF;
 
       -- Jurnal Debit: Kas / Bank / Settlement / Piutang + Beban MDR
@@ -2155,12 +2301,12 @@ BEGIN
     VALUES (v_journal_id, v_biz_id, '4201', 0.00, v_rounding_amt);
   END IF;
 
-  -- Kredit Pendapatan Penjualan (sesuaikan jika tax_inclusive)
-  INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
-  VALUES (
-    v_journal_id, v_biz_id, '4101', 0.00,
-    CASE WHEN v_outlet.tax_inclusive THEN v_gross_total - v_tax_amt ELSE v_gross_total END
-  );
+  -- Kredit Pendapatan Penjualan (hanya bila > 0 agar tidak melanggar CHECK debit > 0 OR credit > 0)
+  v_sales_credit := CASE WHEN v_outlet.tax_inclusive THEN v_gross_total - v_tax_amt ELSE v_gross_total END;
+  IF v_sales_credit > 0 THEN
+    INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
+    VALUES (v_journal_id, v_biz_id, '4101', 0.00, v_sales_credit);
+  END IF;
 
   IF v_service_amt > 0 THEN
     INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
@@ -2178,7 +2324,12 @@ BEGIN
       (v_journal_id, v_biz_id, '1201', 0.00, v_total_cogs);
   END IF;
 
-  -- 8. Update Header Order & Simpan Metrik HPP Terisolasi
+  -- Hapus header jurnal kosong bila transaksi 100% gratis tanpa HPP
+  IF NOT EXISTS (SELECT 1 FROM public.journal_lines WHERE journal_entry_id = v_journal_id) THEN
+    DELETE FROM public.journal_entries WHERE id = v_journal_id;
+  END IF;
+
+  -- 9. Update Header Order & Simpan Metrik HPP Terisolasi
   UPDATE public.orders
   SET gross_amount = v_gross_total,
       discount_amount = v_discount_total,
@@ -2198,7 +2349,7 @@ BEGIN
     v_cogs_breakdown
   );
 
-  -- 9. Update CRM Poin Loyalti (1 poin per Rp 1.000 belanja)
+  -- 10. Update CRM Poin Loyalti (1 poin per Rp 1.000 belanja, terisolasi per business_id)
   IF v_customer_id IS NOT NULL THEN
     v_points_earned := FLOOR(v_net_total / 1000.0)::INTEGER;
     UPDATE public.customers
@@ -2206,7 +2357,7 @@ BEGIN
         total_spent = total_spent + v_net_total,
         visit_count = visit_count + 1,
         last_visit_at = NOW()
-    WHERE id = v_customer_id
+    WHERE id = v_customer_id AND business_id = v_biz_id
     RETURNING * INTO v_cust;
 
     IF v_points_earned > 0 THEN
@@ -2215,7 +2366,7 @@ BEGIN
     END IF;
   END IF;
 
-  -- 10. Audit Log & Kembalikan Struk Aman (BEBAS HPP)
+  -- 11. Audit Log & Kembalikan Struk Aman (BEBAS HPP)
   INSERT INTO public.audit_logs (business_id, actor_id, actor_role, action, entity_name, entity_id, new_data)
   VALUES (v_biz_id, public.current_app_user_id(), v_staff.role::TEXT, 'POS_CHECKOUT', 'orders', v_order_id::TEXT,
           jsonb_build_object('invoice_number', v_invoice_no, 'net_amount', v_net_total));
@@ -2250,6 +2401,7 @@ CREATE OR REPLACE FUNCTION public.close_shift_blind(
 RETURNS JSONB AS $$
 DECLARE
   v_shift public.cashier_shifts%ROWTYPE;
+  v_staff public.staff_memberships%ROWTYPE;
   v_cash_sales NUMERIC(18,2);
   v_cash_in NUMERIC(18,2);
   v_cash_out NUMERIC(18,2);
@@ -2258,13 +2410,29 @@ DECLARE
   v_variance NUMERIC(18,2);
   v_journal_id UUID;
 BEGIN
+  IF p_actual_cash IS NULL OR p_actual_cash < 0.00 THEN
+    RAISE EXCEPTION 'Nominal kas fisik tidak boleh negatif.';
+  END IF;
+
   SELECT * INTO v_shift FROM public.cashier_shifts WHERE id = p_shift_id AND status = 'open' FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Shift tidak ditemukan atau sudah ditutup.';
   END IF;
 
-  IF v_shift.cashier_id <> public.current_app_user_id() AND public.get_staff_role(v_shift.business_id) NOT IN ('owner', 'outlet_manager') THEN
+  SELECT * INTO v_staff FROM public.staff_memberships
+  WHERE user_id = public.current_app_user_id()
+    AND business_id = v_shift.business_id
+    AND is_active = TRUE;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'Anda tidak memiliki izin menutup shift ini.';
+  END IF;
+
+  IF v_shift.cashier_id <> public.current_app_user_id() THEN
+    IF v_staff.role = 'outlet_manager' AND v_staff.outlet_id IS NOT NULL AND v_staff.outlet_id <> v_shift.outlet_id THEN
+      RAISE EXCEPTION 'Outlet Manager hanya dapat menutup shift pada cabangnya sendiri.';
+    ELSIF v_staff.role NOT IN ('owner', 'outlet_manager') THEN
+      RAISE EXCEPTION 'Anda tidak memiliki izin menutup shift ini.';
+    END IF;
   END IF;
 
   SELECT COALESCE(SUM(op.amount), 0.00) INTO v_cash_sales
@@ -2278,8 +2446,22 @@ BEGIN
   INTO v_cash_in, v_cash_out
   FROM public.shift_cash_logs WHERE shift_id = p_shift_id;
 
-  SELECT COALESCE(SUM(refund_amount), 0.00) INTO v_cash_refund
-  FROM public.refunds_voids WHERE shift_id = p_shift_id AND refund_method = 'cash';
+  -- Hitung pengembalian tunai void secara presisi dari order_payments (akurat untuk Split Payment!)
+  SELECT COALESCE(SUM(op.amount), 0.00) INTO v_cash_refund
+  FROM public.order_payments op
+  JOIN public.orders o ON o.id = op.order_id
+  WHERE o.shift_id = p_shift_id
+    AND o.status = 'voided'
+    AND op.method = 'cash';
+
+  -- Fallback legacy bila ada void tanpa baris order_payments
+  v_cash_refund := v_cash_refund + COALESCE((
+    SELECT SUM(rv.refund_amount)
+    FROM public.refunds_voids rv
+    WHERE rv.shift_id = p_shift_id
+      AND rv.refund_method = 'cash'
+      AND NOT EXISTS (SELECT 1 FROM public.order_payments op WHERE op.order_id = rv.order_id)
+  ), 0.00);
 
   v_expected := v_shift.opening_cash + v_cash_sales + v_cash_in - v_cash_out - v_cash_refund;
   v_variance := p_actual_cash - v_expected;
@@ -2325,12 +2507,18 @@ BEGIN
   END IF;
 
   INSERT INTO public.audit_logs (business_id, actor_id, actor_role, action, entity_name, entity_id, new_data)
-  VALUES (v_shift.business_id, public.current_app_user_id(), public.get_staff_role(v_shift.business_id)::TEXT,
+  VALUES (v_shift.business_id, public.current_app_user_id(), v_staff.role::TEXT,
           'SHIFT_CLOSED_BLIND', 'cashier_shifts', p_shift_id::TEXT,
           jsonb_build_object('expected_cash', v_expected, 'actual_cash', p_actual_cash, 'variance', v_variance));
 
   RETURN jsonb_build_object(
     'shift_id', p_shift_id,
+    'opening_cash', v_shift.opening_cash,
+    'cash_sales', v_cash_sales - v_cash_refund,
+    'gross_cash_sales', v_cash_sales,
+    'cash_in', v_cash_in,
+    'cash_out', v_cash_out,
+    'cash_refund', v_cash_refund,
     'expected_cash', v_expected,
     'actual_cash', p_actual_cash,
     'cash_variance', v_variance,
@@ -2340,7 +2528,7 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
 -- ----------------------------------------------------------------------------
--- RPC 6: Approve Void / Refund (Restock vs Write-Off + Reversal Journal)
+-- RPC 6: Approve Void / Refund (Restock BOM/FIFO vs Write-Off + Reversal Journal)
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.approve_void_refund(
   p_request_id UUID,
@@ -2350,41 +2538,86 @@ CREATE OR REPLACE FUNCTION public.approve_void_refund(
 RETURNS JSONB AS $$
 DECLARE
   v_req public.approval_requests%ROWTYPE;
+  v_staff public.staff_memberships%ROWTYPE;
+  v_biz public.businesses%ROWTYPE;
   v_order public.orders%ROWTYPE;
   v_metrics public.order_financial_metrics%ROWTYPE;
-  v_role public.staff_role;
+  v_prod public.products%ROWTYPE;
   v_disposition TEXT;
   v_item RECORD;
+  v_bom RECORD;
   v_pay RECORD;
   v_pay_coa TEXT;
   v_has_payments BOOLEAN := FALSE;
+  v_restore_qty NUMERIC(18,4);
   v_qty_after NUMERIC(18,4);
+  v_rev_void NUMERIC(18,2);
+  v_points_rev INTEGER := 0;
+  v_cust_bal INTEGER := 0;
+  v_batch_id UUID;
   v_journal_id UUID;
 BEGIN
+  IF p_decision NOT IN ('approved', 'rejected') THEN
+    RAISE EXCEPTION 'Keputusan persetujuan harus approved atau rejected.';
+  END IF;
+
   SELECT * INTO v_req FROM public.approval_requests WHERE id = p_request_id AND status = 'pending' FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Permintaan persetujuan tidak ditemukan atau sudah diproses.';
   END IF;
 
-  v_role := public.get_staff_role(v_req.business_id);
-  IF v_role NOT IN ('owner', 'outlet_manager') THEN
+  SELECT * INTO v_staff FROM public.staff_memberships
+  WHERE user_id = public.current_app_user_id()
+    AND business_id = v_req.business_id
+    AND is_active = TRUE;
+  IF NOT FOUND OR v_staff.role NOT IN ('owner', 'outlet_manager') THEN
     RAISE EXCEPTION 'Hanya Owner atau Outlet Manager yang dapat menyetujui void/refund.';
   END IF;
 
+  IF v_staff.role = 'outlet_manager' AND v_staff.outlet_id IS NOT NULL AND v_req.outlet_id IS NOT NULL AND v_staff.outlet_id <> v_req.outlet_id THEN
+    RAISE EXCEPTION 'Outlet Manager hanya dapat memproses persetujuan untuk cabangnya sendiri.';
+  END IF;
+
+  IF p_decision = 'approved' AND v_req.expires_at IS NOT NULL AND v_req.expires_at < NOW() THEN
+    UPDATE public.approval_requests
+    SET status = 'expired',
+        decided_by = public.current_app_user_id(),
+        decision_notes = COALESCE(p_notes, 'Kedaluwarsa otomatis'),
+        decided_at = NOW()
+    WHERE id = p_request_id;
+    RAISE EXCEPTION 'Permintaan persetujuan sudah kedaluwarsa.';
+  END IF;
+
+  IF p_decision = 'rejected' THEN
+    UPDATE public.approval_requests
+    SET status = 'rejected',
+        decided_by = public.current_app_user_id(),
+        decision_notes = p_notes,
+        decided_at = NOW()
+    WHERE id = p_request_id;
+    RETURN jsonb_build_object('status', 'rejected', 'request_id', p_request_id);
+  END IF;
+
+  SELECT * INTO v_order FROM public.orders
+  WHERE id = v_req.reference_id AND business_id = v_req.business_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Transaksi yang akan dibatalkan tidak ditemukan.';
+  END IF;
+  IF v_order.status <> 'completed' THEN
+    RAISE EXCEPTION 'Transaksi ini sudah dibatalkan atau tidak berstatus selesai.';
+  END IF;
+
+  SELECT * INTO v_biz FROM public.businesses WHERE id = v_order.business_id;
+  SELECT * INTO v_metrics FROM public.order_financial_metrics WHERE order_id = v_order.id;
+  v_disposition := COALESCE(v_req.payload->>'stock_disposition', 'restock');
+
   UPDATE public.approval_requests
-  SET status = p_decision::public.approval_status,
+  SET status = 'approved',
       decided_by = public.current_app_user_id(),
       decision_notes = p_notes,
       decided_at = NOW()
   WHERE id = p_request_id;
-
-  IF p_decision = 'rejected' THEN
-    RETURN jsonb_build_object('status', 'rejected', 'request_id', p_request_id);
-  END IF;
-
-  SELECT * INTO v_order FROM public.orders WHERE id = v_req.reference_id FOR UPDATE;
-  SELECT * INTO v_metrics FROM public.order_financial_metrics WHERE order_id = v_order.id;
-  v_disposition := COALESCE(v_req.payload->>'stock_disposition', 'restock');
 
   -- Catat di refunds_voids & ubah status order (No Hard Delete!)
   INSERT INTO public.refunds_voids (
@@ -2398,24 +2631,118 @@ BEGIN
 
   UPDATE public.orders SET status = 'voided' WHERE id = v_order.id;
 
-  -- Kembalikan stok jika disposition = 'restock'
+  -- Kembalikan stok jika disposition = 'restock' (mendukung BOM + FIFO + reset negative_stock_flag)
   IF v_disposition = 'restock' THEN
     FOR v_item IN SELECT * FROM public.order_items WHERE order_id = v_order.id LOOP
-      v_qty_after := 0;
-      UPDATE public.inventory_balances
-      SET qty_on_hand = qty_on_hand + (v_item.qty * v_item.conversion_factor)
-      WHERE outlet_id = v_order.outlet_id AND product_id = v_item.product_id
-        AND COALESCE(variant_id, '00000000-0000-0000-0000-000000000000'::UUID) = COALESCE(v_item.variant_id, '00000000-0000-0000-0000-000000000000'::UUID)
-      RETURNING qty_on_hand INTO v_qty_after;
+      SELECT * INTO v_prod FROM public.products WHERE id = v_item.product_id;
 
-      INSERT INTO public.stock_movements (
-        business_id, outlet_id, product_id, variant_id, movement_type,
-        qty_change, qty_after, reference_type, reference_id, notes, created_by
-      ) VALUES (
-        v_order.business_id, v_order.outlet_id, v_item.product_id, v_item.variant_id, 'void_restock',
-        (v_item.qty * v_item.conversion_factor), COALESCE(v_qty_after, 0), 'pos_void', v_order.id, v_req.reason, public.current_app_user_id()
-      );
+      IF FOUND AND v_prod.has_bom_recipe THEN
+        FOR v_bom IN
+          SELECT * FROM public.recipes_bom
+          WHERE parent_product_id = v_prod.id
+            AND (parent_variant_id IS NULL OR parent_variant_id = v_item.variant_id)
+        LOOP
+          v_restore_qty := (v_bom.qty_required / GREATEST(0.0001, v_bom.yield_factor)) * (v_item.qty * v_item.conversion_factor);
+          v_qty_after := NULL;
+
+          UPDATE public.inventory_balances
+          SET qty_on_hand = qty_on_hand + v_restore_qty,
+              negative_stock_flag = (qty_on_hand + v_restore_qty < 0)
+          WHERE outlet_id = v_order.outlet_id AND product_id = v_bom.component_product_id
+            AND COALESCE(variant_id, '00000000-0000-0000-0000-000000000000'::UUID) = COALESCE(v_bom.component_variant_id, '00000000-0000-0000-0000-000000000000'::UUID)
+          RETURNING qty_on_hand INTO v_qty_after;
+
+          IF v_qty_after IS NULL THEN
+            INSERT INTO public.inventory_balances (
+              business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost, negative_stock_flag
+            ) VALUES (
+              v_order.business_id, v_order.outlet_id, v_bom.component_product_id, v_bom.component_variant_id,
+              v_restore_qty, 0.0000, 0.0000, FALSE
+            );
+            v_qty_after := v_restore_qty;
+          END IF;
+
+          IF v_biz.costing_method = 'fifo' THEN
+            SELECT id INTO v_batch_id FROM public.inventory_batches
+            WHERE outlet_id = v_order.outlet_id AND product_id = v_bom.component_product_id
+              AND COALESCE(variant_id, '00000000-0000-0000-0000-000000000000'::UUID) = COALESCE(v_bom.component_variant_id, '00000000-0000-0000-0000-000000000000'::UUID)
+            ORDER BY received_at DESC LIMIT 1;
+            IF v_batch_id IS NOT NULL THEN
+              UPDATE public.inventory_batches SET remaining_qty = remaining_qty + v_restore_qty WHERE id = v_batch_id;
+            END IF;
+          END IF;
+
+          INSERT INTO public.stock_movements (
+            business_id, outlet_id, product_id, variant_id, movement_type,
+            qty_change, qty_after, reference_type, reference_id, notes, created_by
+          ) VALUES (
+            v_order.business_id, v_order.outlet_id, v_bom.component_product_id, v_bom.component_variant_id, 'void_restock',
+            v_restore_qty, v_qty_after, 'pos_void', v_order.id, v_req.reason, public.current_app_user_id()
+          );
+        END LOOP;
+      ELSIF NOT FOUND OR v_prod.track_inventory THEN
+        v_restore_qty := v_item.qty * v_item.conversion_factor;
+        v_qty_after := NULL;
+
+        UPDATE public.inventory_balances
+        SET qty_on_hand = qty_on_hand + v_restore_qty,
+            negative_stock_flag = (qty_on_hand + v_restore_qty < 0)
+        WHERE outlet_id = v_order.outlet_id AND product_id = v_item.product_id
+          AND COALESCE(variant_id, '00000000-0000-0000-0000-000000000000'::UUID) = COALESCE(v_item.variant_id, '00000000-0000-0000-0000-000000000000'::UUID)
+        RETURNING qty_on_hand INTO v_qty_after;
+
+        IF v_qty_after IS NULL THEN
+          INSERT INTO public.inventory_balances (
+            business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost, negative_stock_flag
+          ) VALUES (
+            v_order.business_id, v_order.outlet_id, v_item.product_id, v_item.variant_id,
+            v_restore_qty, 0.0000, 0.0000, FALSE
+          );
+          v_qty_after := v_restore_qty;
+        END IF;
+
+        IF v_biz.costing_method = 'fifo' THEN
+          SELECT id INTO v_batch_id FROM public.inventory_batches
+          WHERE outlet_id = v_order.outlet_id AND product_id = v_item.product_id
+            AND COALESCE(variant_id, '00000000-0000-0000-0000-000000000000'::UUID) = COALESCE(v_item.variant_id, '00000000-0000-0000-0000-000000000000'::UUID)
+          ORDER BY received_at DESC LIMIT 1;
+          IF v_batch_id IS NOT NULL THEN
+            UPDATE public.inventory_batches SET remaining_qty = remaining_qty + v_restore_qty WHERE id = v_batch_id;
+          END IF;
+        END IF;
+
+        INSERT INTO public.stock_movements (
+          business_id, outlet_id, product_id, variant_id, movement_type,
+          qty_change, qty_after, reference_type, reference_id, notes, created_by
+        ) VALUES (
+          v_order.business_id, v_order.outlet_id, v_item.product_id, v_item.variant_id, 'void_restock',
+          v_restore_qty, v_qty_after, 'pos_void', v_order.id, v_req.reason, public.current_app_user_id()
+        );
+      END IF;
     END LOOP;
+  END IF;
+
+  -- Kembalikan kuota voucher bila transaksi memakai voucher
+  IF v_order.voucher_code IS NOT NULL THEN
+    UPDATE public.vouchers
+    SET usage_count = GREATEST(0, usage_count - 1)
+    WHERE business_id = v_order.business_id AND UPPER(code) = UPPER(v_order.voucher_code);
+  END IF;
+
+  -- Balikkan poin loyalti & statistik member bila transaksi terhubung ke pelanggan
+  IF v_order.customer_id IS NOT NULL THEN
+    v_points_rev := FLOOR(v_order.net_amount / 1000.0)::INTEGER;
+    UPDATE public.customers
+    SET points_balance = GREATEST(0, points_balance - v_points_rev),
+        total_spent = GREATEST(0.00, total_spent - v_order.net_amount),
+        visit_count = GREATEST(0, visit_count - 1)
+    WHERE id = v_order.customer_id AND business_id = v_order.business_id
+    RETURNING points_balance INTO v_cust_bal;
+
+    IF v_points_rev > 0 AND FOUND THEN
+      INSERT INTO public.loyalty_ledgers (business_id, customer_id, order_id, points_change, balance_after, reason)
+      VALUES (v_order.business_id, v_order.customer_id, v_order.id, -v_points_rev, v_cust_bal, 'Void ' || v_order.invoice_number);
+    END IF;
   END IF;
 
   -- Jurnal Pembalik Otomatis + Sinkronisasi Saldo Akun Kas/Bank/QRIS & Pembatalan Kasbon
@@ -2424,14 +2751,11 @@ BEGIN
   RETURNING id INTO v_journal_id;
 
   -- Debit Retur Penjualan (4103), Pajak Keluaran (2102), & Service Charge (2103)
-  INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
-  VALUES (
-    v_journal_id,
-    v_order.business_id,
-    '4103',
-    GREATEST(0.00, v_order.net_amount - COALESCE(v_order.tax_amount, 0.00) - COALESCE(v_order.service_charge_amount, 0.00)),
-    0.00
-  );
+  v_rev_void := GREATEST(0.00, v_order.net_amount - COALESCE(v_order.tax_amount, 0.00) - COALESCE(v_order.service_charge_amount, 0.00));
+  IF v_rev_void > 0 THEN
+    INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
+    VALUES (v_journal_id, v_order.business_id, '4103', v_rev_void, 0.00);
+  END IF;
 
   IF COALESCE(v_order.tax_amount, 0.00) > 0 THEN
     INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
@@ -2497,7 +2821,7 @@ BEGIN
     END IF;
   END LOOP;
 
-  IF NOT v_has_payments THEN
+  IF NOT v_has_payments AND v_order.net_amount > 0 THEN
     INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
     VALUES (v_journal_id, v_order.business_id, '1101', 0.00, v_order.net_amount);
   END IF;
@@ -2508,8 +2832,12 @@ BEGIN
       (v_journal_id, v_order.business_id, '5101', 0.00, v_metrics.total_cogs);
   END IF;
 
+  IF NOT EXISTS (SELECT 1 FROM public.journal_lines WHERE journal_entry_id = v_journal_id) THEN
+    DELETE FROM public.journal_entries WHERE id = v_journal_id;
+  END IF;
+
   INSERT INTO public.audit_logs (business_id, actor_id, actor_role, action, entity_name, entity_id, new_data)
-  VALUES (v_order.business_id, public.current_app_user_id(), v_role::TEXT, 'VOID_APPROVED', 'orders', v_order.id::TEXT,
+  VALUES (v_order.business_id, public.current_app_user_id(), v_staff.role::TEXT, 'VOID_APPROVED', 'orders', v_order.id::TEXT,
           jsonb_build_object('disposition', v_disposition, 'amount', v_order.net_amount));
 
   RETURN jsonb_build_object('status', 'approved', 'order_id', v_order.id, 'disposition', v_disposition);
@@ -2527,31 +2855,82 @@ CREATE OR REPLACE FUNCTION public.receive_purchase_order(
 RETURNS JSONB AS $$
 DECLARE
   v_po public.purchase_orders%ROWTYPE;
+  v_staff public.staff_memberships%ROWTYPE;
+  v_fin_acc public.financial_accounts%ROWTYPE;
   v_item public.po_items%ROWTYPE;
   v_inv public.inventory_balances%ROWTYPE;
   v_total_lines NUMERIC(18,2);
+  v_grand_total NUMERIC(18,2);
   v_alloc_landed NUMERIC(18,2);
   v_qty_base NUMERIC(18,4);
   v_unit_cost_base NUMERIC(18,4);
   v_new_avg_cost NUMERIC(18,4);
+  v_credit_coa TEXT := '2101';
   v_journal_id UUID;
 BEGIN
+  IF p_landed_cost IS NULL OR p_landed_cost < 0.00 THEN
+    RAISE EXCEPTION 'Biaya ongkir / landed cost tidak boleh negatif.';
+  END IF;
+
   SELECT * INTO v_po FROM public.purchase_orders WHERE id = p_po_id AND status IN ('draft', 'ordered', 'partial') FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Purchase Order tidak ditemukan atau sudah diterima penuh.';
   END IF;
 
-  IF public.get_staff_role(v_po.business_id) NOT IN ('owner', 'co_owner_finance', 'warehouse_staff') THEN
+  SELECT * INTO v_staff FROM public.staff_memberships
+  WHERE user_id = public.current_app_user_id()
+    AND business_id = v_po.business_id
+    AND is_active = TRUE;
+  IF NOT FOUND OR v_staff.role NOT IN ('owner', 'co_owner_finance', 'warehouse_staff') THEN
     RAISE EXCEPTION 'Role tidak memiliki izin menerima Purchase Order.';
+  END IF;
+
+  IF v_staff.role = 'warehouse_staff' AND v_staff.outlet_id IS NOT NULL AND v_staff.outlet_id <> v_po.outlet_id THEN
+    RAISE EXCEPTION 'Staf gudang hanya dapat menerima Purchase Order milik cabangnya sendiri.';
   END IF;
 
   SELECT COALESCE(SUM(subtotal), 0.00) INTO v_total_lines FROM public.po_items WHERE purchase_order_id = p_po_id;
   IF v_total_lines <= 0 THEN
-    RAISE EXCEPTION 'PO tidak memiliki item.';
+    RAISE EXCEPTION 'PO tidak memiliki item dengan nilai beli valid (> Rp0).';
+  END IF;
+  v_grand_total := v_total_lines + p_landed_cost;
+
+  -- Validasi & kunci rekening pembayaran sebelum memproses stok bila PO dibayar tunai
+  IF v_po.payment_type = 'cash' THEN
+    IF p_financial_account_id IS NOT NULL THEN
+      SELECT * INTO v_fin_acc FROM public.financial_accounts
+      WHERE id = p_financial_account_id
+        AND business_id = v_po.business_id
+        AND is_active = TRUE
+      FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'Rekening pembayaran PO tidak ditemukan atau tidak aktif.';
+      END IF;
+      IF v_fin_acc.outlet_id IS NOT NULL AND v_fin_acc.outlet_id <> v_po.outlet_id THEN
+        RAISE EXCEPTION 'Rekening pembayaran harus milik cabang yang sama dengan Purchase Order.';
+      END IF;
+    ELSE
+      SELECT * INTO v_fin_acc FROM public.financial_accounts
+      WHERE business_id = v_po.business_id
+        AND is_active = TRUE
+        AND (outlet_id = v_po.outlet_id OR outlet_id IS NULL)
+      ORDER BY (outlet_id = v_po.outlet_id) DESC NULLS LAST,
+               CASE account_type WHEN 'bank' THEN 1 WHEN 'cash_vault' THEN 2 WHEN 'cash_drawer' THEN 3 ELSE 4 END,
+               created_at ASC
+      LIMIT 1
+      FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'Tidak ada rekening kas/bank aktif pada cabang ini untuk menerima PO tunai.';
+      END IF;
+    END IF;
+    v_credit_coa := v_fin_acc.coa_code;
   END IF;
 
   FOR v_item IN SELECT * FROM public.po_items WHERE purchase_order_id = p_po_id LOOP
-    v_qty_base := v_item.qty_ordered * v_item.conversion_factor;
+    v_qty_base := v_item.qty_ordered * GREATEST(0.0001, v_item.conversion_factor);
+    IF v_qty_base <= 0 THEN
+      RAISE EXCEPTION 'Qty item PO harus lebih besar dari 0.';
+    END IF;
     v_alloc_landed := ROUND(p_landed_cost * (v_item.subtotal / v_total_lines), 2);
     v_unit_cost_base := ROUND((v_item.subtotal + v_alloc_landed) / v_qty_base, 4);
 
@@ -2610,32 +2989,39 @@ BEGIN
   END LOOP;
 
   UPDATE public.purchase_orders
-  SET status = 'received', landed_cost = p_landed_cost, total_amount = v_total_lines + p_landed_cost
+  SET status = 'received', landed_cost = p_landed_cost, total_amount = v_grand_total
   WHERE id = p_po_id;
 
-  -- Jika Pembelian Kredit -> Buat AP Ledger Supplier
+  -- Jika Pembelian Kredit -> Buat AP Ledger Supplier; Jika Tunai -> Potong Rekening Sesuai CoA Aslinya
   IF v_po.payment_type = 'credit' THEN
     INSERT INTO public.ap_ar_ledgers (
       business_id, outlet_id, ledger_type, party_id, reference_type, reference_id, original_amount, due_date
     ) VALUES (
       v_po.business_id, v_po.outlet_id, 'ap_supplier', v_po.supplier_id, 'purchase_order', p_po_id,
-      v_total_lines + p_landed_cost, COALESCE(v_po.due_date, CURRENT_DATE + 30)
+      v_grand_total, COALESCE(v_po.due_date, CURRENT_DATE + 30)
     );
-  ELSIF p_financial_account_id IS NOT NULL THEN
-    UPDATE public.financial_accounts SET current_balance = current_balance - (v_total_lines + p_landed_cost)
-    WHERE id = p_financial_account_id;
+  ELSE
+    UPDATE public.financial_accounts
+    SET current_balance = current_balance - v_grand_total
+    WHERE id = v_fin_acc.id;
   END IF;
 
-  -- Jurnal Otomatis Pembelian Stok
+  -- Jurnal Otomatis Pembelian Stok (kredit mengikuti CoA rekening aktual: 1101/1102/1103/1104 atau 2101)
   INSERT INTO public.journal_entries (business_id, outlet_id, reference_type, reference_id, description, created_by)
   VALUES (v_po.business_id, v_po.outlet_id, 'purchase_order', p_po_id, 'Penerimaan PO ' || v_po.po_number, public.current_app_user_id())
   RETURNING id INTO v_journal_id;
 
   INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit) VALUES
-    (v_journal_id, v_po.business_id, '1201', v_total_lines + p_landed_cost, 0.00),
-    (v_journal_id, v_po.business_id, CASE WHEN v_po.payment_type = 'cash' THEN '1103' ELSE '2101' END, 0.00, v_total_lines + p_landed_cost);
+    (v_journal_id, v_po.business_id, '1201', v_grand_total, 0.00),
+    (v_journal_id, v_po.business_id, v_credit_coa, 0.00, v_grand_total);
 
-  RETURN jsonb_build_object('status', 'received', 'po_id', p_po_id, 'total_capitalized', v_total_lines + p_landed_cost);
+  RETURN jsonb_build_object(
+    'status', 'received',
+    'po_id', p_po_id,
+    'total_capitalized', v_grand_total,
+    'credit_coa', v_credit_coa,
+    'financial_account_id', v_fin_acc.id
+  );
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
@@ -2645,6 +3031,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 CREATE OR REPLACE FUNCTION public.run_monthly_asset_depreciation(p_run_month DATE DEFAULT DATE_TRUNC('month', CURRENT_DATE)::DATE)
 RETURNS INTEGER AS $$
 DECLARE
+  v_run_month DATE := DATE_TRUNC('month', p_run_month)::DATE;
   v_asset public.fixed_assets%ROWTYPE;
   v_dep_amt NUMERIC(18,2);
   v_journal_id UUID;
@@ -2653,14 +3040,14 @@ BEGIN
   FOR v_asset IN
     SELECT * FROM public.fixed_assets
     WHERE status = 'active'
-      AND (last_depreciated_month IS NULL OR last_depreciated_month < p_run_month)
-      AND purchase_date <= p_run_month
+      AND (last_depreciated_month IS NULL OR last_depreciated_month < v_run_month)
+      AND DATE_TRUNC('month', purchase_date)::DATE <= v_run_month
     FOR UPDATE
   LOOP
     v_dep_amt := LEAST(v_asset.monthly_depreciation, (v_asset.acquisition_cost - v_asset.salvage_value) - v_asset.accumulated_depreciation);
     IF v_dep_amt > 0 THEN
       INSERT INTO public.journal_entries (business_id, outlet_id, entry_date, reference_type, reference_id, description)
-      VALUES (v_asset.business_id, v_asset.outlet_id, p_run_month, 'depreciation', v_asset.id, 'Penyusutan Bulanan: ' || v_asset.asset_name)
+      VALUES (v_asset.business_id, v_asset.outlet_id, v_run_month, 'depreciation', v_asset.id, 'Penyusutan Bulanan: ' || v_asset.asset_name)
       RETURNING id INTO v_journal_id;
 
       INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit) VALUES
@@ -2669,7 +3056,7 @@ BEGIN
 
       UPDATE public.fixed_assets
       SET accumulated_depreciation = accumulated_depreciation + v_dep_amt,
-          last_depreciated_month = p_run_month,
+          last_depreciated_month = v_run_month,
           status = CASE WHEN (accumulated_depreciation + v_dep_amt) >= (acquisition_cost - salvage_value) THEN 'fully_depreciated' ELSE 'active' END
       WHERE id = v_asset.id;
 
@@ -2691,19 +3078,29 @@ CREATE OR REPLACE FUNCTION public.get_owner_dashboard_overview(
 )
 RETURNS JSONB AS $$
 DECLARE
-  v_days INTEGER := GREATEST(1, (p_end_date - p_start_date) + 1);
-  v_prev_start DATE := p_start_date - v_days;
-  v_prev_end DATE := p_start_date - 1;
+  v_start DATE := LEAST(p_start_date, p_end_date);
+  v_end DATE := GREATEST(p_start_date, p_end_date);
+  v_days INTEGER := GREATEST(1, (v_end - v_start) + 1);
+  v_prev_start DATE := v_start - v_days;
+  v_prev_end DATE := v_start - 1;
 
   v_total_balance NUMERIC(18,2);
   v_net_sales NUMERIC(18,2);
   v_prev_sales NUMERIC(18,2);
   v_total_cogs NUMERIC(18,2);
+  v_prev_cogs NUMERIC(18,2);
   v_total_opex NUMERIC(18,2);
   v_prev_opex NUMERIC(18,2);
+  v_total_prive NUMERIC(18,2);
+  v_prev_prive NUMERIC(18,2);
   v_net_profit NUMERIC(18,2);
+  v_prev_profit NUMERIC(18,2);
   v_inflow NUMERIC(18,2);
+  v_prev_inflow NUMERIC(18,2);
   v_outflow NUMERIC(18,2);
+  v_prev_outflow NUMERIC(18,2);
+  v_cash_flow NUMERIC(18,2);
+  v_prev_cash_flow NUMERIC(18,2);
 BEGIN
   IF NOT public.is_owner_or_finance(p_business_id) THEN
     RAISE EXCEPTION 'AKSES DITOLAK: Dashboard Pemilik khusus Owner & Finance.';
@@ -2714,39 +3111,65 @@ BEGIN
   WHERE business_id = p_business_id AND is_active = TRUE
     AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id);
 
-  SELECT COALESCE(SUM(net_amount - COALESCE(tax_amount, 0) - COALESCE(service_charge_amount, 0)), 0.00) INTO v_net_sales
+  SELECT
+    COALESCE(SUM(net_amount - COALESCE(tax_amount, 0) - COALESCE(service_charge_amount, 0)), 0.00),
+    COALESCE(SUM(net_amount), 0.00)
+  INTO v_net_sales, v_inflow
   FROM public.orders
   WHERE business_id = p_business_id AND status = 'completed'
     AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
-    AND created_at::DATE BETWEEN p_start_date AND p_end_date;
+    AND created_at::DATE BETWEEN v_start AND v_end;
 
-  SELECT COALESCE(SUM(net_amount - COALESCE(tax_amount, 0) - COALESCE(service_charge_amount, 0)), 0.00) INTO v_prev_sales
+  SELECT
+    COALESCE(SUM(net_amount - COALESCE(tax_amount, 0) - COALESCE(service_charge_amount, 0)), 0.00),
+    COALESCE(SUM(net_amount), 0.00)
+  INTO v_prev_sales, v_prev_inflow
   FROM public.orders
   WHERE business_id = p_business_id AND status = 'completed'
     AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
     AND created_at::DATE BETWEEN v_prev_start AND v_prev_end;
 
-  SELECT COALESCE(SUM(total_cogs + total_mdr_fee), 0.00) INTO v_total_cogs
-  FROM public.order_financial_metrics
-  WHERE business_id = p_business_id
-    AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
-    AND created_at::DATE BETWEEN p_start_date AND p_end_date;
+  -- Kecualikan transaksi voided dari HPP & MDR agar laba bersih akurat
+  SELECT COALESCE(SUM(m.total_cogs + m.total_mdr_fee), 0.00) INTO v_total_cogs
+  FROM public.order_financial_metrics m
+  JOIN public.orders o ON o.id = m.order_id
+  WHERE m.business_id = p_business_id
+    AND o.status = 'completed'
+    AND (p_outlet_id IS NULL OR m.outlet_id = p_outlet_id)
+    AND o.created_at::DATE BETWEEN v_start AND v_end;
 
-  SELECT COALESCE(SUM(amount), 0.00) INTO v_total_opex
-  FROM public.expenses
-  WHERE business_id = p_business_id AND entry_kind = 'opex'
-    AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
-    AND expense_date BETWEEN p_start_date AND p_end_date;
+  SELECT COALESCE(SUM(m.total_cogs + m.total_mdr_fee), 0.00) INTO v_prev_cogs
+  FROM public.order_financial_metrics m
+  JOIN public.orders o ON o.id = m.order_id
+  WHERE m.business_id = p_business_id
+    AND o.status = 'completed'
+    AND (p_outlet_id IS NULL OR m.outlet_id = p_outlet_id)
+    AND o.created_at::DATE BETWEEN v_prev_start AND v_prev_end;
 
-  SELECT COALESCE(SUM(amount), 0.00) INTO v_prev_opex
+  SELECT
+    COALESCE(SUM(CASE WHEN entry_kind = 'opex' THEN amount ELSE 0 END), 0.00),
+    COALESCE(SUM(CASE WHEN entry_kind = 'prive' THEN amount ELSE 0 END), 0.00)
+  INTO v_total_opex, v_total_prive
   FROM public.expenses
-  WHERE business_id = p_business_id AND entry_kind = 'opex'
+  WHERE business_id = p_business_id AND entry_kind IN ('opex', 'prive')
+    AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
+    AND expense_date BETWEEN v_start AND v_end;
+
+  SELECT
+    COALESCE(SUM(CASE WHEN entry_kind = 'opex' THEN amount ELSE 0 END), 0.00),
+    COALESCE(SUM(CASE WHEN entry_kind = 'prive' THEN amount ELSE 0 END), 0.00)
+  INTO v_prev_opex, v_prev_prive
+  FROM public.expenses
+  WHERE business_id = p_business_id AND entry_kind IN ('opex', 'prive')
     AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
     AND expense_date BETWEEN v_prev_start AND v_prev_end;
 
   v_net_profit := v_net_sales - v_total_cogs - v_total_opex;
-  v_inflow := v_net_sales;
-  v_outflow := v_total_opex;
+  v_prev_profit := v_prev_sales - v_prev_cogs - v_prev_opex;
+  v_outflow := v_total_opex + v_total_prive;
+  v_prev_outflow := v_prev_opex + v_prev_prive;
+  v_cash_flow := v_inflow - v_outflow;
+  v_prev_cash_flow := v_prev_inflow - v_prev_outflow;
 
   RETURN jsonb_build_object(
     'kpis', jsonb_build_object(
@@ -2754,9 +3177,11 @@ BEGIN
       'net_sales', v_net_sales,
       'net_sales_delta_pct', CASE WHEN v_prev_sales > 0 THEN ROUND(((v_net_sales - v_prev_sales) / v_prev_sales) * 100, 1) ELSE 0 END,
       'total_cost_opex', v_total_cogs + v_total_opex,
-      'opex_delta_pct', CASE WHEN v_prev_opex > 0 THEN ROUND(((v_total_opex - v_prev_opex) / v_prev_opex) * 100, 1) ELSE 0 END,
+      'opex_delta_pct', CASE WHEN (v_prev_cogs + v_prev_opex) > 0 THEN ROUND((((v_total_cogs + v_total_opex) - (v_prev_cogs + v_prev_opex)) / (v_prev_cogs + v_prev_opex)) * 100, 1) ELSE 0 END,
       'net_profit', v_net_profit,
-      'net_cash_flow', v_inflow - v_outflow
+      'net_profit_delta_pct', CASE WHEN ABS(v_prev_profit) > 0 THEN ROUND(((v_net_profit - v_prev_profit) / ABS(v_prev_profit)) * 100, 1) ELSE 0 END,
+      'net_cash_flow', v_cash_flow,
+      'cash_flow_delta_pct', CASE WHEN ABS(v_prev_cash_flow) > 0 THEN ROUND(((v_cash_flow - v_prev_cash_flow) / ABS(v_prev_cash_flow)) * 100, 1) ELSE 0 END
     ),
     'balance_series', COALESCE((
       SELECT jsonb_agg(jsonb_build_object(
@@ -2764,14 +3189,17 @@ BEGIN
         'revenue', COALESCE(s.rev, 0),
         'gross_profit', COALESCE(s.gp, 0)
       ) ORDER BY d ASC)
-      FROM generate_series(p_start_date, p_end_date, '1 day'::INTERVAL) d
+      FROM generate_series(v_start, v_end, '1 day'::INTERVAL) d
       LEFT JOIN (
-        SELECT o.created_at::DATE AS dt, SUM(o.net_amount) AS rev, SUM(COALESCE(m.gross_profit, 0)) AS gp
+        SELECT
+          o.created_at::DATE AS dt,
+          SUM(o.net_amount - COALESCE(o.tax_amount, 0) - COALESCE(o.service_charge_amount, 0)) AS rev,
+          SUM(COALESCE(m.gross_profit, 0)) AS gp
         FROM public.orders o
         LEFT JOIN public.order_financial_metrics m ON m.order_id = o.id
         WHERE o.business_id = p_business_id AND o.status = 'completed'
           AND (p_outlet_id IS NULL OR o.outlet_id = p_outlet_id)
-          AND o.created_at::DATE BETWEEN p_start_date AND p_end_date
+          AND o.created_at::DATE BETWEEN v_start AND v_end
         GROUP BY o.created_at::DATE
       ) s ON s.dt = d::DATE
     ), '[]'::JSONB),
@@ -2787,7 +3215,7 @@ BEGIN
         LEFT JOIN public.categories c ON c.id = p.category_id
         WHERE o.business_id = p_business_id AND o.status = 'completed'
           AND (p_outlet_id IS NULL OR o.outlet_id = p_outlet_id)
-          AND o.created_at::DATE BETWEEN p_start_date AND p_end_date
+          AND o.created_at::DATE BETWEEN v_start AND v_end
         GROUP BY c.name, c.color_token
         ORDER BY amount DESC
       ) cb
@@ -2796,7 +3224,9 @@ BEGIN
       SELECT jsonb_agg(t) FROM (
         SELECT id, invoice_number AS title, net_amount AS amount, 'in' AS direction, order_type, created_at
         FROM public.orders
-        WHERE business_id = p_business_id AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
+        WHERE business_id = p_business_id
+          AND status = 'completed'
+          AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
         ORDER BY created_at DESC LIMIT 8
       ) t
     ), '[]'::JSONB),
@@ -2819,17 +3249,28 @@ BEGIN
           JOIN public.products p ON p.id = oi.product_id
           WHERE o.business_id = p_business_id AND o.status = 'completed'
             AND (p_outlet_id IS NULL OR o.outlet_id = p_outlet_id)
-            AND o.created_at::DATE BETWEEN p_start_date AND p_end_date
+            AND o.created_at::DATE BETWEEN v_start AND v_end
           GROUP BY p.id, p.name
           ORDER BY revenue DESC LIMIT 5
         ) tp
       ), '[]'::JSONB),
       'low_stock', COALESCE((
         SELECT jsonb_agg(w) FROM (
-          SELECT p.id, p.name, ib.qty_on_hand, ib.reorder_point
+          SELECT
+            ib.id AS balance_id,
+            p.id,
+            CASE WHEN pv.variant_name IS NOT NULL THEN p.name || ' (' || pv.variant_name || ')' ELSE p.name END AS name,
+            o.name AS outlet_name,
+            ib.qty_on_hand,
+            ib.reorder_point
           FROM public.inventory_balances ib
           JOIN public.products p ON p.id = ib.product_id
+          JOIN public.outlets o ON o.id = ib.outlet_id
+          LEFT JOIN public.product_variants pv ON pv.id = ib.variant_id
           WHERE ib.business_id = p_business_id
+            AND p.is_active = TRUE
+            AND p.track_inventory = TRUE
+            AND p.product_type <> 'service'
             AND (p_outlet_id IS NULL OR ib.outlet_id = p_outlet_id)
             AND ib.qty_on_hand <= ib.reorder_point
           ORDER BY ib.qty_on_hand ASC LIMIT 5
@@ -2842,13 +3283,13 @@ BEGIN
         'inflow', COALESCE(inf.amt, 0),
         'outflow', COALESCE(outf.amt, 0)
       ) ORDER BY d ASC)
-      FROM generate_series(p_start_date, p_end_date, '1 day'::INTERVAL) d
+      FROM generate_series(v_start, v_end, '1 day'::INTERVAL) d
       LEFT JOIN (
         SELECT created_at::DATE AS dt, SUM(net_amount) AS amt
         FROM public.orders
         WHERE business_id = p_business_id AND status = 'completed'
           AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
-          AND created_at::DATE BETWEEN p_start_date AND p_end_date
+          AND created_at::DATE BETWEEN v_start AND v_end
         GROUP BY created_at::DATE
       ) inf ON inf.dt = d::DATE
       LEFT JOIN (
@@ -2856,13 +3297,15 @@ BEGIN
         FROM public.expenses
         WHERE business_id = p_business_id AND entry_kind IN ('opex', 'prive')
           AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
-          AND expense_date BETWEEN p_start_date AND p_end_date
+          AND expense_date BETWEEN v_start AND v_end
         GROUP BY expense_date
       ) outf ON outf.dt = d::DATE
     ), '[]'::JSONB),
     'pending_approvals_count', (
       SELECT COUNT(*) FROM public.approval_requests
-      WHERE business_id = p_business_id AND status = 'pending'
+      WHERE business_id = p_business_id
+        AND status = 'pending'
+        AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
     )
   );
 END;
@@ -2879,11 +3322,14 @@ CREATE OR REPLACE FUNCTION public.get_financial_statements(
 )
 RETURNS JSONB AS $$
 DECLARE
+  v_start DATE := LEAST(p_start_date, p_end_date);
+  v_end DATE := GREATEST(p_start_date, p_end_date);
   v_biz public.businesses%ROWTYPE;
   v_ytd_revenue NUMERIC(18,2);
   v_period_revenue NUMERIC(18,2);
   v_taxable_umkm NUMERIC(18,2);
   v_pph_final NUMERIC(18,2);
+  v_prior_pl_net NUMERIC(18,2) := 0.00;
 BEGIN
   IF NOT public.is_owner_or_finance(p_business_id) THEN
     RAISE EXCEPTION 'AKSES DITOLAK: Laporan SAK EMKM khusus Owner & Finance.';
@@ -2897,21 +3343,32 @@ BEGIN
   JOIN public.journal_entries je ON je.id = jl.journal_entry_id
   WHERE je.business_id = p_business_id AND jl.account_code = '4101'
     AND (p_outlet_id IS NULL OR je.outlet_id = p_outlet_id)
-    AND je.entry_date BETWEEN DATE_TRUNC('year', p_end_date)::DATE AND p_end_date;
+    AND je.entry_date BETWEEN DATE_TRUNC('year', v_end)::DATE AND v_end;
 
   SELECT COALESCE(SUM(jl.credit - jl.debit), 0.00) INTO v_period_revenue
   FROM public.journal_lines jl
   JOIN public.journal_entries je ON je.id = jl.journal_entry_id
   WHERE je.business_id = p_business_id AND jl.account_code = '4101'
     AND (p_outlet_id IS NULL OR je.outlet_id = p_outlet_id)
-    AND je.entry_date BETWEEN p_start_date AND p_end_date;
+    AND je.entry_date BETWEEN v_start AND v_end;
 
   IF v_biz.tax_entity_type = 'individual' THEN
-    v_taxable_umkm := LEAST(v_period_revenue, GREATEST(0.00, v_ytd_revenue - 500000000.00));
+    v_taxable_umkm := LEAST(GREATEST(0.00, v_period_revenue), GREATEST(0.00, v_ytd_revenue - 500000000.00));
   ELSE
-    v_taxable_umkm := v_period_revenue;
+    v_taxable_umkm := GREATEST(0.00, v_period_revenue);
   END IF;
   v_pph_final := ROUND(v_taxable_umkm * 0.005, 2);
+
+  -- Laba/Rugi akumulasi sebelum v_start ditutup ke Laba Ditahan (3103) agar Neraca Saldo & Neraca selalu seimbang
+  SELECT COALESCE(SUM(jl_prev.credit - jl_prev.debit), 0.00) INTO v_prior_pl_net
+  FROM public.journal_lines jl_prev
+  JOIN public.journal_entries je_prev ON je_prev.id = jl_prev.journal_entry_id
+  JOIN public.chart_of_accounts c_prev
+    ON c_prev.business_id = je_prev.business_id AND c_prev.code = jl_prev.account_code
+  WHERE je_prev.business_id = p_business_id
+    AND (p_outlet_id IS NULL OR je_prev.outlet_id = p_outlet_id)
+    AND je_prev.entry_date < v_start
+    AND c_prev.category IN ('revenue', 'contra_revenue', 'other_revenue', 'cogs', 'expense', 'tax_expense');
 
   RETURN jsonb_build_object(
     'trial_balance', COALESCE((
@@ -2921,27 +3378,20 @@ BEGIN
           coa.name,
           coa.category,
           coa.normal_balance,
-          COALESCE(SUM(j.debit), 0.00) AS total_debit,
-          COALESCE(SUM(j.credit), 0.00) AS total_credit,
+          (
+            COALESCE(SUM(j.debit), 0.00)
+            + CASE WHEN coa.code = '3103' AND v_prior_pl_net < 0 THEN ABS(v_prior_pl_net) ELSE 0.00 END
+          ) AS total_debit,
+          (
+            COALESCE(SUM(j.credit), 0.00)
+            + CASE WHEN coa.code = '3103' AND v_prior_pl_net > 0 THEN v_prior_pl_net ELSE 0.00 END
+          ) AS total_credit,
           (
             CASE
               WHEN coa.normal_balance = 'debit' THEN COALESCE(SUM(j.debit - j.credit), 0.00)
               ELSE COALESCE(SUM(j.credit - j.debit), 0.00)
             END
-            + CASE
-                WHEN coa.code = '3103' THEN COALESCE((
-                  SELECT SUM(jl_prev.credit - jl_prev.debit)
-                  FROM public.journal_lines jl_prev
-                  JOIN public.journal_entries je_prev ON je_prev.id = jl_prev.journal_entry_id
-                  JOIN public.chart_of_accounts c_prev
-                    ON c_prev.business_id = je_prev.business_id AND c_prev.code = jl_prev.account_code
-                  WHERE je_prev.business_id = p_business_id
-                    AND (p_outlet_id IS NULL OR je_prev.outlet_id = p_outlet_id)
-                    AND je_prev.entry_date < p_start_date
-                    AND c_prev.category IN ('revenue', 'contra_revenue', 'other_revenue', 'cogs', 'expense', 'tax_expense')
-                ), 0.00)
-                ELSE 0.00
-              END
+            + CASE WHEN coa.code = '3103' THEN v_prior_pl_net ELSE 0.00 END
           ) AS ending_balance
         FROM public.chart_of_accounts coa
         LEFT JOIN (
@@ -2950,11 +3400,11 @@ BEGIN
           JOIN public.journal_entries je ON je.id = jl.journal_entry_id
           WHERE je.business_id = p_business_id
             AND (p_outlet_id IS NULL OR je.outlet_id = p_outlet_id)
-            AND je.entry_date <= p_end_date
+            AND je.entry_date <= v_end
         ) j ON j.account_code = coa.code
            AND (
              coa.category IN ('asset', 'contra_asset', 'liability', 'equity', 'contra_equity')
-             OR j.entry_date >= p_start_date
+             OR j.entry_date >= v_start
            )
         WHERE coa.business_id = p_business_id
         GROUP BY coa.code, coa.name, coa.category, coa.normal_balance

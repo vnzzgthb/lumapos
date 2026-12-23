@@ -36,16 +36,22 @@ const COLUMNS: {
   { id: "picked_up", title: "Diambil", headerBg: "#F4E7F8" },
 ];
 
+const toWaPhone = (raw: string) => {
+  const digits = raw.replace(/\D/g, "");
+  return digits.startsWith("0") ? `62${digits.slice(1)}` : digits;
+};
+
 export default function PosJobsPage() {
   const { demoMode, me, ops, effectiveOutletId, invalidatePos } = usePosLiveData();
   const demoStore = useOperationsStore();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [customerName, setCustomerName] = useState("");
-  const [phoneWa, setPhoneWa] = useState("628");
+  const [phoneWa, setPhoneWa] = useState("");
   const [serviceName, setServiceName] = useState("");
   const [objectLabel, setObjectLabel] = useState("");
   const [assignedStaff, setAssignedStaff] = useState("");
@@ -92,26 +98,47 @@ export default function PosJobsPage() {
       });
   }, [demoMode, demoStore.jobs, ops?.jobs]);
 
+  const resetForm = () => {
+    setCustomerName("");
+    setPhoneWa("");
+    setServiceName("");
+    setObjectLabel("");
+    setAssignedStaff("");
+    setCommissionPct(10);
+    setAmount(50000);
+    setEstimatedDone("Besok 14:00");
+  };
+
+  const closeModal = () => {
+    setModalOpen(false);
+    setErrorMsg(null);
+    resetForm();
+  };
+
   const handleCreateJob = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerName.trim() || !serviceName.trim()) return;
     setErrorMsg(null);
+    const normalizedPhone = toWaPhone(phoneWa);
+    if (normalizedPhone.length < 9) {
+      setErrorMsg("Nomor WhatsApp minimal 9 digit (contoh: 0812xxxx atau 62812xxxx).");
+      return;
+    }
+    const safeAmount = Math.max(0, amount || 0);
+    const safeCommission = Math.min(50, Math.max(0, commissionPct || 0));
 
     if (demoMode) {
       demoStore.addServiceJob({
         customerName: customerName.trim(),
-        phoneWa: phoneWa.replace(/\D/g, ""),
+        phoneWa: normalizedPhone,
         serviceName: serviceName.trim(),
         objectLabel: objectLabel.trim() || "-",
         assignedStaff: effectiveAssignedStaff,
-        commissionPct,
-        amount,
+        commissionPct: safeCommission,
+        amount: safeAmount,
         estimatedDone,
       });
-      setCustomerName("");
-      setServiceName("");
-      setObjectLabel("");
-      setModalOpen(false);
+      closeModal();
       return;
     }
 
@@ -128,19 +155,16 @@ export default function PosJobsPage() {
         objectLabel: objectLabel.trim() || "-",
         objectDetails: {
           customerName: customerName.trim(),
-          phoneWa: phoneWa.replace(/\D/g, ""),
+          phoneWa: normalizedPhone,
           serviceName: serviceName.trim(),
           assignedStaff: effectiveAssignedStaff,
-          commissionPct,
-          amount,
+          commissionPct: safeCommission,
+          amount: safeAmount,
           estimatedDone,
         },
       });
       invalidatePos();
-      setCustomerName("");
-      setServiceName("");
-      setObjectLabel("");
-      setModalOpen(false);
+      closeModal();
     } catch (err) {
       setErrorMsg((err as Error).message || "Gagal membuat job order.");
     } finally {
@@ -154,6 +178,8 @@ export default function PosJobsPage() {
       demoStore.advanceJobStatus(jobId, nextStatus);
       return;
     }
+    if (busyJobId) return;
+    setBusyJobId(jobId);
     try {
       await lumaposApi.patchPosOperations({
         action: "update_job",
@@ -163,31 +189,33 @@ export default function PosJobsPage() {
       invalidatePos();
     } catch (err) {
       setErrorMsg((err as Error).message || "Gagal memperbarui status job.");
+    } finally {
+      setBusyJobId(null);
     }
   };
 
-  const handleNotifyWa = (
-    id: string,
-    phone: string,
-    name: string,
-    service: string,
-    jobNo: string
-  ) => {
+  const handleNotifyWa = (job: ServiceJobOrder) => {
+    const phone = toWaPhone(job.phoneWa);
+    if (phone.length < 9) {
+      setErrorMsg(`Nomor WhatsApp ${job.customerName} belum valid.`);
+      return;
+    }
     if (demoMode) {
-      demoStore.markJobWaNotified(id);
+      demoStore.markJobWaNotified(job.id);
     } else {
+      // Pertahankan status job saat ini; hanya tandai WA terkirim
       void lumaposApi
         .patchPosOperations({
           action: "update_job",
-          jobId: id,
-          status: "completed",
+          jobId: job.id,
+          status: job.status,
           markWaNotified: true,
         })
         .then(() => invalidatePos())
-        .catch(() => {});
+        .catch((err: Error) => setErrorMsg(err.message || "Gagal menandai notifikasi WA."));
     }
     const msg = encodeURIComponent(
-      `Halo Kak ${name}, pesanan jasa *${service}* (${jobNo}) sudah SELESAI dan siap diambil. Terima kasih telah menggunakan layanan kami.`
+      `Halo Kak ${job.customerName}, pesanan jasa *${job.serviceName}* (${job.jobNumber}) sudah SELESAI dan siap diambil. Terima kasih telah menggunakan layanan kami.`
     );
     window.open(`https://wa.me/${phone}?text=${msg}`, "_blank", "noopener,noreferrer");
   };
@@ -211,7 +239,11 @@ export default function PosJobsPage() {
         </div>
 
         <button
-          onClick={() => setModalOpen(true)}
+          onClick={() => {
+            resetForm();
+            setErrorMsg(null);
+            setModalOpen(true);
+          }}
           className="cta-pastel-gradient flex h-10 items-center gap-1.5 rounded-full px-4 text-xs font-bold shadow-bento"
         >
           <Plus className="h-4 w-4" strokeWidth={2} />
@@ -293,15 +325,7 @@ export default function PosJobsPage() {
                         <div className="flex items-center gap-2 pt-1">
                           {col.id === "completed" && (
                             <button
-                              onClick={() =>
-                                handleNotifyWa(
-                                  job.id,
-                                  job.phoneWa,
-                                  job.customerName,
-                                  job.serviceName,
-                                  job.jobNumber
-                                )
-                              }
+                              onClick={() => handleNotifyWa(job)}
                               className={`flex h-8 flex-1 items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition ${
                                 job.waNotified
                                   ? "bg-semantic-upBg text-semantic-up"
@@ -320,7 +344,8 @@ export default function PosJobsPage() {
                           {col.nextStatus && (
                             <button
                               onClick={() => void handleAdvanceStatus(job.id, col.nextStatus!)}
-                              className="flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-pastel-lilac text-[11px] font-bold text-accent-violet transition hover:bg-pastel-lavender/45"
+                              disabled={busyJobId === job.id}
+                              className="flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-pastel-lilac text-[11px] font-bold text-accent-violet transition hover:bg-pastel-lavender/45 disabled:opacity-55"
                             >
                               <span>{col.nextLabel}</span>
                               <ArrowRight className="h-3 w-3" strokeWidth={2} />
@@ -361,7 +386,7 @@ export default function PosJobsPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeModal}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
@@ -375,7 +400,7 @@ export default function PosJobsPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">No. WhatsApp</label>
-                  <input required value={phoneWa} onChange={(e) => setPhoneWa(e.target.value)} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 font-mono text-xs" />
+                  <input required inputMode="tel" placeholder="0812xxxxxxx" value={phoneWa} onChange={(e) => setPhoneWa(e.target.value)} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 font-mono text-xs" />
                 </div>
               </div>
 
@@ -415,6 +440,16 @@ export default function PosJobsPage() {
                   <input value={estimatedDone} onChange={(e) => setEstimatedDone(e.target.value)} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs" />
                 </div>
               </div>
+
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
 
               <button
                 type="submit"

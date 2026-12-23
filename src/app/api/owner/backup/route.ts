@@ -83,7 +83,7 @@ export async function GET() {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "") || "usaha";
-    const datePart = new Date().toISOString().slice(0, 10);
+    const datePart = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
 
     return new NextResponse(JSON.stringify(payload, null, 2), {
       status: 200,
@@ -136,7 +136,19 @@ export async function POST(request: Request) {
       // Daftar user yang ada di DB agar FK cashier_id / created_by tidak gagal saat restore ke akun baru
       const userRes = await client.query<{ id: string }>("SELECT id FROM public.app_users");
       const existingUsers = new Set(userRes.rows.map((u) => u.id));
-      const userFkCols = new Set(["cashier_id", "created_by", "approved_by", "requested_by", "decided_by"]);
+      const userFkCols = new Set([
+        "cashier_id",
+        "created_by",
+        "approved_by",
+        "requested_by",
+        "decided_by",
+        "assigned_staff_id",
+        "conducted_by",
+        "sent_by",
+        "received_by",
+        "revoked_by",
+        "invited_by",
+      ]);
 
       for (const table of BACKUP_TABLES) {
         const rows = rawData[table as BackupTable];
@@ -145,11 +157,13 @@ export async function POST(request: Request) {
           continue;
         }
 
-        // Ambil kolom valid beserta tipe datanya agar aman dari injeksi & tepat serialize JSONB array vs TEXT[]
+        // Ambil kolom non-generated beserta tipe datanya (kecualikan GENERATED ALWAYS seperti monthly_depreciation)
         const colRes = await client.query<{ column_name: string; data_type: string }>(
           `SELECT column_name, data_type
            FROM information_schema.columns
-           WHERE table_schema = 'public' AND table_name = $1`,
+           WHERE table_schema = 'public'
+             AND table_name = $1
+             AND is_generated = 'NEVER'`,
           [table]
         );
         const colTypes = new Map(colRes.rows.map((r) => [r.column_name, r.data_type]));
@@ -184,13 +198,22 @@ export async function POST(request: Request) {
             return v;
           });
 
-          const ins = await client.query(
-            `INSERT INTO public.${table} (${cols.join(", ")})
-             VALUES (${placeholders})
-             ON CONFLICT DO NOTHING`,
-            values
-          );
-          inserted += ins.rowCount ?? 0;
+          await client.query("SAVEPOINT sp_backup_row");
+          try {
+            const ins = await client.query(
+              `INSERT INTO public.${table} (${cols.join(", ")})
+               VALUES (${placeholders})
+               ON CONFLICT DO NOTHING`,
+              values
+            );
+            await client.query("RELEASE SAVEPOINT sp_backup_row");
+            inserted += ins.rowCount ?? 0;
+          } catch (rowErr) {
+            await client.query("ROLLBACK TO SAVEPOINT sp_backup_row");
+            const pgCode = (rowErr as { code?: string })?.code;
+            // Lewati baris anak yatim (23503) jika parent tidak ikut terimpor (mis. akun baru), error lain tetap dilempar
+            if (pgCode !== "23503") throw rowErr;
+          }
         }
 
         importedCounts[table] = inserted;

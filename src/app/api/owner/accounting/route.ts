@@ -14,6 +14,8 @@ import {
 
 const FINANCE_ROLES = ["owner", "co_owner_finance"] as const;
 const COA_CODE_RE = /^\d{4}$/;
+const wibDateStr = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
 
 export async function GET(request: Request) {
   const auth = await requireRole(FINANCE_ROLES);
@@ -21,16 +23,15 @@ export async function GET(request: Request) {
   const { session } = auth;
 
   const { searchParams } = new URL(request.url);
-  const defaultStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
-    .toISOString()
-    .slice(0, 10);
-  const defaultEnd = new Date().toISOString().slice(0, 10);
+  const defaultEnd = wibDateStr();
+  const defaultStart = `${defaultEnd.slice(0, 7)}-01`;
   const startParam = searchParams.get("startDate");
   const endParam = searchParams.get("endDate");
   const rawOutletId = searchParams.get("outletId");
   const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
-  const startDate = isDateStr(startParam) ? startParam : defaultStart;
-  const endDate = isDateStr(endParam) ? endParam : defaultEnd;
+  const rawStart = isDateStr(startParam) ? startParam : defaultStart;
+  const rawEnd = isDateStr(endParam) ? endParam : defaultEnd;
+  const [startDate, endDate] = rawStart <= rawEnd ? [rawStart, rawEnd] : [rawEnd, rawStart];
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
@@ -88,9 +89,7 @@ export async function POST(request: Request) {
   }
 
   const description = strField(body.description, 240) || "Jurnal Penyesuaian Manual";
-  const entryDate = isDateStr(body.entryDate)
-    ? body.entryDate
-    : new Date().toISOString().slice(0, 10);
+  const entryDate = isDateStr(body.entryDate) ? body.entryDate : wibDateStr();
   const outletId = isUuid(body.outletId) ? body.outletId : session.outletId ?? null;
 
   const parsedLines: { accountCode: string; debit: Decimal; credit: Decimal; memo: string | null }[] = [];
@@ -132,6 +131,21 @@ export async function POST(request: Request) {
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
+      // Validasi semua kode CoA terdaftar pada bagan akun bisnis agar Neraca tidak korup
+      const uniqueCodes = Array.from(new Set(parsedLines.map((l) => l.accountCode)));
+      const coaRes = await client.query<{ code: string }>(
+        "SELECT code FROM public.chart_of_accounts WHERE business_id = $1 AND code = ANY($2::text[])",
+        [session.businessId, uniqueCodes]
+      );
+      const validCodes = new Set(coaRes.rows.map((r) => r.code));
+      const invalidCode = uniqueCodes.find((c) => !validCodes.has(c));
+      if (invalidCode) {
+        throw {
+          code: "P0001",
+          message: `Kode akun CoA ${invalidCode} tidak terdaftar pada bagan akun SAK EMKM usaha ini.`,
+        };
+      }
+
       const entryNumber = docCode("JRN-MNL");
       const jRes = await client.query<{ id: string }>(
         `INSERT INTO public.journal_entries

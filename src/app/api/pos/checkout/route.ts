@@ -10,11 +10,19 @@ export async function POST(request: Request) {
   const { session } = auth;
   try {
     const payload = await request.json();
-    // Kunci business_id & outlet_id di server agar kasir cabang A tidak bisa transaksi ke cabang B
+    // Kunci business_id & outlet_id di server dan bersihkan field sensitif (anti-bypass diskon/konversi)
     if (payload && typeof payload === "object") {
       payload.business_id = session.businessId;
       if (session.role !== "owner" && session.outletId) {
         payload.outlet_id = session.outletId;
+      }
+      if (Array.isArray(payload.items)) {
+        payload.items = payload.items.map((item: Record<string, unknown>) => {
+          if (!item || typeof item !== "object") return item;
+          const clean = { ...item };
+          delete clean.approved_override;
+          return clean;
+        });
       }
     }
     const result = await withUserDbContext(session.userId, async (client) => {
@@ -35,8 +43,12 @@ export async function POST(request: Request) {
         payload?.outlet_id &&
         payload?.shift_id
       ) {
-        const tblRes = await client.query<{ id: string; status: string }>(
-          `SELECT id, status FROM public.outlet_tables
+        const tblRes = await client.query<{
+          id: string;
+          status: string;
+          active_held_order_id: string | null;
+        }>(
+          `SELECT id, status, active_held_order_id FROM public.outlet_tables
            WHERE business_id = $1 AND outlet_id = $2 AND LOWER(table_number) = LOWER($3)
            LIMIT 1`,
           [payload.business_id, payload.outlet_id, tableNum]
@@ -79,6 +91,34 @@ export async function POST(request: Request) {
              WHERE id = $2 AND business_id = $3`,
             [held.rows[0].id, tbl.id, payload.business_id]
           );
+        } else if (tbl && (tbl.status === "occupied" || tbl.status === "awaiting_payment")) {
+          // Pelunasan bill meja yang sudah dibuka di Denah Meja -> tandai Lunas (simpan invoiceNumber & reset ke occupied)
+          const estTotal = Number(checkoutResult?.net_amount ?? 0);
+          if (tbl.active_held_order_id) {
+            await client.query(
+              `UPDATE public.held_orders
+               SET estimated_total = $1,
+                   cart_snapshot = CASE
+                     WHEN jsonb_typeof(cart_snapshot) = 'object' THEN
+                       cart_snapshot || jsonb_build_object('invoiceNumber', $2::text)
+                     ELSE
+                       jsonb_build_object('guestCount', 2, 'invoiceNumber', $2::text)
+                   END
+               WHERE id = $3 AND business_id = $4`,
+              [
+                Number.isFinite(estTotal) ? estTotal.toFixed(2) : "0.00",
+                checkoutResult?.invoice_number ?? null,
+                tbl.active_held_order_id,
+                payload.business_id,
+              ]
+            );
+          }
+          if (tbl.status === "awaiting_payment") {
+            await client.query(
+              `UPDATE public.outlet_tables SET status = 'occupied' WHERE id = $1 AND business_id = $2`,
+              [tbl.id, payload.business_id]
+            );
+          }
         }
       }
 

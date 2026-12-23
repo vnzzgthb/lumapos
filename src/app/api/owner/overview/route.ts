@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireRole } from "@/lib/api/routeHelpers";
+import { isDateStr, isUuid, pgErrorResponse, requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 const OWNER_ROLES = ["owner", "co_owner_finance"] as const;
@@ -9,15 +9,24 @@ export async function GET(request: Request) {
   if ("response" in auth) return auth.response;
   const { session } = auth;
   const { searchParams } = new URL(request.url);
-  const outletId = searchParams.get("outletId") || null;
-  const startDate = searchParams.get("startDate") || null;
-  const endDate = searchParams.get("endDate") || null;
+  const rawOutletId = searchParams.get("outletId");
+  const rawStart = searchParams.get("startDate");
+  const rawEnd = searchParams.get("endDate");
+  if (rawOutletId && !isUuid(rawOutletId)) {
+    return NextResponse.json({ error: "Format outletId tidak valid." }, { status: 400 });
+  }
+  if ((rawStart && !isDateStr(rawStart)) || (rawEnd && !isDateStr(rawEnd))) {
+    return NextResponse.json({ error: "Format tanggal wajib YYYY-MM-DD." }, { status: 400 });
+  }
+  const outletId = rawOutletId || null;
+  const startDate = rawStart || null;
+  const endDate = rawEnd || null;
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
-      const [ovRes, kdsRes, jobsRes, activeShiftsRes] = await Promise.all([
+      const [ovRes, kdsRes, jobsRes, activeShiftsRes, abcProductsRes] = await Promise.all([
         client.query(
-          "SELECT public.get_owner_dashboard_overview($1, $2, COALESCE($3::date, CURRENT_DATE - 6), COALESCE($4::date, CURRENT_DATE)) AS overview",
+          "SELECT public.get_owner_dashboard_overview($1, $2, COALESCE($3::date, (NOW() AT TIME ZONE 'Asia/Jakarta')::date - 6), COALESCE($4::date, (NOW() AT TIME ZONE 'Asia/Jakarta')::date)) AS overview",
           [session.businessId, outletId, startDate, endDate]
         ),
         client.query<{
@@ -121,6 +130,29 @@ export async function GET(request: Request) {
            LIMIT 10`,
           [session.businessId, outletId]
         ),
+        client.query<{
+          id: string;
+          name: string;
+          qty_sold: string;
+          revenue: string;
+        }>(
+          `SELECT oi.product_id AS id,
+                  MAX(oi.product_name_snapshot) AS name,
+                  COALESCE(SUM(oi.qty), 0) AS qty_sold,
+                  COALESCE(SUM(oi.line_total), 0) AS revenue
+           FROM public.order_items oi
+           JOIN public.orders o ON o.id = oi.order_id
+           WHERE o.business_id = $1
+             AND o.status = 'completed'
+             AND ($2::uuid IS NULL OR o.outlet_id = $2::uuid)
+             AND (o.created_at AT TIME ZONE 'Asia/Jakarta')::date
+                 BETWEEN COALESCE($3::date, (NOW() AT TIME ZONE 'Asia/Jakarta')::date - 6)
+                     AND COALESCE($4::date, (NOW() AT TIME ZONE 'Asia/Jakarta')::date)
+           GROUP BY oi.product_id
+           ORDER BY revenue DESC
+           LIMIT 200`,
+          [session.businessId, outletId, startDate, endDate]
+        ),
       ]);
 
       const overview = (ovRes.rows[0]?.overview ?? {}) as Record<string, unknown>;
@@ -133,6 +165,7 @@ export async function GET(request: Request) {
 
       return {
         ...overview,
+        abc_products: abcProductsRes.rows,
         active_shifts: activeShiftsRes.rows,
         live_operations: {
           kds_pending_count: kdsPendingCount,
@@ -144,6 +177,6 @@ export async function GET(request: Request) {
     });
     return NextResponse.json({ data });
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 });
+    return pgErrorResponse(err, "GET /api/owner/overview");
   }
 }

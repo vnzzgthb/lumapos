@@ -10,11 +10,15 @@ export async function POST(request: Request) {
 
   try {
     const body = (await request.json()) as ExportTablePayload;
-    if (!body?.title || !Array.isArray(body?.headers)) {
+    if (!body?.title || !Array.isArray(body?.headers) || !Array.isArray(body?.rows)) {
       return NextResponse.json({ error: "Payload laporan tidak valid." }, { status: 400 });
     }
     const xml = buildExcelXmlString(body);
-    const safeName = body.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const safeName =
+      String(body.title)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "laporan";
 
     return new NextResponse(xml, {
       status: 200,

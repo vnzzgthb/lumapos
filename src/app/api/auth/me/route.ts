@@ -2,13 +2,14 @@ import { NextResponse } from "next/server";
 import { dbQuery } from "@/lib/db/pool";
 import {
   getServerSession,
+  getSessionCookieOptions,
   LAST_ACTIVE_COOKIE_NAME,
   PIN_LOCK_COOKIE_NAME,
   SESSION_COOKIE_NAME,
 } from "@/lib/auth/session";
 import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
 
-export async function GET() {
+export async function GET(request: Request) {
   const session = await getServerSession();
   if (!session) {
     const res = NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -33,7 +34,10 @@ export async function GET() {
         return res;
       }
     } catch {
-      // Biarkan error DB sementara tidak memutus sesi saat reconnect
+      return NextResponse.json(
+        { error: "Verifikasi sesi database sementara tidak tersedia." },
+        { status: 503 }
+      );
     }
   }
 
@@ -41,6 +45,12 @@ export async function GET() {
   if (!demoMode && session.businessId && process.env.DATABASE_URL && !session.isPlatformAdmin) {
     const access = await checkTenantAccessByBusinessId(session.businessId);
     if (!access.ok) {
+      if (access.reason === "db_error") {
+        return NextResponse.json(
+          { error: "Verifikasi lisensi database sementara tidak tersedia." },
+          { status: 503 }
+        );
+      }
       const res = NextResponse.json(
         { error: "Akses usaha sedang ditangguhkan atau masa langganan berakhir." },
         { status: 403 }
@@ -53,7 +63,7 @@ export async function GET() {
     licenseExpiresAt = access.expiresAt ?? null;
   }
 
-  return NextResponse.json({
+  const res = NextResponse.json({
     data: {
       userId: session.userId,
       email: session.email,
@@ -67,4 +77,6 @@ export async function GET() {
       licenseExpiresAt,
     },
   });
+  res.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), getSessionCookieOptions(request));
+  return res;
 }

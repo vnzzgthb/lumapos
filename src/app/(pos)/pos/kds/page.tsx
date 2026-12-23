@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { ChefHat, Clock, CheckCircle2, ArrowRight, AlertCircle } from "lucide-react";
 import { useAdminStore, type KdsTicket } from "@/stores/useAdminStore";
@@ -8,14 +8,25 @@ import { lumaposApi } from "@/lib/api/client";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { bentoCardVariants, bentoContainerVariants } from "@/lib/motion/presets";
 
+type KdsStation = KdsTicket["station"];
+type LiveKdsTicket = KdsTicket & { stations: KdsStation[] };
+
 export default function PosKdsPage() {
   const { demoMode, ops, invalidatePos } = usePosLiveData();
   const { kdsTickets: demoTickets, advanceKdsTicket } = useAdminStore();
   const [stationFilter, setStationFilter] = useState<"Semua" | "Bar" | "Dapur">("Semua");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
-  const tickets: KdsTicket[] = useMemo(() => {
-    if (demoMode) return demoTickets;
+  // Timer "x mnt lalu" tetap berjalan walau tidak ada refetch data
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const tickets: LiveKdsTicket[] = useMemo(() => {
+    if (demoMode) return demoTickets.map((t) => ({ ...t, stations: [t.station] }));
     const isKitchenChannel = (t: string) =>
       ["dine_in", "takeaway", "ojol", "delivery"].includes(t);
     return (ops?.orders ?? [])
@@ -28,16 +39,19 @@ export default function PosKdsPage() {
           return isKitchenChannel(o.order_type);
         });
         if (kdsItems.length === 0) return null;
-        const isBar = kdsItems.some((it) => it.kitchen_station?.toLowerCase() === "bar");
+        const hasBar = kdsItems.some((it) => it.kitchen_station?.toLowerCase() === "bar");
+        const hasKitchen = kdsItems.some((it) => it.kitchen_station?.toLowerCase() !== "bar");
+        const stations: KdsStation[] = [...(hasBar ? ["Bar" as const] : []), ...(hasKitchen ? ["Dapur" as const] : [])];
         const mins = Math.max(
           0,
-          Math.floor((Date.now() - new Date(o.created_at).getTime()) / 60_000)
+          Math.floor((nowTick - new Date(o.created_at).getTime()) / 60_000)
         );
         return {
           id: o.id,
           invoiceNumber: o.invoice_number,
           tableOrChannel: o.table_number ? `Meja ${o.table_number}` : o.order_type.toUpperCase(),
-          station: isBar ? "Bar" : "Dapur",
+          station: hasBar && !hasKitchen ? "Bar" : "Dapur",
+          stations,
           items: kdsItems.map((it) => {
             const suffix = [it.variant, it.unit_short].filter(Boolean).join(" • ");
             return {
@@ -48,13 +62,14 @@ export default function PosKdsPage() {
           }),
           status: o.kds_status ?? "queued",
           minutesAgo: mins,
-        } as KdsTicket;
+        } as LiveKdsTicket;
       })
-      .filter((t): t is KdsTicket => t !== null);
-  }, [demoMode, demoTickets, ops?.orders]);
+      .filter((t): t is LiveKdsTicket => t !== null);
+  }, [demoMode, demoTickets, ops?.orders, nowTick]);
 
+  // Tiket campuran Bar + Dapur tampil di kedua filter
   const visible = tickets.filter(
-    (t) => t.status !== "served" && (stationFilter === "Semua" || t.station === stationFilter)
+    (t) => t.status !== "served" && (stationFilter === "Semua" || t.stations.includes(stationFilter))
   );
 
   const nextAction: Record<KdsTicket["status"], { next: KdsTicket["status"]; label: string } | null> = {
@@ -70,6 +85,8 @@ export default function PosKdsPage() {
       advanceKdsTicket(ticketId, nextStatus);
       return;
     }
+    if (busyId) return;
+    setBusyId(ticketId);
     try {
       await lumaposApi.patchPosOperations({
         action: "update_kds_status",
@@ -79,6 +96,8 @@ export default function PosKdsPage() {
       invalidatePos();
     } catch (err) {
       setErrorMsg((err as Error).message || "Gagal memperbarui status KDS.");
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -158,7 +177,7 @@ export default function PosKdsPage() {
                     </div>
                     <div className="text-right">
                       <span className="rounded-full bg-pastel-periwinkle/35 px-2.5 py-0.5 text-[10px] font-bold text-accent-periwinkle">
-                        {ticket.station}
+                        {ticket.stations.join(" + ")}
                       </span>
                       <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-semantic-warn tabular-nums">
                         <Clock className="h-3 w-3" strokeWidth={2} />
@@ -186,13 +205,14 @@ export default function PosKdsPage() {
                 {action && (
                   <button
                     onClick={() => void handleAdvance(ticket.id, action.next)}
-                    className={`flex h-11 w-full items-center justify-center gap-2 rounded-control text-xs font-bold transition ${
+                    disabled={busyId === ticket.id}
+                    className={`flex h-11 w-full items-center justify-center gap-2 rounded-control text-xs font-bold transition disabled:opacity-55 ${
                       ticket.status === "ready"
                         ? "bg-semantic-upBg text-semantic-up hover:brightness-95"
                         : "cta-pastel-gradient"
                     }`}
                   >
-                    <span>{action.label}</span>
+                    <span>{busyId === ticket.id ? "Memproses..." : action.label}</span>
                     <ArrowRight className="h-4 w-4" strokeWidth={2} />
                   </button>
                 )}

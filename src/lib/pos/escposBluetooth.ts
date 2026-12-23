@@ -30,22 +30,41 @@ export interface ThermalReceiptPayload {
 
 const LINE_WIDTH = 32;
 
+/**
+ * Konversi teks ke ASCII murni untuk printer thermal ESC/POS (codepage CP437/PC850):
+ * mengganti Non-Breaking Space (U+00A0) dari Intl.NumberFormat menjadi spasi biasa
+ * agar tidak tercetak sebagai mojibake "Rp┬á25.000".
+ */
+function sanitizeEscPosText(text: string): string {
+  return text
+    .replace(/\u00A0/g, " ")
+    .replace(/\u2022/g, "-")
+    .replace(/[\u2013\u2014]/g, "-")
+    .normalize("NFKD")
+    .replace(/[^\x20-\x7E]/g, "");
+}
+
+function formatAsciiIDR(amount: number): string {
+  return sanitizeEscPosText(formatIDR(amount));
+}
+
 function padRow(left: string, right: string): string {
-  const cleanL = left.slice(0, Math.max(1, LINE_WIDTH - right.length - 1));
-  const spaces = Math.max(1, LINE_WIDTH - cleanL.length - right.length);
-  return `${cleanL}${" ".repeat(spaces)}${right}`;
+  const cleanRight = sanitizeEscPosText(right);
+  const cleanL = sanitizeEscPosText(left).slice(0, Math.max(1, LINE_WIDTH - cleanRight.length - 1));
+  const spaces = Math.max(1, LINE_WIDTH - cleanL.length - cleanRight.length);
+  return `${cleanL}${" ".repeat(spaces)}${cleanRight}`;
 }
 
 export function buildThermalTextLines(p: ThermalReceiptPayload): string[] {
   const sep = "-".repeat(LINE_WIDTH);
   const lines: string[] = [
-    p.outletName.toUpperCase(),
-    ...(p.address ? [p.address.slice(0, LINE_WIDTH)] : []),
-    ...(p.phone ? [`Telp: ${p.phone}`] : []),
+    sanitizeEscPosText(p.outletName.toUpperCase()).slice(0, LINE_WIDTH),
+    ...(p.address ? [sanitizeEscPosText(p.address).slice(0, LINE_WIDTH)] : []),
+    ...(p.phone ? [sanitizeEscPosText(`Telp: ${p.phone}`).slice(0, LINE_WIDTH)] : []),
     sep,
-    `No   : ${p.invoice}`,
-    `Kasir: ${p.cashierName} (${p.orderType.toUpperCase()})`,
-    `Waktu: ${new Date().toLocaleString("id-ID")}`,
+    sanitizeEscPosText(`No   : ${p.invoice}`).slice(0, LINE_WIDTH),
+    sanitizeEscPosText(`Kasir: ${p.cashierName} (${p.orderType.toUpperCase()})`).slice(0, LINE_WIDTH),
+    sanitizeEscPosText(`Waktu: ${new Date().toLocaleString("id-ID")}`).slice(0, LINE_WIDTH),
     sep,
   ];
 
@@ -56,29 +75,29 @@ export function buildThermalTextLines(p: ThermalReceiptPayload): string[] {
       .times(new Decimal(1).minus(new Decimal(it.itemDiscountPct).div(100)))
       .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
       .toNumber();
-    lines.push(it.name.slice(0, LINE_WIDTH));
+    lines.push(sanitizeEscPosText(it.name).slice(0, LINE_WIDTH));
     lines.push(
       padRow(
-        ` ${it.qty}x ${formatIDR(unitWithMod.toNumber())}${it.itemDiscountPct > 0 ? ` -${it.itemDiscountPct}%` : ""}`,
-        formatIDR(lineNet)
+        ` ${it.qty}x ${formatAsciiIDR(unitWithMod.toNumber())}${it.itemDiscountPct > 0 ? ` -${it.itemDiscountPct}%` : ""}`,
+        formatAsciiIDR(lineNet)
       )
     );
     if (it.kitchenNotes?.trim()) {
-      lines.push(` * ${it.kitchenNotes.trim().slice(0, LINE_WIDTH - 3)}`);
+      lines.push(` * ${sanitizeEscPosText(it.kitchenNotes.trim()).slice(0, LINE_WIDTH - 3)}`);
     }
   }
 
   lines.push(sep);
-  lines.push(padRow("Subtotal", formatIDR(p.grossAmount)));
-  if (p.discountAmount > 0) lines.push(padRow("Diskon", `-${formatIDR(p.discountAmount)}`));
-  if (p.serviceChargeAmount > 0) lines.push(padRow("Service", formatIDR(p.serviceChargeAmount)));
-  if (p.taxAmount > 0) lines.push(padRow("Pajak", formatIDR(p.taxAmount)));
-  if (p.roundingAmount !== 0) lines.push(padRow("Pembulatan", formatIDR(p.roundingAmount)));
-  lines.push(padRow("TOTAL", formatIDR(p.netAmount)));
-  lines.push(padRow(`Bayar (${p.payLabel})`, formatIDR(p.paidAmount)));
-  lines.push(padRow("Kembalian", formatIDR(p.changeAmount)));
+  lines.push(padRow("Subtotal", formatAsciiIDR(p.grossAmount)));
+  if (p.discountAmount > 0) lines.push(padRow("Diskon", `-${formatAsciiIDR(p.discountAmount)}`));
+  if (p.serviceChargeAmount > 0) lines.push(padRow("Service", formatAsciiIDR(p.serviceChargeAmount)));
+  if (p.taxAmount > 0) lines.push(padRow("Pajak", formatAsciiIDR(p.taxAmount)));
+  if (p.roundingAmount !== 0) lines.push(padRow("Pembulatan", formatAsciiIDR(p.roundingAmount)));
+  lines.push(padRow("TOTAL", formatAsciiIDR(p.netAmount)));
+  lines.push(padRow(`Bayar (${p.payLabel})`, formatAsciiIDR(p.paidAmount)));
+  lines.push(padRow("Kembalian", formatAsciiIDR(p.changeAmount)));
   lines.push(sep);
-  lines.push((p.footer || "Terima kasih telah berbelanja!").slice(0, LINE_WIDTH));
+  lines.push(sanitizeEscPosText(p.footer || "Terima kasih telah berbelanja!").slice(0, LINE_WIDTH));
   lines.push("", "", "");
   return lines;
 }
@@ -109,6 +128,7 @@ export function buildWhatsappReceiptMessage(
     ...(p.discountAmount > 0 ? [`Diskon: -${formatIDR(p.discountAmount)}`] : []),
     ...(p.serviceChargeAmount > 0 ? [`Service: ${formatIDR(p.serviceChargeAmount)}`] : []),
     ...(p.taxAmount > 0 ? [`Pajak: ${formatIDR(p.taxAmount)}`] : []),
+    ...(p.roundingAmount !== 0 ? [`Pembulatan: ${formatIDR(p.roundingAmount)}`] : []),
     `*TOTAL: ${formatIDR(p.netAmount)}*`,
     `Bayar (${p.payLabel}): ${formatIDR(p.paidAmount)}`,
     `Kembalian: ${formatIDR(p.changeAmount)}`,
@@ -123,6 +143,8 @@ export async function printViaWebBluetoothEscPos(p: ThermalReceiptPayload): Prom
     bluetooth?: {
       requestDevice: (opts: Record<string, unknown>) => Promise<{
         gatt?: {
+          connected?: boolean;
+          disconnect?: () => void;
           connect: () => Promise<{
             getPrimaryServices: () => Promise<
               {
@@ -159,46 +181,59 @@ export async function printViaWebBluetoothEscPos(p: ThermalReceiptPayload): Prom
   const server = await device.gatt?.connect();
   if (!server) throw new Error("Gagal terhubung ke printer Bluetooth.");
 
-  const services = await server.getPrimaryServices();
-  let writableChar: {
-    properties: { write?: boolean; writeWithoutResponse?: boolean };
-    writeValue: (data: BufferSource) => Promise<void>;
-    writeValueWithoutResponse?: (data: BufferSource) => Promise<void>;
-  } | null = null;
+  try {
+    const services = await server.getPrimaryServices();
+    let writableChar: {
+      properties: { write?: boolean; writeWithoutResponse?: boolean };
+      writeValue: (data: BufferSource) => Promise<void>;
+      writeValueWithoutResponse?: (data: BufferSource) => Promise<void>;
+    } | null = null;
 
-  for (const svc of services) {
-    const chars = await svc.getCharacteristics();
-    for (const ch of chars) {
-      if (ch.properties.write || ch.properties.writeWithoutResponse) {
-        writableChar = ch;
-        break;
+    for (const svc of services) {
+      const chars = await svc.getCharacteristics();
+      for (const ch of chars) {
+        if (ch.properties.write || ch.properties.writeWithoutResponse) {
+          writableChar = ch;
+          break;
+        }
+      }
+      if (writableChar) break;
+    }
+
+    if (!writableChar) {
+      throw new Error("Karakteristik cetak ESC/POS tidak ditemukan pada perangkat Bluetooth ini.");
+    }
+
+    const encoder = new TextEncoder();
+    const initCmd = new Uint8Array([0x1b, 0x40]); // ESC @ (Initialize)
+    const bodyBytes = encoder.encode(buildThermalTextLines(p).join("\n"));
+    const cutCmd = new Uint8Array([0x1d, 0x56, 0x41, 0x03]); // GS V A 3 (Partial cut)
+
+    const full = new Uint8Array(initCmd.length + bodyBytes.length + cutCmd.length);
+    full.set(initCmd, 0);
+    full.set(bodyBytes, initCmd.length);
+    full.set(cutCmd, initCmd.length + bodyBytes.length);
+
+    // Kirim per chunk 20 byte + jeda singkat agar aman terhadap batas ATT MTU BLE 4.0/4.2
+    const CHUNK_SIZE = 20;
+    for (let offset = 0; offset < full.length; offset += CHUNK_SIZE) {
+      const slice = full.slice(offset, offset + CHUNK_SIZE);
+      if (writableChar.properties.writeWithoutResponse && writableChar.writeValueWithoutResponse) {
+        await writableChar.writeValueWithoutResponse(slice);
+      } else {
+        await writableChar.writeValue(slice);
+      }
+      if (offset + CHUNK_SIZE < full.length) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
     }
-    if (writableChar) break;
-  }
-
-  if (!writableChar) {
-    throw new Error("Karakteristik cetak ESC/POS tidak ditemukan pada perangkat Bluetooth ini.");
-  }
-
-  const encoder = new TextEncoder();
-  const initCmd = new Uint8Array([0x1b, 0x40]); // ESC @ (Initialize)
-  const bodyBytes = encoder.encode(buildThermalTextLines(p).join("\n"));
-  const cutCmd = new Uint8Array([0x1d, 0x56, 0x41, 0x03]); // GS V A 3 (Partial cut)
-
-  const full = new Uint8Array(initCmd.length + bodyBytes.length + cutCmd.length);
-  full.set(initCmd, 0);
-  full.set(bodyBytes, initCmd.length);
-  full.set(cutCmd, initCmd.length + bodyBytes.length);
-
-  // Kirim per chunk 120 byte agar kompatibel dengan MTU printer thermal BLE 58mm
-  const CHUNK_SIZE = 120;
-  for (let offset = 0; offset < full.length; offset += CHUNK_SIZE) {
-    const slice = full.slice(offset, offset + CHUNK_SIZE);
-    if (writableChar.properties.writeWithoutResponse && writableChar.writeValueWithoutResponse) {
-      await writableChar.writeValueWithoutResponse(slice);
-    } else {
-      await writableChar.writeValue(slice);
+  } finally {
+    try {
+      if (device.gatt?.connected && device.gatt.disconnect) {
+        device.gatt.disconnect();
+      }
+    } catch {
+      // Abaikan error saat memutus koneksi GATT
     }
   }
 }

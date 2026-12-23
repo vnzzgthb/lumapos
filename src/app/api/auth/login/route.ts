@@ -258,6 +258,19 @@ export async function POST(request: Request) {
         );
       }
 
+      // Cegah staf yang dinonaktifkan (role = NULL) lolos masuk sebagai Owner & onboarding gratis
+      if (!acc.role && !isPlatformAdminEmail(acc.email) && acc.wl_status !== "active") {
+        return NextResponse.json(
+          {
+            error:
+              acc.wl_status === "suspended"
+                ? "Akses usaha Anda sedang ditangguhkan oleh Admin. Hubungi Admin untuk aktivasi."
+                : "Akun Anda tidak aktif atau belum terdaftar sebagai Admin Utama. Hubungi Admin LumaPOS.",
+          },
+          { status: 403 }
+        );
+      }
+
       if (acc.locked_until && new Date(acc.locked_until).getTime() > Date.now()) {
         return NextResponse.json(
           { error: "Akun terkunci 15 menit karena 5x salah memasukkan password." },
@@ -279,9 +292,30 @@ export async function POST(request: Request) {
         );
       }
 
+      // Cek lisensi & status suspend/expired usaha (penting untuk co_owner_finance yang tidak ada di whitelist)
+      if (acc.business_id && !isPlatformAdminEmail(acc.email)) {
+        const tenantAccess = await checkTenantAccessByBusinessId(acc.business_id);
+        if (!tenantAccess.ok) {
+          return NextResponse.json(
+            {
+              error:
+                tenantAccess.reason === "db_error"
+                  ? "Verifikasi status usaha sementara tidak tersedia. Coba lagi."
+                  : tenantAccess.reason === "expired"
+                  ? "Masa aktif langganan usaha ini telah berakhir. Hubungi Admin LumaPOS."
+                  : "Akses usaha ini sedang ditangguhkan sementara. Hubungi Admin LumaPOS.",
+            },
+            { status: tenantAccess.reason === "db_error" ? 503 : 403 }
+          );
+        }
+      }
+
       const matched = acc.has_password ? acc.password_matched : acc.legacy_pin_matched;
       if (!matched) {
-        const nextAttempts = acc.failed_login_attempts + 1;
+        const lockExpired = Boolean(
+          acc.locked_until && new Date(acc.locked_until).getTime() <= Date.now()
+        );
+        const nextAttempts = (lockExpired ? 0 : acc.failed_login_attempts) + 1;
         await dbQuery(
           `UPDATE public.app_users
            SET failed_login_attempts = $1,
@@ -497,7 +531,10 @@ export async function POST(request: Request) {
     }
 
     if (!acc.pin_matched) {
-      const nextAttempts = acc.pin_failed_attempts + 1;
+      const pinLockExpired = Boolean(
+        acc.pin_locked_until && new Date(acc.pin_locked_until).getTime() <= Date.now()
+      );
+      const nextAttempts = (pinLockExpired ? 0 : acc.pin_failed_attempts) + 1;
       await dbQuery(
         `UPDATE public.staff_memberships
          SET pin_failed_attempts = $1,
@@ -595,7 +632,12 @@ export async function POST(request: Request) {
       mustChangePassword: false,
     });
 
-    const destination = OWNER_ROLES.includes(acc.role) ? "/owner" : "/pos";
+    const destination =
+      acc.role === "warehouse_staff"
+        ? "/owner/inventory"
+        : OWNER_ROLES.includes(acc.role)
+        ? "/owner"
+        : "/pos";
     const response = NextResponse.json({
       data: { role: acc.role, fullName: acc.full_name, destination },
     });

@@ -8,6 +8,8 @@ import {
   getServerSession,
   signSessionToken,
 } from "@/lib/auth/session";
+import { extractClientIp } from "@/lib/auth/rateLimit";
+import { markSessionRevoked } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 const BUSINESS_TYPES = ["retail", "fnb", "service", "wholesale", "hybrid"] as const;
@@ -224,7 +226,36 @@ export async function POST(request: Request) {
         );
       }
 
-      return { businessId, outletId };
+      // Catat active_sessions untuk sesi pertama pasca-onboarding agar muncul di Security Hub & Single-Device Login
+      const ua = request.headers.get("user-agent") || "Unknown Device";
+      const clientIp = extractClientIp(request);
+      const revokedOld = await client.query<{ id: string }>(
+        `UPDATE public.active_sessions
+         SET is_revoked = TRUE
+         WHERE user_id = $1 AND is_revoked = FALSE
+         RETURNING id`,
+        [session.userId]
+      );
+      for (const r of revokedOld.rows) {
+        markSessionRevoked(r.id);
+      }
+      const sesRow = await client.query<{ id: string }>(
+        `INSERT INTO public.active_sessions
+           (business_id, user_id, outlet_id, device_fingerprint, device_name, ip_address, user_agent)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id`,
+        [
+          businessId,
+          session.userId,
+          outletId,
+          `owner-${session.userId.slice(0, 8)}`,
+          ua.slice(0, 60),
+          clientIp,
+          ua,
+        ]
+      );
+
+      return { businessId, outletId, sessionId: sesRow.rows[0]?.id ?? null };
     });
 
     if (!result) {
@@ -241,7 +272,7 @@ export async function POST(request: Request) {
       role: "owner",
       businessId: result.businessId,
       outletId: result.outletId,
-      sessionId: session.sessionId ?? null,
+      sessionId: result.sessionId ?? session.sessionId ?? null,
       isPlatformAdmin: session.isPlatformAdmin === true,
     });
 

@@ -23,14 +23,20 @@ export interface CartItem {
 
 export interface HeldCart {
   id: string;
+  remoteId?: string | null;
+  outletId?: string | null;
   label: string;
   orderType: PosOrderType;
+  customerId?: string | null;
+  customerName?: string | null;
+  tableNumber?: string | null;
   items: CartItem[];
   createdAt: string;
 }
 
 interface PosCartState {
   orderType: PosOrderType;
+  customerId: string | null;
   customerName: string | null;
   voucherCode: string;
   voucherDiscountAmount: number;
@@ -39,6 +45,7 @@ interface PosCartState {
   performanceMode: "full" | "lite";
 
   setOrderType: (type: PosOrderType) => void;
+  setCustomer: (id: string | null, name: string | null) => void;
   setCustomerName: (name: string | null) => void;
   setVoucher: (code: string, discountAmt: number) => void;
   setPerformanceMode: (mode: "full" | "lite") => void;
@@ -46,17 +53,22 @@ interface PosCartState {
   updateQty: (id: string, delta: number) => void;
   setItemDiscount: (id: string, pct: number) => void;
   setItemMeta: (id: string, meta: { kitchenNotes?: string; modifiersTotal?: number; modifiersLabel?: string }) => void;
-  syncItemPrices: (priceMap: Record<string, number>) => void;
+  syncItemPrices: (priceSource: Record<string, number> | ((item: CartItem) => number | undefined)) => void;
   removeItem: (id: string) => void;
   clearCart: () => void;
-  holdCurrentOrder: (label: string) => void;
-  resumeHeldOrder: (holdId: string) => void;
+  holdCurrentOrder: (
+    label: string,
+    meta?: { outletId?: string | null; tableNumber?: string | null; remoteId?: string | null }
+  ) => string | null;
+  attachHeldRemoteId: (localHoldId: string, remoteId: string) => void;
+  resumeHeldOrder: (holdId: string) => HeldCart | null;
 }
 
 export const usePosCartStore = create<PosCartState>()(
   persist(
     (set, get) => ({
       orderType: "retail",
+      customerId: null,
       customerName: null,
       voucherCode: "",
       voucherDiscountAmount: 0,
@@ -65,7 +77,12 @@ export const usePosCartStore = create<PosCartState>()(
       performanceMode: "lite",
 
       setOrderType: (orderType) => set({ orderType }),
-      setCustomerName: (customerName) => set({ customerName }),
+      setCustomer: (customerId, customerName) => set({ customerId, customerName }),
+      setCustomerName: (customerName) =>
+        set((state) => ({
+          customerName,
+          customerId: customerName ? state.customerId : null,
+        })),
       setVoucher: (voucherCode, voucherDiscountAmount) => set({ voucherCode, voucherDiscountAmount }),
       setPerformanceMode: (performanceMode) => set({ performanceMode }),
 
@@ -140,13 +157,17 @@ export const usePosCartStore = create<PosCartState>()(
           ),
         })),
 
-      syncItemPrices: (priceMap) =>
+      syncItemPrices: (priceSource) =>
         set((state) => {
           let changed = false;
           const next = state.items.map((i) => {
-            if (i.variantId || i.unitId) return i;
-            const target = priceMap[i.productId];
-            if (target !== undefined && target !== i.unitPrice) {
+            const target =
+              typeof priceSource === "function"
+                ? priceSource(i)
+                : i.variantId || i.unitId
+                ? undefined
+                : priceSource[i.productId];
+            if (target !== undefined && Number.isFinite(target) && target !== i.unitPrice) {
               changed = true;
               return { ...i, unitPrice: target };
             }
@@ -160,15 +181,28 @@ export const usePosCartStore = create<PosCartState>()(
           items: state.items.filter((i) => i.id !== id),
         })),
 
-      clearCart: () => set({ items: [], voucherCode: "", voucherDiscountAmount: 0, customerName: null }),
+      clearCart: () =>
+        set({
+          items: [],
+          voucherCode: "",
+          voucherDiscountAmount: 0,
+          customerId: null,
+          customerName: null,
+        }),
 
-      holdCurrentOrder: (label) => {
-        const { items, orderType, heldOrders } = get();
-        if (items.length === 0) return;
+      holdCurrentOrder: (label, meta) => {
+        const { items, orderType, heldOrders, customerId, customerName } = get();
+        if (items.length === 0) return null;
+        const holdId = `hold-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const newHold: HeldCart = {
-          id: `hold-${Date.now()}`,
+          id: holdId,
+          remoteId: meta?.remoteId ?? null,
+          outletId: meta?.outletId ?? null,
           label: label || `Antrean #${heldOrders.length + 1}`,
           orderType,
+          customerId,
+          customerName,
+          tableNumber: meta?.tableNumber ?? null,
           items,
           createdAt: new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
         };
@@ -177,18 +211,33 @@ export const usePosCartStore = create<PosCartState>()(
           items: [],
           voucherCode: "",
           voucherDiscountAmount: 0,
+          customerId: null,
+          customerName: null,
         });
+        return holdId;
       },
+
+      attachHeldRemoteId: (localHoldId, remoteId) =>
+        set((state) => ({
+          heldOrders: state.heldOrders.map((h) =>
+            h.id === localHoldId ? { ...h, remoteId } : h
+          ),
+        })),
 
       resumeHeldOrder: (holdId) => {
         const { heldOrders } = get();
         const target = heldOrders.find((h) => h.id === holdId);
-        if (!target) return;
+        if (!target) return null;
         set({
           items: target.items,
           orderType: target.orderType,
+          customerId: target.customerId ?? null,
+          customerName: target.customerName ?? null,
+          voucherCode: "",
+          voucherDiscountAmount: 0,
           heldOrders: heldOrders.filter((h) => h.id !== holdId),
         });
+        return target;
       },
     }),
     {

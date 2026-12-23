@@ -20,19 +20,32 @@ export async function GET(request: Request) {
   const auth = await requireRole(GET_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
+  const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
   const outletId = new URL(request.url).searchParams.get("outletId");
-  const filterOutletId = isUuid(outletId) ? outletId : null;
+  const filterOutletId = canSwitchOutlet
+    ? isUuid(outletId)
+      ? outletId
+      : null
+    : isUuid(session.outletId)
+    ? session.outletId
+    : null;
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
       const [balances, batches, transfers, opnames] = await Promise.all([
         client.query(
-          `SELECT ib.*, p.sku, p.name AS product_name, pv.variant_name, o.name AS outlet_name
+          `SELECT ib.*, p.sku, p.name AS product_name, pv.variant_name, o.name AS outlet_name,
+                  COALESCE(u.short_name, 'pcs') AS unit_short
            FROM public.inventory_balances ib
            JOIN public.products p ON p.id = ib.product_id
            LEFT JOIN public.product_variants pv ON pv.id = ib.variant_id
+           LEFT JOIN public.units u ON u.id = p.base_unit_id
            JOIN public.outlets o ON o.id = ib.outlet_id
-           WHERE ib.business_id = $1 AND ($2::uuid IS NULL OR ib.outlet_id = $2::uuid)
+           WHERE ib.business_id = $1
+             AND p.is_active = TRUE
+             AND p.track_inventory = TRUE
+             AND p.product_type <> 'service'
+             AND ($2::uuid IS NULL OR ib.outlet_id = $2::uuid)
            ORDER BY ib.qty_on_hand ASC, p.name ASC`,
           [session.businessId, filterOutletId]
         ),
@@ -51,11 +64,12 @@ export async function GET(request: Request) {
              COALESCE((
                SELECT jsonb_agg(jsonb_build_object(
                  'id', ti.id, 'product_id', ti.product_id, 'product_name', p.name,
-                 'variant_id', ti.variant_id, 'qty_sent', ti.qty_sent,
+                 'variant_id', ti.variant_id, 'variant_name', pv.variant_name, 'qty_sent', ti.qty_sent,
                  'qty_received', ti.qty_received, 'unit_cost', ti.unit_cost
                ))
                FROM public.stock_transfer_items ti
                JOIN public.products p ON p.id = ti.product_id
+               LEFT JOIN public.product_variants pv ON pv.id = ti.variant_id
                WHERE ti.stock_transfer_id = st.id
              ), '[]'::jsonb) AS items
            FROM public.stock_transfers st
@@ -112,11 +126,18 @@ export async function POST(request: Request) {
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
   const action = body.action;
+  const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
 
   try {
     if (action === "create_transfer") {
       if (!isUuid(body.fromOutletId) || !isUuid(body.toOutletId) || body.fromOutletId === body.toOutletId) {
         return NextResponse.json({ error: "Cabang asal dan tujuan harus berbeda dan valid." }, { status: 400 });
+      }
+      if (!canSwitchOutlet && session.outletId && body.fromOutletId !== session.outletId) {
+        return NextResponse.json(
+          { error: "Staf cabang hanya dapat membuat transfer keluar dari cabangnya sendiri." },
+          { status: 403 }
+        );
       }
       if (!Array.isArray(body.items) || body.items.length === 0) {
         return NextResponse.json({ error: "Minimal 1 item transfer wajib diisi." }, { status: 400 });
@@ -191,6 +212,14 @@ export async function POST(request: Request) {
         if (trf.status === "received" || trf.status === "cancelled") {
           throw { code: "P0001", message: "Transfer sudah final dan tidak dapat diubah." };
         }
+        if (
+          !canSwitchOutlet &&
+          session.outletId &&
+          trf.from_outlet_id !== session.outletId &&
+          trf.to_outlet_id !== session.outletId
+        ) {
+          throw { code: "P0001", message: "Anda tidak memiliki izin atas transfer cabang lain." };
+        }
 
         if (nextStatus === "in_transit") {
           await client.query(
@@ -220,20 +249,31 @@ export async function POST(request: Request) {
                FOR UPDATE`,
               [session.businessId, trf.from_outlet_id, it.product_id, NIL_UUID, it.variant_id]
             );
-            const cost = new Decimal(fromBal.rows[0]?.avg_cost ?? it.unit_cost);
-            if (fromBal.rows[0]) {
-              const afterFrom = new Decimal(fromBal.rows[0].qty_on_hand).minus(qty);
-              await client.query(
-                "UPDATE public.inventory_balances SET qty_on_hand = $1::numeric, negative_stock_flag = ($1::numeric < 0) WHERE id = $2",
-                [afterFrom.toFixed(4), fromBal.rows[0].id]
-              );
-              await client.query(
-                `INSERT INTO public.stock_movements
-                   (business_id, outlet_id, product_id, variant_id, movement_type, qty_change, qty_after, unit_cost, reference_type, reference_id, created_by)
-                 VALUES ($1, $2, $3, $4, 'transfer_out', $5, $6, $7, 'stock_transfer', $8, $9)`,
-                [session.businessId, trf.from_outlet_id, it.product_id, it.variant_id, qty.neg().toFixed(4), afterFrom.toFixed(4), cost.toFixed(4), trf.id, session.userId]
-              );
+            if (!fromBal.rows[0]) {
+              throw {
+                code: "P0001",
+                message: "Cabang pengirim tidak memiliki saldo stok untuk produk/varian ini. Transfer dibatalkan agar tidak menciptakan stok fiktif.",
+              };
             }
+            const curFromQty = new Decimal(fromBal.rows[0].qty_on_hand);
+            if (curFromQty.lt(qty)) {
+              throw {
+                code: "P0001",
+                message: `Stok di cabang pengirim tidak mencukupi (tersedia ${curFromQty.toFixed(2)}, diminta ${qty.toFixed(2)}).`,
+              };
+            }
+            const cost = new Decimal(fromBal.rows[0].avg_cost || it.unit_cost);
+            const afterFrom = curFromQty.minus(qty);
+            await client.query(
+              "UPDATE public.inventory_balances SET qty_on_hand = $1::numeric, negative_stock_flag = ($1::numeric < 0) WHERE id = $2",
+              [afterFrom.toFixed(4), fromBal.rows[0].id]
+            );
+            await client.query(
+              `INSERT INTO public.stock_movements
+                 (business_id, outlet_id, product_id, variant_id, movement_type, qty_change, qty_after, unit_cost, reference_type, reference_id, created_by)
+               VALUES ($1, $2, $3, $4, 'transfer_out', $5, $6, $7, 'stock_transfer', $8, $9)`,
+              [session.businessId, trf.from_outlet_id, it.product_id, it.variant_id, qty.neg().toFixed(4), afterFrom.toFixed(4), cost.toFixed(4), trf.id, session.userId]
+            );
 
             const toBal = await client.query<{ id: string; qty_on_hand: string; avg_cost: string }>(
               `SELECT id, qty_on_hand, avg_cost FROM public.inventory_balances

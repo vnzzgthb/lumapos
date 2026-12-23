@@ -9,6 +9,32 @@ import {
 } from "@/lib/auth/session";
 
 const OWNER_DASHBOARD_ROLES = ["owner", "co_owner_finance"];
+const WAREHOUSE_ALLOWED_PATHS = ["/owner/inventory", "/owner/purchases"];
+const PIN_LOCK_EXEMPT_API_PREFIXES = [
+  "/api/pos/pin",
+  "/api/auth/logout",
+  "/api/auth/me",
+  "/api/health",
+  "/api/receipt/",
+];
+const MUST_CHANGE_EXEMPT_API_PREFIXES = [
+  "/api/auth/change-password",
+  "/api/auth/logout",
+  "/api/auth/me",
+  "/api/health",
+  "/api/receipt/",
+];
+
+function homePathForSession(
+  session: { role: string; businessId?: string | null; isPlatformAdmin?: boolean },
+  demoMode: boolean
+): string {
+  if (session.isPlatformAdmin && !session.businessId) return "/superadmin";
+  if (!session.businessId && !demoMode) return "/onboarding";
+  if (session.role === "warehouse_staff") return "/owner/inventory";
+  if (OWNER_DASHBOARD_ROLES.includes(session.role)) return "/owner";
+  return "/pos";
+}
 
 function clearAuthCookies(response: NextResponse) {
   response.cookies.delete(SESSION_COOKIE_NAME);
@@ -68,14 +94,8 @@ export async function middleware(request: NextRequest) {
       dest.pathname = "/change-password";
     } else if (isPinLocked) {
       dest.pathname = "/pin-lock";
-    } else if (session.isPlatformAdmin && !session.businessId) {
-      dest.pathname = "/superadmin";
-    } else if (!session.businessId && !demoMode) {
-      dest.pathname = "/onboarding";
-    } else if (OWNER_DASHBOARD_ROLES.includes(session.role)) {
-      dest.pathname = "/owner";
     } else {
-      dest.pathname = "/pos";
+      dest.pathname = homePathForSession(session, demoMode);
     }
     return NextResponse.redirect(dest);
   }
@@ -104,64 +124,111 @@ export async function middleware(request: NextRequest) {
         homeUrl.pathname = "/change-password";
       } else if (isPinLocked) {
         homeUrl.pathname = "/pin-lock";
-      } else if (session.isPlatformAdmin && !session.businessId) {
-        homeUrl.pathname = "/superadmin";
-      } else if (!session.businessId && !demoMode) {
-        homeUrl.pathname = "/onboarding";
-      } else if (OWNER_DASHBOARD_ROLES.includes(session.role)) {
-        homeUrl.pathname = "/owner";
       } else {
-        homeUrl.pathname = "/pos";
+        homeUrl.pathname = homePathForSession(session, demoMode);
       }
       return NextResponse.redirect(homeUrl);
     }
   }
 
-  // Wajib ganti password pada login pertama sebelum mengakses halaman lain
-  if (session && session.mustChangePassword && !isChangePasswordRoute && !isApiRoute) {
-    const cpUrl = request.nextUrl.clone();
-    cpUrl.pathname = "/change-password";
-    cpUrl.search = "";
-    return NextResponse.redirect(cpUrl);
-  }
-  if (session && !session.mustChangePassword && isChangePasswordRoute) {
-    const dest = request.nextUrl.clone();
-    dest.search = "";
-    dest.pathname = session.isPlatformAdmin && !session.businessId
-      ? "/superadmin"
-      : !session.businessId && !demoMode
-      ? "/onboarding"
-      : OWNER_DASHBOARD_ROLES.includes(session.role)
-      ? "/owner"
-      : "/pos";
-    return NextResponse.redirect(dest);
+  // Wajib ganti password pada login pertama sebelum mengakses halaman maupun API lain
+  if (session && session.mustChangePassword) {
+    if (isApiRoute) {
+      const allowed = MUST_CHANGE_EXEMPT_API_PREFIXES.some((p) => pathname.startsWith(p));
+      if (!allowed) {
+        return NextResponse.json(
+          { error: "MUST_CHANGE_PASSWORD: Wajib mengganti password awal terlebih dahulu." },
+          { status: 403 }
+        );
+      }
+    } else if (!isChangePasswordRoute) {
+      const cpUrl = request.nextUrl.clone();
+      cpUrl.pathname = "/change-password";
+      cpUrl.search = "";
+      return NextResponse.redirect(cpUrl);
+    }
   }
 
-  // Kunci layar PIN aktif: cegah bypass ke /pos atau /owner sebelum PIN dibuka
-  if (session && isPinLocked && (isOwnerRoute || isPosRoute)) {
-    const pinUrl = request.nextUrl.clone();
-    pinUrl.pathname = "/pin-lock";
-    pinUrl.search = "";
-    return NextResponse.redirect(pinUrl);
+  // Kunci layar PIN aktif: cegah bypass halaman (/owner, /pos, /superadmin) maupun /api/* sebelum PIN dibuka
+  if (session && isPinLocked) {
+    if (isApiRoute) {
+      const allowed = PIN_LOCK_EXEMPT_API_PREFIXES.some((p) => pathname.startsWith(p));
+      if (!allowed) {
+        return NextResponse.json(
+          { error: "PIN_LOCKED: Layar sedang terkunci PIN. Buka kunci terlebih dahulu." },
+          { status: 423 }
+        );
+      }
+    } else if (isOwnerRoute || isPosRoute || isSuperAdminRoute) {
+      const pinUrl = request.nextUrl.clone();
+      pinUrl.pathname = "/pin-lock";
+      pinUrl.search = "";
+      return NextResponse.redirect(pinUrl);
+    }
   }
 
-  if (session && !session.businessId && !demoMode && (isOwnerRoute || isPosRoute)) {
+  // Super Admin tanpa bisnis diarahkan ke /superadmin (bukan /onboarding)
+  if (session && session.isPlatformAdmin && !session.businessId && !demoMode) {
+    if (isOwnerRoute || isPosRoute || isOnboarding) {
+      const saUrl = request.nextUrl.clone();
+      saUrl.pathname = "/superadmin";
+      saUrl.search = "";
+      return NextResponse.redirect(saUrl);
+    }
+  }
+
+  // Pengguna yang belum memiliki usaha diarahkan ke /onboarding
+  if (session && !session.businessId && !session.isPlatformAdmin && !demoMode && (isOwnerRoute || isPosRoute)) {
     const onboardingUrl = request.nextUrl.clone();
     onboardingUrl.pathname = "/onboarding";
     onboardingUrl.search = "";
     return NextResponse.redirect(onboardingUrl);
   }
 
+  // Pengguna yang sudah memiliki usaha tidak perlu mengakses /onboarding lagi
+  if (session && session.businessId && !demoMode && isOnboarding) {
+    const homeUrl = request.nextUrl.clone();
+    homeUrl.pathname = homePathForSession(session, demoMode);
+    homeUrl.search = "";
+    return NextResponse.redirect(homeUrl);
+  }
+
   // Khusus Pemilik Tools (Super Admin)
   if (session && isSuperAdminRoute && !session.isPlatformAdmin) {
     const dest = request.nextUrl.clone();
-    dest.pathname = OWNER_DASHBOARD_ROLES.includes(session.role) ? "/owner" : "/pos";
+    dest.pathname = homePathForSession(session, demoMode);
     dest.search = "";
     return NextResponse.redirect(dest);
   }
 
-  // RBAC Ketat: Pegawai (cashier, outlet_manager, warehouse_staff) DILARANG mengakses Dashboard Utama /owner/*
-  if (session && isOwnerRoute && !OWNER_DASHBOARD_ROLES.includes(session.role)) {
+  // RBAC Ketat: Staf Gudang hanya diizinkan mengakses Inventaris & Pembelian PO
+  if (session && session.role === "warehouse_staff") {
+    const isAllowedWarehouse = WAREHOUSE_ALLOWED_PATHS.some(
+      (p) => pathname === p || pathname.startsWith(`${p}/`)
+    );
+    if ((isOwnerRoute && !isAllowedWarehouse) || isPosRoute) {
+      const invUrl = request.nextUrl.clone();
+      invUrl.pathname = "/owner/inventory";
+      invUrl.search = "";
+      return NextResponse.redirect(invUrl);
+    }
+  }
+
+  // Co-Owner Finance fokus pada panel admin (checkout/shift POS khusus owner, outlet_manager, cashier)
+  if (session && session.role === "co_owner_finance" && isPosRoute) {
+    const ownerUrl = request.nextUrl.clone();
+    ownerUrl.pathname = "/owner";
+    ownerUrl.search = "";
+    return NextResponse.redirect(ownerUrl);
+  }
+
+  // RBAC Ketat: Pegawai kasir / manajer cabang DILARANG mengakses Dashboard Utama /owner/*
+  if (
+    session &&
+    isOwnerRoute &&
+    !OWNER_DASHBOARD_ROLES.includes(session.role) &&
+    session.role !== "warehouse_staff"
+  ) {
     const posUrl = request.nextUrl.clone();
     posUrl.pathname = "/pos";
     posUrl.search = "";

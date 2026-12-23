@@ -4,10 +4,12 @@ import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { ShieldCheck, Lock, Eye, EyeOff, AlertTriangle, LogOut, ArrowRight, ArrowLeft } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
+import { resetTenantSessionScope } from "@/lib/storage/rehydrateStores";
 import { SILKY_EASE } from "@/lib/motion/presets";
 
 export default function ChangePasswordPage() {
   const [mustChange, setMustChange] = useState(true);
+  const [isStaffPinMode, setIsStaffPinMode] = useState(false);
   const [backPath, setBackPath] = useState("/owner");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -20,8 +22,18 @@ export default function ChangePasswordPage() {
     void lumaposApi
       .getMe()
       .then((me) => {
-        setMustChange(Boolean(me.mustChangePassword));
-        setBackPath(["owner", "co_owner_finance"].includes(me.role) ? "/owner" : "/pos");
+        const forceChange = Boolean(me.mustChangePassword);
+        setMustChange(forceChange);
+        setIsStaffPinMode(!forceChange && me.role !== "owner" && !me.isPlatformAdmin);
+        setBackPath(
+          me.isPlatformAdmin && !me.businessId
+            ? "/superadmin"
+            : me.role === "warehouse_staff"
+            ? "/owner/inventory"
+            : ["owner", "co_owner_finance"].includes(me.role)
+            ? "/owner"
+            : "/pos"
+        );
       })
       .catch(() => {});
   }, []);
@@ -30,10 +42,19 @@ export default function ChangePasswordPage() {
     e.preventDefault();
     setErrorMsg(null);
     if (!mustChange && !currentPassword.trim()) {
-      setErrorMsg("Masukkan password / PIN saat ini terlebih dahulu.");
+      setErrorMsg(
+        isStaffPinMode
+          ? "Masukkan PIN 6 digit saat ini terlebih dahulu."
+          : "Masukkan password saat ini terlebih dahulu."
+      );
       return;
     }
-    if (
+    if (isStaffPinMode) {
+      if (!/^\d{6}$/.test(newPassword.trim())) {
+        setErrorMsg("PIN login pegawai baru wajib tepat 6 digit angka.");
+        return;
+      }
+    } else if (
       newPassword.length < 8 ||
       newPassword.length > 72 ||
       !/[A-Za-z]/.test(newPassword) ||
@@ -43,19 +64,19 @@ export default function ChangePasswordPage() {
       return;
     }
     if (newPassword !== confirmPassword) {
-      setErrorMsg("Konfirmasi password tidak cocok.");
+      setErrorMsg(isStaffPinMode ? "Konfirmasi PIN baru tidak cocok." : "Konfirmasi password tidak cocok.");
       return;
     }
 
     setBusy(true);
     try {
       const res = await lumaposApi.changeInitialPassword(
-        newPassword,
+        isStaffPinMode ? newPassword.trim() : newPassword,
         mustChange ? undefined : currentPassword
       );
-      window.location.assign(res.destination || "/onboarding");
+      window.location.assign(res.destination || backPath || "/onboarding");
     } catch (err) {
-      setErrorMsg((err as Error).message || "Gagal memperbarui password.");
+      setErrorMsg((err as Error).message || "Gagal memperbarui kredensial.");
     } finally {
       setBusy(false);
     }
@@ -65,6 +86,7 @@ export default function ChangePasswordPage() {
     try {
       await lumaposApi.logout();
     } finally {
+      resetTenantSessionScope();
       window.location.assign("/login");
     }
   };
@@ -83,12 +105,18 @@ export default function ChangePasswordPage() {
           </div>
           <div>
             <h1 className="text-lg font-bold tracking-tight text-ink-primary">
-              {mustChange ? "Buat Password Pribadi Baru" : "Ganti Password Akun"}
+              {mustChange
+                ? "Buat Password Pribadi Baru"
+                : isStaffPinMode
+                ? "Ganti PIN Login (6 Digit)"
+                : "Ganti Password Akun"}
             </h1>
             <p className="text-xs text-ink-secondary">
               {mustChange
                 ? "Wajib pada login pertama demi privasi & keamanan akun usaha Anda"
-                : "Masukkan password / PIN saat ini sebelum menyimpan password baru"}
+                : isStaffPinMode
+                ? "Masukkan PIN 6 digit saat ini sebelum menyimpan PIN baru"
+                : "Masukkan password saat ini sebelum menyimpan password baru"}
             </p>
           </div>
         </div>
@@ -104,22 +132,26 @@ export default function ChangePasswordPage() {
           {!mustChange && (
             <div>
               <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                Password / PIN Saat Ini
+                {isStaffPinMode ? "PIN 6 Digit Saat Ini" : "Password Saat Ini"}
               </label>
               <input
                 type={showPass ? "text" : "password"}
                 required
+                inputMode={isStaffPinMode ? "numeric" : undefined}
+                maxLength={isStaffPinMode ? 6 : 72}
                 autoComplete="current-password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Masukkan password atau PIN 6 digit saat ini"
+                placeholder={isStaffPinMode ? "Masukkan 6 digit PIN saat ini" : "Masukkan password saat ini"}
                 className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs font-medium text-ink-primary focus:border-accent-violet focus:outline-none"
               />
             </div>
           )}
           <div>
             <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-              Password Baru (Min. 8 karakter, huruf &amp; angka)
+              {isStaffPinMode
+                ? "PIN Baru (Tepat 6 digit angka)"
+                : "Password Baru (Min. 8 karakter, huruf & angka)"}
             </label>
             <div className="relative">
               <Lock
@@ -129,18 +161,21 @@ export default function ChangePasswordPage() {
               <input
                 type={showPass ? "text" : "password"}
                 required
-                minLength={8}
-                maxLength={72}
+                inputMode={isStaffPinMode ? "numeric" : undefined}
+                minLength={isStaffPinMode ? 6 : 8}
+                maxLength={isStaffPinMode ? 6 : 72}
                 autoComplete="new-password"
                 value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Contoh: KopiMaju2026!"
+                onChange={(e) =>
+                  setNewPassword(isStaffPinMode ? e.target.value.replace(/\D/g, "").slice(0, 6) : e.target.value)
+                }
+                placeholder={isStaffPinMode ? "Contoh: 654321" : "Contoh: KopiMaju2026!"}
                 className="h-11 w-full rounded-control border border-pastel-lilac bg-white pl-10 pr-10 text-xs font-medium text-ink-primary focus:border-accent-violet focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => setShowPass((v) => !v)}
-                aria-label={showPass ? "Sembunyikan password" : "Lihat password"}
+                aria-label={showPass ? "Sembunyikan sandi" : "Lihat sandi"}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
               >
                 {showPass ? (
@@ -154,17 +189,20 @@ export default function ChangePasswordPage() {
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-              Ulangi Password Baru
+              {isStaffPinMode ? "Ulangi PIN Baru" : "Ulangi Password Baru"}
             </label>
             <input
               type={showPass ? "text" : "password"}
               required
-              minLength={8}
-              maxLength={72}
+              inputMode={isStaffPinMode ? "numeric" : undefined}
+              minLength={isStaffPinMode ? 6 : 8}
+              maxLength={isStaffPinMode ? 6 : 72}
               autoComplete="new-password"
               value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Ketik ulang password baru"
+              onChange={(e) =>
+                setConfirmPassword(isStaffPinMode ? e.target.value.replace(/\D/g, "").slice(0, 6) : e.target.value)
+              }
+              placeholder={isStaffPinMode ? "Ketik ulang 6 digit PIN baru" : "Ketik ulang password baru"}
               className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs font-medium text-ink-primary focus:border-accent-violet focus:outline-none"
             />
           </div>
@@ -174,7 +212,13 @@ export default function ChangePasswordPage() {
             disabled={busy}
             className="cta-pastel-gradient flex h-11 w-full items-center justify-center gap-2 rounded-control text-xs font-bold shadow-bento disabled:opacity-60"
           >
-            <span>{busy ? "Menyimpan..." : "Simpan Password & Lanjutkan"}</span>
+            <span>
+              {busy
+                ? "Menyimpan..."
+                : isStaffPinMode
+                ? "Simpan PIN Baru & Lanjutkan"
+                : "Simpan Password & Lanjutkan"}
+            </span>
             <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
           </button>
           {!mustChange && (

@@ -33,9 +33,18 @@ export function NumericInput({
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target.value;
-    const cleaned = allowDecimal
-      ? input.replace(/[^0-9.]/g, "").replace(/(\..*)\./g, "$1")
-      : input.replace(/\D/g, "");
+    let cleaned: string;
+    if (allowDecimal) {
+      // Dukung koma desimal Indonesia ("1,5" -> "1.5") dan pastikan maksimal 1 titik desimal
+      const normalized = input.replace(/,/g, ".").replace(/[^0-9.]/g, "");
+      const firstDot = normalized.indexOf(".");
+      cleaned =
+        firstDot === -1
+          ? normalized
+          : normalized.slice(0, firstDot + 1) + normalized.slice(firstDot + 1).replace(/\./g, "");
+    } else {
+      cleaned = input.replace(/\D/g, "");
+    }
     const stripped =
       cleaned.length > 1 && cleaned.startsWith("0") && !cleaned.startsWith("0.")
         ? cleaned.replace(/^0+/, "") || "0"

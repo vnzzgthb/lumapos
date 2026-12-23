@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   BookOpenCheck,
   Percent,
+  AlertTriangle,
 } from "lucide-react";
 import { computeSakEmkmStatements, useFinanceStore } from "@/stores/useFinanceStore";
 import { lumaposApi } from "@/lib/api/client";
@@ -94,6 +95,12 @@ interface LiveFinanceForReport {
 interface LiveOverviewForReport {
   balance_series?: { date: string; revenue: string | number; gross_profit: string | number }[];
   category_breakdown?: { category_name: string; amount: string | number }[];
+  abc_products?: {
+    id: string;
+    name: string;
+    qty_sold: string | number;
+    revenue: string | number;
+  }[];
   watchlist_products?: {
     top_selling?: {
       id: string;
@@ -183,16 +190,56 @@ interface LiveCrmForReport {
   }[];
 }
 
+function toWibDate(iso?: string | null): string {
+  if (!iso) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return String(iso).slice(0, 10);
+  return parsed.toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+}
+
+function toWibDateTime(iso?: string | null): string {
+  if (!iso) return "-";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return String(iso).slice(0, 16).replace("T", " ");
+  const datePart = parsed.toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+  const timePart = parsed.toLocaleTimeString("en-GB", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `${datePart} ${timePart}`;
+}
+
 export default function OwnerReportsPage() {
-  const { journals: demoJournals, taxEntityType, priorYtdGrossRevenue } = useFinanceStore();
+  const {
+    journals: demoJournals,
+    accounts: demoAccounts,
+    payables: demoPayables,
+    taxEntityType,
+    priorYtdGrossRevenue,
+  } = useFinanceStore();
   const { demoMode, me } = useOwnerSession();
   const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
 
   const [groupFilter, setGroupFilter] = useState<ReportGroup>("Semua");
   const [selectedReport, setSelectedReport] = useState<ReportCatalogEntry>(REPORT_CATALOG_23[17]); // Default #18 Laba Rugi
+  const [exportError, setExportError] = useState<string | null>(null);
 
-  const currentMonth = startDate ? startDate.slice(0, 7) : new Date().toISOString().slice(0, 7);
+  const currentMonth = startDate
+    ? startDate.slice(0, 7)
+    : new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }).slice(0, 7);
   const canQueryLive = !demoMode && Boolean(me?.businessId);
+
+  const inSelectedRange = (iso?: string | null): boolean => {
+    if (!iso) return true;
+    const d = toWibDate(iso);
+    if (!d) return true;
+    if (startDate && d < startDate) return false;
+    if (endDate && d > endDate) return false;
+    return true;
+  };
 
   const accountingQuery = useQuery({
     queryKey: ["owner-accounting", startDate, endDate, selectedOutletId],
@@ -273,6 +320,33 @@ export default function OwnerReportsPage() {
     ? "Periode Simulasi • Seluruh Cabang"
     : `Periode ${startDate} s/d ${endDate} • ${selectedOutletId ? "Filter Cabang Aktif" : "Seluruh Cabang"}`;
 
+  const activeQueryError = canQueryLive
+    ? (accountingQuery.isError
+        ? (accountingQuery.error as Error)?.message
+        : null) ||
+      ([5, 22].includes(selectedReport.no) && financeQuery.isError
+        ? (financeQuery.error as Error)?.message
+        : null) ||
+      ([1, 2, 3, 4].includes(selectedReport.no) && overviewQuery.isError
+        ? (overviewQuery.error as Error)?.message
+        : null) ||
+      ([8, 9, 10, 11].includes(selectedReport.no) && inventoryQuery.isError
+        ? (inventoryQuery.error as Error)?.message
+        : null) ||
+      (selectedReport.no === 12 && purchasesQuery.isError
+        ? (purchasesQuery.error as Error)?.message
+        : null) ||
+      ([6, 13].includes(selectedReport.no) && staffQuery.isError
+        ? (staffQuery.error as Error)?.message
+        : null) ||
+      (selectedReport.no === 14 && securityQuery.isError
+        ? (securityQuery.error as Error)?.message
+        : null) ||
+      (selectedReport.no === 7 && crmQuery.isError
+        ? (crmQuery.error as Error)?.message
+        : null)
+    : null;
+
   const buildActiveExportPayload = (): ExportTablePayload => {
     const title = `#${selectedReport.no} ${selectedReport.title}`;
 
@@ -283,20 +357,27 @@ export default function OwnerReportsPage() {
           subtitle: `${periodSubtitle} • Ringkasan Penjualan & Margin`,
           headers: ["Indikator Penjualan", "Keterangan", "Nilai (Rp)"],
           numericColumns: [2],
+          skipAutoTotal: true,
           rows: [
             ["Penjualan Bruto (Gross Sales)", "CoA 4101 — Total penjualan sebelum potongan", st.pnl.grossSales],
-            ["Diskon & Voucher Penjualan", "CoA 4102 — Pengurang penjualan", -Math.abs(st.pnl.salesDiscounts)],
-            ["Retur & Void Penjualan", "CoA 4103 — Pengembalian dana / pembatalan", -Math.abs(st.pnl.salesReturns)],
+            ["Diskon & Voucher Penjualan", "CoA 4102 — Pengurang penjualan", -st.pnl.salesDiscounts],
+            ["Retur & Void Penjualan", "CoA 4103 — Pengembalian dana / pembatalan", -st.pnl.salesReturns],
             ["Penjualan Bersih (Net Sales)", "Omzet bersih yang diakui", st.pnl.netSales],
-            ["Harga Pokok Penjualan (HPP)", "CoA 5101 — Modal bahan/produk terjual", -Math.abs(st.pnl.cogs)],
+            ["Harga Pokok Penjualan (HPP)", "CoA 5101 — Modal bahan/produk terjual", -st.pnl.cogs],
             ["Laba Kotor (Gross Profit)", `Margin Kotor ${st.pnl.gpmPct}%`, st.pnl.grossProfit],
-            ["Total Biaya Operasional (OPEX)", "CoA 6101–6108", -Math.abs(st.pnl.totalOpex)],
+            ["Total Biaya Operasional (OPEX)", "CoA 6101–6108", -st.pnl.totalOpex],
             ["Laba Bersih (Net Profit)", `Margin Bersih ${st.pnl.npmPct}%`, st.pnl.netProfit],
           ],
         };
 
       case 2: {
-        const series = overviewQuery.data?.balance_series ?? [];
+        const series = demoMode
+          ? [
+              { date: toWibDate(new Date(Date.now() - 2 * 86_400_000).toISOString()), revenue: 2150000, gross_profit: 1180000 },
+              { date: toWibDate(new Date(Date.now() - 86_400_000).toISOString()), revenue: 2680000, gross_profit: 1475000 },
+              { date: toWibDate(new Date().toISOString()), revenue: st.pnl.netSales || 3120000, gross_profit: st.pnl.grossProfit || 1720000 },
+            ]
+          : overviewQuery.data?.balance_series ?? [];
         return {
           title,
           subtitle: `${periodSubtitle} • Tren Harian`,
@@ -306,22 +387,31 @@ export default function OwnerReportsPage() {
             const rev = Number(s.revenue ?? 0);
             const gp = Number(s.gross_profit ?? 0);
             const pct = rev > 0 ? `${((gp / rev) * 100).toFixed(1)}%` : "0%";
-            return [String(s.date).slice(0, 10), rev, gp, pct];
+            return [toWibDate(String(s.date)), rev, gp, pct];
           }),
         };
       }
 
       case 3: {
-        const topSelling = overviewQuery.data?.watchlist_products?.top_selling ?? [];
-        const totalRev = topSelling.reduce((s, p) => s.plus(p.revenue ?? 0), new Decimal(0));
+        const abcSource = demoMode
+          ? [
+              { id: "d-1", name: "Kopi Susu Gula Aren", qty_sold: 145, revenue: 3625000 },
+              { id: "d-2", name: "Croissant Butter Premium", qty_sold: 64, revenue: 1792000 },
+              { id: "d-3", name: "Matcha Oat Latte", qty_sold: 42, revenue: 1344000 },
+              { id: "d-4", name: "Air Mineral 600ml", qty_sold: 55, revenue: 440000 },
+            ]
+          : overviewQuery.data?.abc_products ??
+            overviewQuery.data?.watchlist_products?.top_selling ??
+            [];
+        const totalRev = abcSource.reduce((s, p) => s.plus(p.revenue ?? 0), new Decimal(0));
         let runningRev = new Decimal(0);
         const gpmRatio = new Decimal(st.pnl.gpmPct).div(100);
         return {
           title,
-          subtitle: `${periodSubtitle} • Analisis ABC`,
+          subtitle: `${periodSubtitle} • Analisis ABC (${abcSource.length} produk)`,
           headers: ["Produk", "Kelas ABC", "Qty Terjual", "Omzet (Rp)", "Laba Kotor Est. (Rp)"],
           numericColumns: [2, 3, 4],
-          rows: topSelling.map((p) => {
+          rows: abcSource.map((p) => {
             const rev = new Decimal(p.revenue ?? 0);
             runningRev = runningRev.plus(rev);
             const share = totalRev.gt(0) ? runningRev.div(totalRev).toNumber() : 1;
@@ -339,7 +429,13 @@ export default function OwnerReportsPage() {
       }
 
       case 4: {
-        const cats = overviewQuery.data?.category_breakdown ?? [];
+        const cats = demoMode
+          ? [
+              { category_name: "Minuman Signature", amount: 4969000 },
+              { category_name: "Pastry & Bakery", amount: 1792000 },
+              { category_name: "Retail & Kemasan", amount: 440000 },
+            ]
+          : overviewQuery.data?.category_breakdown ?? [];
         const total = cats.reduce((s, c) => s.plus(c.amount ?? 0), new Decimal(0));
         return {
           title,
@@ -355,7 +451,17 @@ export default function OwnerReportsPage() {
       }
 
       case 5: {
-        const accs = financeQuery.data?.accounts ?? [];
+        const accs = demoMode
+          ? demoAccounts.map((a) => ({
+              id: a.id,
+              name: a.name,
+              account_type: a.accountType,
+              coa_code: a.coaCode,
+              mdr_rate_pct: a.mdrRatePct,
+              mdr_min_amount: 0,
+              current_balance: a.currentBalance,
+            }))
+          : financeQuery.data?.accounts ?? [];
         return {
           title,
           subtitle: `${periodSubtitle} • Akun Pembayaran & Aturan MDR`,
@@ -376,7 +482,22 @@ export default function OwnerReportsPage() {
       }
 
       case 6: {
-        const members = staffQuery.data?.staffMemberships ?? [];
+        const members = demoMode
+          ? [
+              {
+                full_name: "Rina Kartika",
+                email: "rina@demo.local",
+                outlet_name: "Cabang Pusat",
+                role: "cashier",
+                shifts_this_month: 22,
+                base_salary: 2800000,
+                accrued_commission: 350000,
+                auto_shortage_deduction: 0,
+                auto_late_deduction: 25000,
+                manual_deductions: 0,
+              },
+            ]
+          : staffQuery.data?.staffMemberships ?? [];
         return {
           title,
           subtitle: `${periodSubtitle} • Rekap Staf & Payroll (${currentMonth})`,
@@ -394,14 +515,26 @@ export default function OwnerReportsPage() {
               Number(m.shifts_this_month ?? 0),
               Number(m.base_salary ?? 0),
               Number(m.accrued_commission ?? 0),
-              -Math.abs(ded),
+              -ded,
             ];
           }),
         };
       }
 
       case 7: {
-        const vouchers = crmQuery.data?.vouchers ?? [];
+        const vouchers = demoMode
+          ? [
+              {
+                id: "v-1",
+                code: "HEMAT10",
+                name: "Promo Member 10%",
+                discount_type: "percentage",
+                discount_value: 10,
+                usage_count: 18,
+                is_active: true,
+              },
+            ]
+          : crmQuery.data?.vouchers ?? [];
         return {
           title,
           subtitle: `${periodSubtitle} • Total Diskon Periode: ${formatIDR(st.pnl.salesDiscounts)}`,
@@ -422,12 +555,18 @@ export default function OwnerReportsPage() {
       }
 
       case 8: {
-        const balances = inventoryQuery.data?.balances ?? [];
+        const balances = demoMode
+          ? [
+              { sku: "KOP-001", product_name: "Biji Kopi Arabika 1kg", variant_name: null, outlet_name: "Cabang Pusat", qty_on_hand: 14, reorder_point: 5, avg_cost: 165000 },
+              { sku: "SUS-001", product_name: "Susu UHT Full Cream 1L", variant_name: null, outlet_name: "Cabang Pusat", qty_on_hand: 8, reorder_point: 10, avg_cost: 19500 },
+            ]
+          : inventoryQuery.data?.balances ?? [];
         return {
           title,
           subtitle: `${periodSubtitle} • Saldo Stok Gudang`,
           headers: ["SKU", "Produk", "Cabang", "Qty Stok", "Qty ROP", "HPP Rata-Rata (Rp)"],
           numericColumns: [3, 4, 5],
+          skipAutoTotal: true,
           rows: balances.map((b) => [
             b.sku,
             b.variant_name ? `${b.product_name} (${b.variant_name})` : b.product_name,
@@ -440,7 +579,12 @@ export default function OwnerReportsPage() {
       }
 
       case 9: {
-        const balances = inventoryQuery.data?.balances ?? [];
+        const balances = demoMode
+          ? [
+              { sku: "KOP-001", product_name: "Biji Kopi Arabika 1kg", variant_name: null, outlet_name: "Cabang Pusat", qty_on_hand: 14, avg_cost: 165000 },
+              { sku: "SUS-001", product_name: "Susu UHT Full Cream 1L", variant_name: null, outlet_name: "Cabang Pusat", qty_on_hand: 8, avg_cost: 19500 },
+            ]
+          : inventoryQuery.data?.balances ?? [];
         let grandTotal = new Decimal(0);
         const rows: (string | number)[][] = balances.map((b) => {
           const qty = new Decimal(b.qty_on_hand ?? 0);
@@ -464,15 +608,20 @@ export default function OwnerReportsPage() {
           subtitle: `${periodSubtitle} • Valuasi HPP Moving Average`,
           headers: ["SKU", "Produk", "Cabang", "Qty Stok", "HPP Satuan (Rp)", "Total Nilai (Rp)"],
           numericColumns: [3, 4, 5],
+          skipAutoTotal: true,
           rows,
         };
       }
 
       case 10: {
-        const critical = (inventoryQuery.data?.balances ?? []).filter(
-          (b) => Number(b.qty_on_hand ?? 0) <= Number(b.reorder_point ?? 0)
-        );
-        const batches = (inventoryQuery.data?.batches ?? []).filter((bt) => Boolean(bt.expiry_date));
+        const critical = demoMode
+          ? [{ product_name: "Susu UHT Full Cream 1L", outlet_name: "Cabang Pusat", qty_on_hand: 8, reorder_point: 10 }]
+          : (inventoryQuery.data?.balances ?? []).filter(
+              (b) => Number(b.qty_on_hand ?? 0) <= Number(b.reorder_point ?? 0)
+            );
+        const batches = demoMode
+          ? []
+          : (inventoryQuery.data?.batches ?? []).filter((bt) => Boolean(bt.expiry_date));
         const rows: (string | number)[][] = [
           ...critical.map((b) => [
             b.product_name,
@@ -485,7 +634,7 @@ export default function OwnerReportsPage() {
             `${bt.product_name} (${bt.batch_no || "Batch"})`,
             bt.outlet_name,
             Number(bt.remaining_qty ?? 0),
-            `Exp: ${String(bt.expiry_date).slice(0, 10)}`,
+            `Exp: ${toWibDate(bt.expiry_date)}`,
             "Pantau Kedaluwarsa",
           ]),
         ];
@@ -499,7 +648,18 @@ export default function OwnerReportsPage() {
       }
 
       case 11: {
-        const opnames = inventoryQuery.data?.opnames ?? [];
+        const opnames = demoMode
+          ? [
+              {
+                opname_number: "OPN-DEMO-001",
+                created_at: new Date().toISOString(),
+                outlet_name: "Cabang Pusat",
+                items: [{}, {}],
+                total_variance_value: -39000,
+                status: "posted",
+              },
+            ]
+          : (inventoryQuery.data?.opnames ?? []).filter((o) => inSelectedRange(o.created_at));
         return {
           title,
           subtitle: `${periodSubtitle} • Riwayat Stock Opname`,
@@ -507,7 +667,7 @@ export default function OwnerReportsPage() {
           numericColumns: [3, 4],
           rows: opnames.map((o) => [
             o.opname_number,
-            String(o.created_at).slice(0, 10),
+            toWibDate(o.created_at),
             o.outlet_name,
             Array.isArray(o.items) ? o.items.length : 0,
             Number(o.total_variance_value ?? 0),
@@ -517,7 +677,19 @@ export default function OwnerReportsPage() {
       }
 
       case 12: {
-        const pos = purchasesQuery.data?.purchaseOrders ?? [];
+        const pos = demoMode
+          ? [
+              {
+                po_number: "PO-202612-019",
+                created_at: new Date().toISOString(),
+                supplier_name: "PT Distribusi Bahan Kafe Nusantara",
+                outlet_name: "Cabang Pusat",
+                payment_type: "credit_ap",
+                status: "received",
+                total_amount: 2396000,
+              },
+            ]
+          : (purchasesQuery.data?.purchaseOrders ?? []).filter((po) => inSelectedRange(po.created_at));
         return {
           title,
           subtitle: `${periodSubtitle} • Rekap Purchase Order Supplier`,
@@ -525,7 +697,7 @@ export default function OwnerReportsPage() {
           numericColumns: [6],
           rows: pos.map((po) => [
             po.po_number,
-            String(po.created_at).slice(0, 10),
+            toWibDate(po.created_at),
             po.supplier_name,
             po.outlet_name,
             po.payment_type,
@@ -536,14 +708,26 @@ export default function OwnerReportsPage() {
       }
 
       case 13: {
-        const shifts = staffQuery.data?.shiftLogs ?? [];
+        const shifts = demoMode
+          ? [
+              {
+                opened_at: new Date().toISOString(),
+                cashier_name: "Rina Kartika",
+                outlet_name: "Cabang Pusat",
+                opening_cash: 500000,
+                expected_cash: 2450000,
+                actual_cash: 2450000,
+                cash_variance: 0,
+              },
+            ]
+          : (staffQuery.data?.shiftLogs ?? []).filter((s) => inSelectedRange(s.opened_at));
         return {
           title,
           subtitle: `${periodSubtitle} • Rekap Shift & Selisih Laci Kas`,
           headers: ["Waktu Buka", "Kasir", "Cabang", "Modal Awal (Rp)", "Ekspektasi (Rp)", "Kas Fisik (Rp)", "Selisih (Rp)"],
           numericColumns: [3, 4, 5, 6],
           rows: shifts.map((s) => [
-            String(s.opened_at).slice(0, 16).replace("T", " "),
+            toWibDateTime(s.opened_at),
             s.cashier_name,
             s.outlet_name || "Cabang",
             Number(s.opening_cash ?? 0),
@@ -555,11 +739,25 @@ export default function OwnerReportsPage() {
       }
 
       case 14: {
-        const approvals = securityQuery.data?.approvals ?? [];
-        const cancels = securityQuery.data?.cartCancellations ?? [];
+        const approvals = demoMode
+          ? []
+          : (securityQuery.data?.approvals ?? []).filter((a) => inSelectedRange(a.created_at));
+        const cancels = demoMode
+          ? [
+              {
+                created_at: new Date().toISOString(),
+                cancel_type: "item_removed",
+                outlet_name: "Cabang Pusat",
+                cashier_name: "Rina Kartika",
+                product_name_snapshot: "Kopi Susu Gula Aren",
+                cancelled_qty: 1,
+                cancelled_value: 25000,
+              },
+            ]
+          : (securityQuery.data?.cartCancellations ?? []).filter((c) => inSelectedRange(c.created_at));
         const rows: (string | number)[][] = [
           ...approvals.map((a) => [
-            String(a.created_at).slice(0, 16).replace("T", " "),
+            toWibDateTime(a.created_at),
             `Approval: ${a.request_type}`,
             a.outlet_name || "Cabang",
             a.requested_by_name || "Kasir",
@@ -567,7 +765,7 @@ export default function OwnerReportsPage() {
             Number(a.payload?.amount ?? a.payload?.net_amount ?? 0),
           ]),
           ...cancels.map((c) => [
-            String(c.created_at).slice(0, 16).replace("T", " "),
+            toWibDateTime(c.created_at),
             `Hapus Keranjang (${c.cancel_type})`,
             c.outlet_name || "Cabang",
             c.cashier_name || "Kasir",
@@ -597,7 +795,7 @@ export default function OwnerReportsPage() {
         for (const je of liveJournals) {
           for (const ln of je.lines ?? []) {
             rows.push([
-              String(je.entry_date).slice(0, 10),
+              toWibDate(je.entry_date),
               je.entry_number,
               je.description,
               ln.accountCode,
@@ -633,6 +831,7 @@ export default function OwnerReportsPage() {
           subtitle: `${periodSubtitle} • Ringkasan Buku Besar per Akun CoA`,
           headers: ["Kode CoA", "Nama Akun", "Jumlah Baris", "Total Debit (Rp)", "Total Kredit (Rp)", "Saldo Akhir (Rp)"],
           numericColumns: [2, 3, 4, 5],
+          skipAutoTotal: true,
           rows: active.map((r) => [
             r.code,
             r.name,
@@ -654,6 +853,7 @@ export default function OwnerReportsPage() {
           subtitle: `${periodSubtitle} • Neraca Saldo (${st.isJournalBalanced ? "SEIMBANG" : "SELISIH"})`,
           headers: ["Kode CoA", "Nama Akun", "Kategori", "Total Debit (Rp)", "Total Kredit (Rp)", "Saldo Akhir (Rp)"],
           numericColumns: [3, 4, 5],
+          skipAutoTotal: true,
           rows: [
             ...sourceRows.map((r) => [r.code, r.name, r.category, r.totalDebit, r.totalCredit, r.endingBalance]),
             ["TOTAL", "Verifikasi Keseimbangan Debit = Kredit", "-", st.tbTotalDebit, st.tbTotalCredit, st.tbTotalDebit - st.tbTotalCredit],
@@ -680,6 +880,7 @@ export default function OwnerReportsPage() {
           subtitle: `${periodSubtitle} • Laporan Laba Rugi (SAK EMKM)`,
           headers: ["Kode CoA", "Nama Akun Laba Rugi", "Kategori", "Saldo (Rp)"],
           numericColumns: [3],
+          skipAutoTotal: true,
           rows: [
             ...pnlRows.map((r) => [
               r.code,
@@ -687,7 +888,7 @@ export default function OwnerReportsPage() {
               r.category,
               r.category === "revenue" || r.category === "other_revenue"
                 ? r.endingBalance
-                : -Math.abs(r.endingBalance),
+                : -r.endingBalance,
             ]),
             ["TOTAL", "Laba Kotor (Gross Profit)", `GPM ${st.pnl.gpmPct}%`, st.pnl.grossProfit],
             ["TOTAL", "Laba Bersih (Net Profit)", `NPM ${st.pnl.npmPct}%`, st.pnl.netProfit],
@@ -701,9 +902,10 @@ export default function OwnerReportsPage() {
           subtitle: `${periodSubtitle} • Laporan Arus Kas (SAK EMKM)`,
           headers: ["Aktivitas Arus Kas", "Keterangan", "Nilai (Rp)"],
           numericColumns: [2],
+          skipAutoTotal: true,
           rows: [
             ["Arus Kas Masuk Operasional", "Penerimaan penjualan tunai/non-tunai & pajak keluaran", st.cashFlow.operatingIn],
-            ["Arus Kas Keluar Operasional", "Pembayaran beban operasional (non-penyusutan)", -Math.abs(st.cashFlow.operatingOut)],
+            ["Arus Kas Keluar Operasional", "Pembayaran beban operasional (non-penyusutan)", -st.cashFlow.operatingOut],
             ["Arus Kas Neto Aktivitas Operasional", "Masuk - Keluar Operasional", st.cashFlow.netOperating],
             ["Arus Kas Aktivitas Investasi", "Pembelian aset tetap / peralatan usaha", st.cashFlow.netInvesting],
             ["Arus Kas Aktivitas Pendanaan", "Pengambilan pribadi pemilik (Prive)", st.cashFlow.netFinancing],
@@ -717,13 +919,14 @@ export default function OwnerReportsPage() {
           subtitle: `${periodSubtitle} • Neraca Kumulatif s/d ${endDate} (${st.balanceSheet.isBalanced ? "SEIMBANG" : "SELISIH"})`,
           headers: ["Kelompok Neraca", "Pos Akun", "Saldo (Rp)"],
           numericColumns: [2],
+          skipAutoTotal: true,
           rows: [
             ["ASET LANCAR", "Kas & Bank (1101–1103)", st.balanceSheet.cashAndBank],
             ["ASET LANCAR", "Piutang Settlement QRIS/EDC/Ojol (1104)", st.balanceSheet.settlementReceivable],
             ["ASET LANCAR", "Piutang Pelanggan / Kasbon (1105)", st.balanceSheet.customerReceivable],
             ["ASET LANCAR", "Persediaan Barang & Bahan (1201)", st.balanceSheet.inventory],
             ["ASET TETAP", "Aset Tetap Bruto (1301)", st.balanceSheet.fixedAssetsGross],
-            ["ASET TETAP", "Akumulasi Penyusutan (1309)", -Math.abs(st.balanceSheet.accumDep)],
+            ["ASET TETAP", "Akumulasi Penyusutan (1309)", -st.balanceSheet.accumDep],
             ["TOTAL ASET", "Total Aset Lancar + Aset Tetap Neto", st.balanceSheet.totalAssets],
             ["KEWAJIBAN", "Hutang Supplier (2101)", st.balanceSheet.apSupplier],
             ["KEWAJIBAN", "Hutang Pajak PPN/PB1 & PPh (2102, 2104)", st.balanceSheet.taxPayable],
@@ -732,7 +935,7 @@ export default function OwnerReportsPage() {
             ["EKUITAS", "Modal Disetor Pemilik (3101)", st.balanceSheet.paidInCapital],
             ["EKUITAS", "Laba Ditahan (3103)", st.balanceSheet.retainedEarnings],
             ["EKUITAS", "Laba Bersih Periode Berjalan", st.balanceSheet.currentNetProfit],
-            ["EKUITAS", "Prive Pemilik (3102)", -Math.abs(st.balanceSheet.prive)],
+            ["EKUITAS", "Prive Pemilik (3102)", -st.balanceSheet.prive],
             ["TOTAL KEWAJIBAN + EKUITAS", "Verifikasi Neraca", st.balanceSheet.totalLiabilitiesAndEquity],
           ],
         };
@@ -743,19 +946,28 @@ export default function OwnerReportsPage() {
           subtitle: `${periodSubtitle} • Laporan Perubahan Modal (SAK EMKM)`,
           headers: ["Komponen Ekuitas", "Keterangan", "Nilai (Rp)"],
           numericColumns: [2],
+          skipAutoTotal: true,
           rows: [
             ["Modal Disetor (CoA 3101)", "Modal awal & tambahan setoran pemilik", st.balanceSheet.paidInCapital],
             ["Laba Ditahan (CoA 3103)", "Akumulasi laba periode sebelumnya", st.balanceSheet.retainedEarnings],
             ["(+) Laba Bersih Periode Berjalan", `Periode ${startDate} s/d ${endDate}`, st.balanceSheet.currentNetProfit],
-            ["(-) Prive Pemilik (CoA 3102)", "Pengambilan dana pribadi pemilik", -Math.abs(st.balanceSheet.prive)],
+            ["(-) Prive Pemilik (CoA 3102)", "Pengambilan dana pribadi pemilik", -st.balanceSheet.prive],
             ["(=) Modal Akhir Pemilik", "Total Ekuitas Akhir", st.balanceSheet.endingEquity],
           ],
         };
 
       case 22: {
-        const liveLedgers = (financeQuery.data?.apArLedgers ?? []).filter((l) =>
-          new Decimal(l.remaining_amount ?? 0).gt(0)
-        );
+        const liveLedgers = demoMode
+          ? demoPayables.map((p) => ({
+              id: p.id,
+              ledger_type: "ap_supplier" as const,
+              party_name: `${p.supplierName} (${p.poNumber})`,
+              remaining_amount: Math.max(0, p.originalAmount - p.paidAmount),
+              due_date: p.dueDate,
+            }))
+          : (financeQuery.data?.apArLedgers ?? []).filter((l) =>
+              new Decimal(l.remaining_amount ?? 0).gt(0)
+            );
         return {
           title,
           subtitle: periodSubtitle,
@@ -767,7 +979,7 @@ export default function OwnerReportsPage() {
               ? Math.max(
                   0,
                   Math.floor(
-                    (Date.now() - new Date(`${String(l.due_date).slice(0, 10)}T00:00:00`).getTime()) /
+                    (Date.now() - new Date(`${toWibDate(l.due_date)}T00:00:00+07:00`).getTime()) /
                       86_400_000
                   )
                 )
@@ -792,6 +1004,7 @@ export default function OwnerReportsPage() {
           subtitle: `${periodSubtitle} • Rekap Pajak UMKM PP No. 55/2022`,
           headers: ["Komponen Pajak", "Status WP", "Nilai Dasar (Rp)", "Pajak Terutang (Rp)"],
           numericColumns: [2, 3],
+          skipAutoTotal: true,
           rows: [
             [
               "Omzet Bruto Kumulatif YTD",
@@ -852,19 +1065,51 @@ export default function OwnerReportsPage() {
   };
 
   const handleExportPdf = async () => {
+    setExportError(null);
     const payload = buildActiveExportPayload();
-    const res = await fetch("/api/exports/pdf", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) return;
-    const html = await res.text();
-    const win = window.open("", "_blank");
-    if (win) {
-      win.document.open();
-      win.document.write(html);
-      win.document.close();
+    try {
+      const res = await fetch("/api/exports/pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        setExportError(errJson?.error || "Gagal menyiapkan dokumen cetak PDF.");
+        return;
+      }
+      const html = await res.text();
+      // Cetak via hidden iframe agar tidak pernah diblokir popup blocker browser setelah await fetch()
+      const iframe = document.createElement("iframe");
+      iframe.style.position = "fixed";
+      iframe.style.right = "0";
+      iframe.style.bottom = "0";
+      iframe.style.width = "0";
+      iframe.style.height = "0";
+      iframe.style.border = "0";
+      document.body.appendChild(iframe);
+      const cleanup = () => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      };
+      iframe.onload = () => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } finally {
+          window.setTimeout(cleanup, 2000);
+        }
+      };
+      const doc = iframe.contentDocument;
+      if (doc) {
+        doc.open();
+        doc.write(html);
+        doc.close();
+      } else {
+        cleanup();
+        setExportError("Browser tidak mendukung cetak iframe; silakan coba ekspor Excel/CSV.");
+      }
+    } catch {
+      setExportError("Koneksi terputus saat merender dokumen PDF.");
     }
   };
 
@@ -987,6 +1232,25 @@ export default function OwnerReportsPage() {
               </button>
             </div>
           </div>
+
+          {/* Error Alert jika API/Ekspor Gagal */}
+          {(activeQueryError || exportError) && (
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-3.5 py-2.5 text-xs font-semibold text-semantic-down">
+              <span className="inline-flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
+                <span>{exportError || `Gagal memuat data laporan: ${activeQueryError}`}</span>
+              </span>
+              {exportError && (
+                <button
+                  type="button"
+                  onClick={() => setExportError(null)}
+                  className="text-[11px] underline"
+                >
+                  Tutup
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Live Data Preview Table */}
           <div className="mt-4 min-h-0 flex-1 overflow-auto">

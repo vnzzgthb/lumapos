@@ -95,6 +95,9 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
     try {
       await lumaposApi.lockShiftPinScreen();
       router.push("/pin-lock");
+    } catch {
+      // Tetap arahkan ke halaman PIN atau biarkan sesi validasi di server
+      router.push("/pin-lock");
     } finally {
       setBusyAction(false);
     }
@@ -139,7 +142,7 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
                 const badgeCount =
                   item.href === "/pos/kds"
                     ? (ops?.orders ?? []).filter((o) => {
-                        if (o.status === "voided" || !o.kds_status || o.kds_status === "served") {
+                        if (o.status !== "completed" || !o.kds_status || o.kds_status === "served") {
                           return false;
                         }
                         const isKitchenChan = ["dine_in", "takeaway", "ojol", "delivery"].includes(

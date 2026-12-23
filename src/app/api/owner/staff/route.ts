@@ -14,6 +14,7 @@ import {
 } from "@/lib/api/routeHelpers";
 
 const GET_ROLES = ["owner", "co_owner_finance", "outlet_manager"] as const;
+const POST_ROLES = ["owner", "co_owner_finance", "outlet_manager"] as const;
 const INVITE_ROLES = ["owner", "outlet_manager"] as const;
 const ALL_STAFF_ROLES: readonly StaffRole[] = [
   "owner",
@@ -32,16 +33,23 @@ export async function GET(request: Request) {
   const searchParams = new URL(request.url).searchParams;
   const rawMonth = searchParams.get("month") ?? "";
   const rawOutletId = searchParams.get("outletId");
-  const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
-  const now = new Date();
-  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const periodMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth;
+  const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
+  const filterOutletId = canSwitchOutlet
+    ? isUuid(rawOutletId)
+      ? rawOutletId
+      : null
+    : isUuid(session.outletId)
+    ? session.outletId
+    : null;
+  const wibToday = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+  const defaultMonth = wibToday.slice(0, 7);
+  const periodMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonth) ? rawMonth : defaultMonth;
   const monthStart = `${periodMonth}-01`;
 
   try {
     const [data, tenantAccess] = await Promise.all([
       withUserDbContext(session.userId, async (client) => {
-        const [bizRes, outlets, memberships, invitations, shiftLogs, payrollAdjustments] =
+        const [bizRes, outlets, memberships, invitations, shiftLogs, monthShifts, payrollAdjustments] =
           await Promise.all([
             client.query<{ id: string; name: string; store_code: string | null }>(
               `SELECT id, name, store_code FROM public.businesses WHERE id = $1 LIMIT 1`,
@@ -177,6 +185,16 @@ export async function GET(request: Request) {
                LIMIT 50`,
               [session.businessId, filterOutletId]
             ),
+            // Seluruh shift di bulan payroll (tanpa LIMIT 50) agar potongan telat akurat
+            client.query<{ outlet_id: string; cashier_id: string; opened_at: string | Date }>(
+              `SELECT cs.outlet_id, cs.cashier_id, cs.opened_at
+               FROM public.cashier_shifts cs
+               WHERE cs.business_id = $1
+                 AND ($2::uuid IS NULL OR cs.outlet_id = $2::uuid)
+                 AND cs.opened_at >= (($3::date)::timestamp AT TIME ZONE 'Asia/Jakarta')
+                 AND cs.opened_at < ((($3::date + INTERVAL '1 month'))::timestamp AT TIME ZONE 'Asia/Jakarta')`,
+              [session.businessId, filterOutletId, monthStart]
+            ),
             client.query(
               `SELECT pa.id, pa.staff_membership_id, pa.user_id, pa.period_month,
                       pa.adjustment_type, pa.amount, pa.reason, pa.created_at,
@@ -216,27 +234,35 @@ export async function GET(request: Request) {
           minute: "2-digit",
           hour12: false,
         });
-        const computeLateMinutes = (outletId: string, openedAt: string): { lateMin: number; penalty: number } => {
+        const computeLateMinutes = (
+          outletId: string,
+          openedAt: string | Date
+        ): { lateMin: number; penalty: number } => {
           const rule = outletRuleMap.get(outletId);
           if (!rule) return { lateMin: 0, penalty: 0 };
-          const parts = jakartaFmt.format(new Date(openedAt)).split(":").map(Number);
+          const d = openedAt instanceof Date ? openedAt : new Date(openedAt);
+          if (Number.isNaN(d.getTime())) return { lateMin: 0, penalty: 0 };
+          const parts = jakartaFmt.format(d).split(":").map(Number);
           const openMin = (parts[0] || 0) * 60 + (parts[1] || 0);
           const diff = openMin - (rule.startMin + rule.tolerance);
           return diff > 0 ? { lateMin: diff, penalty: rule.penalty } : { lateMin: 0, penalty: 0 };
         };
 
         const lateByUser = new Map<string, { count: number; penalty: Decimal }>();
-        const enrichedShiftLogs = (shiftLogs.rows as Record<string, unknown>[]).map((sh) => {
-          const openedAt = String(sh.opened_at ?? "");
-          const outletId = String(sh.outlet_id ?? "");
-          const cashierId = String(sh.cashier_id ?? "");
-          const { lateMin, penalty } = computeLateMinutes(outletId, openedAt);
-          if (lateMin > 0 && openedAt.slice(0, 7) === periodMonth) {
-            const cur = lateByUser.get(cashierId) ?? { count: 0, penalty: new Decimal(0) };
+        for (const ms of monthShifts.rows) {
+          const { lateMin, penalty } = computeLateMinutes(ms.outlet_id, ms.opened_at);
+          if (lateMin > 0) {
+            const cur = lateByUser.get(ms.cashier_id) ?? { count: 0, penalty: new Decimal(0) };
             cur.count += 1;
             cur.penalty = cur.penalty.plus(penalty);
-            lateByUser.set(cashierId, cur);
+            lateByUser.set(ms.cashier_id, cur);
           }
+        }
+
+        const enrichedShiftLogs = (shiftLogs.rows as Record<string, unknown>[]).map((sh) => {
+          const openedAt = (sh.opened_at ?? "") as string | Date;
+          const outletId = String(sh.outlet_id ?? "");
+          const { lateMin } = computeLateMinutes(outletId, openedAt);
           return { ...sh, late_minutes: lateMin };
         });
 
@@ -277,7 +303,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const auth = await requireRole(INVITE_ROLES);
+  const auth = await requireRole(POST_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
 
@@ -380,21 +406,33 @@ export async function POST(request: Request) {
           [mem.id, session.businessId]
         );
 
-        // 3. Jika user tidak punya riwayat transaksi/shift & tidak terdaftar di usaha lain, hapus permanen;
-        //    jika punya riwayat, arsipkan email agar username lama bebas dipakai lagi tanpa merusak FK riwayat.
-        const refCheck = await client.query<{ has_refs: boolean }>(
+        // 3. Hapus active_sessions milik user ini lalu coba hard-delete app_users via SAVEPOINT;
+        //    jika masih terikat FK riwayat apa pun (23503) atau usaha lain, arsipkan email agar username bebas dipakai lagi.
+        await client.query(
+          "DELETE FROM public.active_sessions WHERE business_id = $1 AND user_id = $2",
+          [session.businessId, mem.user_id]
+        );
+        const refCheck = await client.query<{ has_other: boolean }>(
           `SELECT (
              EXISTS (SELECT 1 FROM public.staff_memberships WHERE user_id = $1)
              OR EXISTS (SELECT 1 FROM public.businesses WHERE owner_user_id = $1)
-             OR EXISTS (SELECT 1 FROM public.orders WHERE cashier_id = $1)
-             OR EXISTS (SELECT 1 FROM public.cashier_shifts WHERE cashier_id = $1)
-             OR EXISTS (SELECT 1 FROM public.journal_entries WHERE created_by = $1)
-           ) AS has_refs`,
+           ) AS has_other`,
           [mem.user_id]
         );
-        if (!refCheck.rows[0]?.has_refs) {
-          await client.query("DELETE FROM public.app_users WHERE id = $1", [mem.user_id]);
-        } else {
+        let hardDeleted = false;
+        if (!refCheck.rows[0]?.has_other) {
+          await client.query("SAVEPOINT sp_delete_staff_user");
+          try {
+            await client.query("DELETE FROM public.app_users WHERE id = $1", [mem.user_id]);
+            await client.query("RELEASE SAVEPOINT sp_delete_staff_user");
+            hardDeleted = true;
+          } catch (delErr) {
+            await client.query("ROLLBACK TO SAVEPOINT sp_delete_staff_user");
+            const pgCode = (delErr as { code?: string })?.code;
+            if (pgCode !== "23503") throw delErr;
+          }
+        }
+        if (!hardDeleted && !refCheck.rows[0]?.has_other) {
           await client.query(
             `UPDATE public.app_users
              SET email = $1, password_hash = NULL, updated_at = NOW()
@@ -645,6 +683,9 @@ export async function POST(request: Request) {
     }
 
     if (body.action === "invite_staff") {
+      if (!INVITE_ROLES.includes(session.role as (typeof INVITE_ROLES)[number])) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
       const email = strField(body.email, 160).toLowerCase();
       const role = body.role as StaffRole;
       const maxDiscountPct = parseDecimal(body.maxDiscountPct ?? 5, { max: new Decimal(100) });
@@ -661,13 +702,13 @@ export async function POST(request: Request) {
       const tenantQuota = await checkTenantAccessByBusinessId(session.businessId);
       const data = await withUserDbContext(session.userId, async (client) => {
         const countRes = await client.query<{ cnt: number }>(
-          "SELECT COUNT(*)::int AS cnt FROM public.outlets WHERE business_id = $1 AND is_active = TRUE",
+          "SELECT COUNT(*)::int AS cnt FROM public.staff_memberships WHERE business_id = $1 AND is_active = TRUE AND role <> 'owner'",
           [session.businessId]
         );
-        if ((countRes.rows[0]?.cnt ?? 0) >= tenantQuota.maxOutlets) {
+        if ((countRes.rows[0]?.cnt ?? 0) >= tenantQuota.maxStaff) {
           throw {
             code: "P0001",
-            message: `Kuota cabang paket Anda (${tenantQuota.maxOutlets} cabang) telah tercapai. Hubungi Admin untuk upgrade.`,
+            message: `Kuota akun pegawai paket Anda (${tenantQuota.maxStaff} akun) telah tercapai. Hubungi Admin untuk upgrade.`,
           };
         }
         const res = await client.query(
@@ -703,7 +744,7 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const auth = await requireRole(INVITE_ROLES);
+  const auth = await requireRole(POST_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
 
@@ -711,7 +752,34 @@ export async function PATCH(request: Request) {
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
   try {
+    if (body.action === "toggle_shift_variance_waive") {
+      if (session.role !== "owner" && session.role !== "co_owner_finance") {
+        return NextResponse.json(
+          { error: "Hanya Owner/Finance yang dapat membebaskan potongan selisih kas." },
+          { status: 403 }
+        );
+      }
+      if (!isUuid(body.shiftId) || typeof body.waived !== "boolean") {
+        return NextResponse.json({ error: "shiftId dan waived (boolean) wajib valid." }, { status: 400 });
+      }
+      const updated = await withUserDbContext(session.userId, async (client) => {
+        const res = await client.query(
+          `UPDATE public.cashier_shifts
+           SET variance_waived = $1
+           WHERE id = $2 AND business_id = $3
+           RETURNING id, cash_variance, variance_waived`,
+          [body.waived, body.shiftId, session.businessId]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (!updated) return NextResponse.json({ error: "Shift tidak ditemukan." }, { status: 404 });
+      return NextResponse.json({ data: updated });
+    }
+
     if (body.action === "revoke_invitation") {
+      if (!INVITE_ROLES.includes(session.role as (typeof INVITE_ROLES)[number])) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
       if (!isUuid(body.invitationId)) {
         return NextResponse.json({ error: "invitationId valid wajib diisi." }, { status: 400 });
       }
@@ -752,22 +820,19 @@ export async function PATCH(request: Request) {
            WHERE id = $2`,
           [newPassword, session.userId]
         );
-        const res = await client.query(
-          `UPDATE public.staff_memberships
-           SET pin_hash = crypt($1, gen_salt('bf', 10)),
-               pin_failed_attempts = 0,
-               pin_locked_until = NULL,
-               updated_at = NOW()
-           WHERE user_id = $2 AND business_id = $3 AND role = 'owner'
-           RETURNING id`,
-          [newPassword, session.userId, session.businessId]
+        // Perbarui HANYA app_users.password_hash; jangan timpa staff_memberships.pin_hash (PIN 6 digit /pin-lock)
+        const res = await client.query<{ id: string }>(
+          `SELECT id FROM public.staff_memberships
+           WHERE user_id = $1 AND business_id = $2 AND role = 'owner'
+           LIMIT 1`,
+          [session.userId, session.businessId]
         );
         if (res.rows[0]) {
           await client.query(
             `INSERT INTO public.audit_logs
                (business_id, actor_id, actor_role, action, entity_name, entity_id, new_data)
-             VALUES ($1, $2, $3, 'OWNER_PASSWORD_UPDATED', 'staff_memberships', $4, '{"password_updated":true}'::jsonb)`,
-            [session.businessId, session.userId, session.role, res.rows[0].id]
+             VALUES ($1, $2, $3, 'OWNER_PASSWORD_UPDATED', 'app_users', $4, '{"password_updated":true}'::jsonb)`,
+            [session.businessId, session.userId, session.role, session.userId]
           );
         }
         return res.rows[0] ?? null;
@@ -815,26 +880,55 @@ export async function PATCH(request: Request) {
       if (!isUuid(body.membershipId) || typeof body.isActive !== "boolean") {
         return NextResponse.json({ error: "membershipId dan isActive wajib valid." }, { status: 400 });
       }
+      const tenantQuota = await checkTenantAccessByBusinessId(session.businessId);
       const updated = await withUserDbContext(session.userId, async (client) => {
-        const check = await client.query<{ user_id: string }>(
-          "SELECT user_id FROM public.staff_memberships WHERE id = $1 AND business_id = $2",
+        const check = await client.query<{ user_id: string; role: string; is_active: boolean }>(
+          "SELECT user_id, role::text AS role, is_active FROM public.staff_memberships WHERE id = $1 AND business_id = $2 FOR UPDATE",
           [body.membershipId, session.businessId]
         );
         if (!check.rows[0]) return null;
         if (check.rows[0].user_id === session.userId && !body.isActive) {
           throw { code: "P0001", message: "Owner tidak dapat menonaktifkan akun sendiri." };
         }
+        // Cegah bypass kuota maxStaff saat mengaktifkan kembali akun yang sebelumnya dinonaktifkan
+        if (body.isActive && !check.rows[0].is_active && check.rows[0].role !== "owner") {
+          const staffCnt = await client.query<{ cnt: number }>(
+            `SELECT COUNT(*)::int AS cnt FROM public.staff_memberships
+             WHERE business_id = $1 AND is_active = TRUE AND role <> 'owner'`,
+            [session.businessId]
+          );
+          if ((staffCnt.rows[0]?.cnt ?? 0) >= tenantQuota.maxStaff) {
+            throw {
+              code: "P0001",
+              message: `Kuota staf aktif paket Anda (${tenantQuota.maxStaff} staf) telah penuh. Nonaktifkan staf lain atau upgrade paket.`,
+            };
+          }
+        }
         const res = await client.query(
           `UPDATE public.staff_memberships
-           SET is_active = $1
+           SET is_active = $1, updated_at = NOW()
            WHERE id = $2 AND business_id = $3
            RETURNING id, user_id, role, is_active`,
           [body.isActive, body.membershipId, session.businessId]
         );
-        return res.rows[0];
+        let revokedIds: string[] = [];
+        if (!body.isActive) {
+          const rev = await client.query<{ id: string }>(
+            `UPDATE public.active_sessions
+             SET is_revoked = TRUE, revoked_by = $1, revoked_at = NOW()
+             WHERE user_id = $2 AND business_id = $3 AND is_revoked = FALSE
+             RETURNING id`,
+            [session.userId, check.rows[0].user_id, session.businessId]
+          );
+          revokedIds = rev.rows.map((r) => r.id);
+        }
+        return { row: res.rows[0], revokedIds };
       });
       if (!updated) return NextResponse.json({ error: "Staf tidak ditemukan." }, { status: 404 });
-      return NextResponse.json({ data: updated });
+      for (const sid of updated.revokedIds) {
+        markSessionRevoked(sid);
+      }
+      return NextResponse.json({ data: updated.row });
     }
 
     if (body.action === "update_outlet_profile") {
@@ -890,6 +984,26 @@ export async function PATCH(request: Request) {
       );
       const latePenaltyAmount =
         parseDecimal(body.latePenaltyAmount ?? 0) ?? new Decimal(0);
+      const geofenceEnabled =
+        typeof body.geofenceEnabled === "boolean" ? body.geofenceEnabled : null;
+      const geofenceLat =
+        body.geofenceLat !== undefined && body.geofenceLat !== null && body.geofenceLat !== ""
+          ? Number(body.geofenceLat)
+          : null;
+      const geofenceLng =
+        body.geofenceLng !== undefined && body.geofenceLng !== null && body.geofenceLng !== ""
+          ? Number(body.geofenceLng)
+          : null;
+      const geofenceRadiusM =
+        body.geofenceRadiusM !== undefined && body.geofenceRadiusM !== null && body.geofenceRadiusM !== ""
+          ? Math.max(20, Math.round(Number(body.geofenceRadiusM) || 100))
+          : null;
+      if (
+        (geofenceLat !== null && (!Number.isFinite(geofenceLat) || geofenceLat < -90 || geofenceLat > 90)) ||
+        (geofenceLng !== null && (!Number.isFinite(geofenceLng) || geofenceLng < -180 || geofenceLng > 180))
+      ) {
+        return NextResponse.json({ error: "Koordinat GPS cabang (Lat/Lng) tidak valid." }, { status: 400 });
+      }
 
       const updated = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
@@ -908,11 +1022,16 @@ export async function PATCH(request: Request) {
                shift_start_time = $12,
                late_tolerance_minutes = $13,
                late_penalty_amount = $14,
+               geofence_enabled = COALESCE($15, geofence_enabled),
+               geofence_lat = COALESCE($16, geofence_lat),
+               geofence_lng = COALESCE($17, geofence_lng),
+               geofence_radius_m = COALESCE($18, geofence_radius_m),
                updated_at = NOW()
-           WHERE id = $15 AND business_id = $16
+           WHERE id = $19 AND business_id = $20
            RETURNING id, name, code, phone, address, receipt_footer, google_review_url,
                      qris_image_path, receipt_logo_path, tax_rate, tax_inclusive, service_charge_rate,
-                     enabled_modes, shift_start_time, late_tolerance_minutes, late_penalty_amount`,
+                     enabled_modes, shift_start_time, late_tolerance_minutes, late_penalty_amount,
+                     geofence_enabled, geofence_lat, geofence_lng, geofence_radius_m`,
           [
             name,
             phone,
@@ -928,6 +1047,10 @@ export async function PATCH(request: Request) {
             shiftStartTime,
             lateToleranceMinutes,
             latePenaltyAmount.toFixed(2),
+            geofenceEnabled,
+            geofenceLat,
+            geofenceLng,
+            geofenceRadiusM,
             body.outletId,
             session.businessId,
           ]
@@ -949,27 +1072,6 @@ export async function PATCH(request: Request) {
         return res.rows[0] ?? null;
       });
       if (!updated) return NextResponse.json({ error: "Cabang tidak ditemukan." }, { status: 404 });
-      return NextResponse.json({ data: updated });
-    }
-
-    if (body.action === "toggle_shift_variance_waive") {
-      if (session.role !== "owner" && session.role !== "co_owner_finance") {
-        return NextResponse.json({ error: "Hanya Owner/Finance yang dapat membebaskan potongan selisih kas." }, { status: 403 });
-      }
-      if (!isUuid(body.shiftId) || typeof body.waived !== "boolean") {
-        return NextResponse.json({ error: "shiftId dan waived (boolean) wajib valid." }, { status: 400 });
-      }
-      const updated = await withUserDbContext(session.userId, async (client) => {
-        const res = await client.query(
-          `UPDATE public.cashier_shifts
-           SET variance_waived = $1
-           WHERE id = $2 AND business_id = $3
-           RETURNING id, cash_variance, variance_waived`,
-          [body.waived, body.shiftId, session.businessId]
-        );
-        return res.rows[0] ?? null;
-      });
-      if (!updated) return NextResponse.json({ error: "Shift tidak ditemukan." }, { status: 404 });
       return NextResponse.json({ data: updated });
     }
 

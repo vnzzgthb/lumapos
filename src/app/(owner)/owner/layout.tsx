@@ -86,10 +86,16 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
   const [loggingOut, setLoggingOut] = useState(false);
   const [liveToast, setLiveToast] = useState<LiveOwnerAlert | null>(null);
 
+  const isWarehouseStaff = me?.role === "warehouse_staff";
+  const canOpenPos = demoMode || me?.role === "owner";
+  const visibleNavItems = isWarehouseStaff
+    ? OWNER_NAV_ITEMS.filter((i) => i.href === "/owner/inventory" || i.href === "/owner/purchases")
+    : OWNER_NAV_ITEMS;
+
   const staffQuery = useQuery({
     queryKey: ["owner-staff"],
     queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
-    enabled: !demoMode && Boolean(me?.businessId),
+    enabled: !demoMode && Boolean(me?.businessId) && !isWarehouseStaff,
   });
 
   const securityQuery = useQuery({
@@ -98,7 +104,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
       lumaposApi.getOwnerSecurity() as Promise<{
         approvals: { id: string; status: string }[];
       }>,
-    enabled: !demoMode && Boolean(me?.businessId),
+    enabled: !demoMode && Boolean(me?.businessId) && !isWarehouseStaff,
   });
 
   const handleApprovalNotification = useCallback((payload: Record<string, unknown>) => {
@@ -150,7 +156,9 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
 
   const userDisplayName = me?.fullName || "Pemilik Usaha";
   const userRoleLabel =
-    me?.role === "co_owner_finance"
+    me?.role === "warehouse_staff"
+      ? "Staf Gudang • Inventaris"
+      : me?.role === "co_owner_finance"
       ? "Co-Owner Finance • Admin"
       : "Admin Utama (Owner)";
   const userInitials =
@@ -172,15 +180,15 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
   };
 
   const applyPresetRange = (days: number | "month") => {
+    const fmtWib = (d: Date) =>
+      new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(d);
     const now = new Date();
-    const end = now.toISOString().slice(0, 10);
+    const end = fmtWib(now);
     if (days === "month") {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
+      const start = `${end.slice(0, 7)}-01`;
       setDateRange(start, end);
     } else {
-      const start = new Date(now.getTime() - (days - 1) * 86_400_000)
-        .toISOString()
-        .slice(0, 10);
+      const start = fmtWib(new Date(now.getTime() - (days - 1) * 86_400_000));
       setDateRange(start, end);
     }
     setDateOpen(false);
@@ -252,17 +260,19 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                 </div>
                 <span className="text-base font-bold tracking-tight text-ink-primary">LumaPOS</span>
               </Link>
-              <Link
-                href="/pos"
-                className="cta-pastel-gradient inline-flex h-8 items-center gap-1 rounded-full px-3 text-[11px] font-bold md:hidden"
-              >
-                <span>Kasir POS</span>
-                <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
-              </Link>
+              {canOpenPos && (
+                <Link
+                  href="/pos"
+                  className="cta-pastel-gradient inline-flex h-8 items-center gap-1 rounded-full px-3 text-[11px] font-bold md:hidden"
+                >
+                  <span>Kasir POS</span>
+                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+                </Link>
+              )}
             </div>
 
             <nav className="flex gap-1 overflow-x-auto pb-1.5 md:flex-col md:overflow-visible md:pb-0">
-              {OWNER_NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive =
                   item.href === "/owner"
@@ -302,30 +312,32 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
           </div>
 
           <div className="mt-4 hidden flex-col gap-3 md:flex">
-            <div className="rounded-card border border-white/90 bg-white/80 p-4 shadow-bento">
-              <div className="mb-2 flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-periwinkle/35 text-accent-periwinkle">
-                <Clock className="h-4 w-4" strokeWidth={1.75} />
-              </div>
-              <p className="text-xs font-bold text-ink-primary">Operasional POS Live</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
-                {outletCount} cabang aktif • {pendingApprovals} approval menunggu.
-              </p>
-              <Link
-                href="/pos"
-                className="cta-pastel-gradient mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-control text-xs font-semibold"
-              >
-                <span>Buka Panel Kasir</span>
-                <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
-              </Link>
-              {me?.isPlatformAdmin && (
+            {canOpenPos && (
+              <div className="rounded-card border border-white/90 bg-white/80 p-4 shadow-bento">
+                <div className="mb-2 flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-periwinkle/35 text-accent-periwinkle">
+                  <Clock className="h-4 w-4" strokeWidth={1.75} />
+                </div>
+                <p className="text-xs font-bold text-ink-primary">Operasional POS Live</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
+                  {outletCount} cabang aktif • {pendingApprovals} approval menunggu.
+                </p>
                 <Link
-                  href="/superadmin"
-                  className="mt-2 flex h-8 w-full items-center justify-center rounded-control border border-pastel-lavender bg-pastel-lilac/40 text-[11px] font-bold text-accent-violet transition hover:bg-pastel-lilac/70"
+                  href="/pos"
+                  className="cta-pastel-gradient mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-control text-xs font-semibold"
                 >
-                  Super Admin Whitelist
+                  <span>Buka Panel Kasir</span>
+                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
                 </Link>
-              )}
-            </div>
+                {me?.isPlatformAdmin && (
+                  <Link
+                    href="/superadmin"
+                    className="mt-2 flex h-8 w-full items-center justify-center rounded-control border border-pastel-lavender bg-pastel-lilac/40 text-[11px] font-bold text-accent-violet transition hover:bg-pastel-lilac/70"
+                  >
+                    Super Admin Whitelist
+                  </Link>
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-2 rounded-2xl border border-white/80 bg-white/70 px-3 py-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -543,7 +555,11 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                         <input
                           type="date"
                           value={startDate}
-                          onChange={(e) => setDateRange(e.target.value, endDate)}
+                          onChange={(e) => {
+                            const nextStart = e.target.value;
+                            if (!nextStart) return;
+                            setDateRange(nextStart, nextStart > endDate ? nextStart : endDate);
+                          }}
                           className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2 text-xs tabular-nums"
                         />
                       </div>
@@ -552,7 +568,11 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                         <input
                           type="date"
                           value={endDate}
-                          onChange={(e) => setDateRange(startDate, e.target.value)}
+                          onChange={(e) => {
+                            const nextEnd = e.target.value;
+                            if (!nextEnd) return;
+                            setDateRange(nextEnd < startDate ? nextEnd : startDate, nextEnd);
+                          }}
                           className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2 text-xs tabular-nums"
                         />
                       </div>
@@ -597,7 +617,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
           <main className="flex-1 p-3.5 sm:p-4">{children}</main>
         </div>
       </div>
-      <OwnerAiAssistant demoMode={demoMode} />
+      {!isWarehouseStaff && <OwnerAiAssistant demoMode={demoMode} />}
     </div>
   );
 }

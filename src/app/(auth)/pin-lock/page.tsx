@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { LockKeyhole, Delete, LogOut } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
+import { resetTenantSessionScope } from "@/lib/storage/rehydrateStores";
 import { useAdminStore } from "@/stores/useAdminStore";
 import { SILKY_EASE } from "@/lib/motion/presets";
 import { isDemoPreviewEnabled } from "@/lib/utils";
@@ -42,12 +43,19 @@ export default function PinLockPage() {
     try {
       await lumaposApi.logout();
     } finally {
+      resetTenantSessionScope();
       window.location.assign("/login");
     }
   };
 
   const destinationAfterUnlock =
-    me?.role === "owner" || me?.role === "co_owner_finance" ? "/owner" : "/pos";
+    me?.isPlatformAdmin && !me?.businessId
+      ? "/superadmin"
+      : me?.role === "warehouse_staff"
+      ? "/owner/inventory"
+      : me?.role === "owner" || me?.role === "co_owner_finance"
+      ? "/owner"
+      : "/pos";
 
   const handleDigit = async (digit: string) => {
     if (pin.length >= 6 || busy) return;

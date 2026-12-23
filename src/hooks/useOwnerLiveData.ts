@@ -20,9 +20,8 @@ interface OwnerFilterState {
 }
 
 function defaultRange() {
-  const now = new Date();
-  const end = now.toISOString().slice(0, 10);
-  const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
+  const end = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+  const start = `${end.slice(0, 7)}-01`;
   return { start, end };
 }
 
@@ -33,7 +32,8 @@ export const useOwnerFilterStore = create<OwnerFilterState>((set) => {
     startDate: initial.start,
     endDate: initial.end,
     setSelectedOutletId: (selectedOutletId) => set({ selectedOutletId }),
-    setDateRange: (startDate, endDate) => set({ startDate, endDate }),
+    setDateRange: (startDate, endDate) =>
+      set(startDate <= endDate ? { startDate, endDate } : { startDate: endDate, endDate: startDate }),
   };
 });
 
@@ -52,6 +52,8 @@ export interface LiveOutletRow {
   service_charge_rate: string | number;
   enabled_modes: string[];
   geofence_enabled: boolean;
+  geofence_lat?: number | null;
+  geofence_lng?: number | null;
   geofence_radius_m: number;
   shift_start_time?: string | null;
   late_tolerance_minutes?: number | null;
@@ -262,7 +264,9 @@ export function computeLiveSakEmkmStatements(
   const dbTax = live?.pph_final_umkm_estimate;
   const taxEntityType = overrideTaxType ?? dbTax?.tax_entity_type ?? "individual";
   const dbYtd = new Decimal(dbTax?.ytd_gross_revenue ?? grossSales);
-  const ytdGrossRevenue = Decimal.max(dbYtd, new Decimal(extraPriorYtd).plus(grossSales));
+  const safeExtraPrior = Decimal.max(0, new Decimal(Number.isFinite(extraPriorYtd) ? extraPriorYtd : 0));
+  // Tambahkan omzet eksternal YTD sebelumnya di atas YTD LumaPOS agar tidak diabaikan
+  const ytdGrossRevenue = dbYtd.plus(safeExtraPrior);
   const taxablePeriodRevenue =
     taxEntityType === "individual"
       ? Decimal.min(grossSales, Decimal.max(0, ytdGrossRevenue.minus(500_000_000)))

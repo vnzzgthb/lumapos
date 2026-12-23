@@ -3,7 +3,7 @@
 import { use } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { AlertCircle, CheckCircle2, Printer, Star, Sparkles } from "lucide-react";
+import { AlertCircle, CheckCircle2, Clock, Printer, Star, Sparkles, XCircle } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
 import { formatIDR, isDemoPreviewEnabled } from "@/lib/utils";
 import { SILKY_EASE } from "@/lib/motion/presets";
@@ -68,8 +68,11 @@ export default function PublicReceiptPage({
         discount: 8800,
         serviceCharge: 0,
         tax: 7920,
+        rounding: 0,
         netTotal: 87100,
         method: "QRIS",
+        status: "completed",
+        isKasbon: false,
         footer: "Terima kasih telah mendukung UMKM lokal!",
         reviewUrl: "",
       }
@@ -94,11 +97,14 @@ export default function PublicReceiptPage({
         discount: Number(live.discount_amount),
         serviceCharge: Number(live.service_charge_amount ?? 0),
         tax: Number(live.tax_amount),
+        rounding: Number((live as { rounding_amount?: number | string }).rounding_amount ?? 0),
         netTotal: Number(live.net_amount),
         method:
           (live.payments ?? []).length > 0
             ? (live.payments ?? []).map((p) => p.method.toUpperCase()).join(" + ")
             : "CASH",
+        status: String((live as { status?: string }).status ?? "completed"),
+        isKasbon: (live.payments ?? []).some((p) => p.method.toLowerCase() === "kasbon"),
         footer: live.outlet?.footer ?? "Terima kasih telah berbelanja!",
         reviewUrl: live.outlet?.google_review_url || "",
       };
@@ -120,10 +126,22 @@ export default function PublicReceiptPage({
             {receipt.outletAddress && (
               <p className="mt-0.5 text-xs text-ink-secondary">{receipt.outletAddress}</p>
             )}
-            <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-semantic-upBg px-3 py-1 text-xs font-bold text-semantic-up">
-              <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
-              <span>Pembayaran Lunas ({receipt.method})</span>
-            </div>
+            {receipt.status === "voided" ? (
+              <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-semantic-downBg px-3 py-1 text-xs font-bold text-semantic-down">
+                <XCircle className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>Transaksi Dibatalkan (VOID)</span>
+              </div>
+            ) : receipt.isKasbon ? (
+              <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-semantic-warnBg px-3 py-1 text-xs font-bold text-semantic-warn">
+                <Clock className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>Belum Lunas — Piutang ({receipt.method})</span>
+              </div>
+            ) : (
+              <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-semantic-upBg px-3 py-1 text-xs font-bold text-semantic-up">
+                <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>Pembayaran Lunas ({receipt.method})</span>
+              </div>
+            )}
           </div>
 
           <div className="my-5 space-y-1 border-y border-dashed border-pastel-lavender py-3 text-xs text-ink-secondary">
@@ -176,8 +194,14 @@ export default function PublicReceiptPage({
               <span>Pajak</span>
               <span className="tabular-nums">{formatIDR(receipt.tax)}</span>
             </div>
+            {receipt.rounding !== 0 && (
+              <div className="flex justify-between text-ink-muted">
+                <span>Pembulatan</span>
+                <span className="tabular-nums">{formatIDR(receipt.rounding)}</span>
+              </div>
+            )}
             <div className="flex justify-between pt-2 text-base font-bold text-ink-primary">
-              <span>Total Dibayar</span>
+              <span>{receipt.isKasbon ? "Total Tagihan" : "Total Dibayar"}</span>
               <span className="tabular-nums">{formatIDR(receipt.netTotal)}</span>
             </div>
           </div>

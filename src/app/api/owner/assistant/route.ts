@@ -1,11 +1,20 @@
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
 import { isUuid, pgErrorResponse, readJson, requireRole, strField } from "@/lib/api/routeHelpers";
+import { buildGeminiContents } from "@/lib/ai/geminiHistory";
 
 const ASSISTANT_ROLES = ["owner", "co_owner_finance"] as const;
 
 interface AuditSnapshot {
   businessName: string;
+  totals: {
+    unbalancedJournals: number;
+    negativeStock: number;
+    lowStock: number;
+    overdueShifts: number;
+    activeShortageShifts: number;
+    activeShortageAmount: number;
+  };
   unbalancedJournals: { entry_number: string; debit: number; credit: number }[];
   negativeStock: { name: string; sku: string; outlet: string; qty: number }[];
   lowStock: { name: string; sku: string; outlet: string; qty: number; reorder: number }[];
@@ -32,36 +41,35 @@ function buildLocalReply(question: string, snap: AuditSnapshot): string {
   const q = question.toLowerCase();
   const issues: string[] = [];
 
-  if (snap.unbalancedJournals.length > 0) {
+  if (snap.totals.unbalancedJournals > 0) {
     issues.push(
-      `- Jurnal tidak seimbang: ${snap.unbalancedJournals.length} entri (${snap.unbalancedJournals
+      `- Jurnal tidak seimbang: ${snap.totals.unbalancedJournals} entri (${snap.unbalancedJournals
         .slice(0, 3)
         .map((j) => j.entry_number)
         .join(", ")}).`
     );
   }
-  if (snap.negativeStock.length > 0) {
+  if (snap.totals.negativeStock > 0) {
     issues.push(
-      `- Stok negatif: ${snap.negativeStock.length} item (${snap.negativeStock
+      `- Stok negatif: ${snap.totals.negativeStock} item (${snap.negativeStock
         .slice(0, 3)
         .map((s) => `${s.name}: ${s.qty}`)
         .join(", ")}).`
     );
   }
-  if (snap.shortageShifts.length > 0) {
-    const activeShort = snap.shortageShifts.filter((s) => !s.waived);
-    if (activeShort.length > 0) {
-      const totalShort = activeShort.reduce((sum, s) => sum + Math.abs(s.variance), 0);
-      issues.push(
-        `- Selisih kas tekor (30 hari): ${activeShort.length} shift, total ${fmtRp(totalShort)}.`
-      );
-    }
-  }
-  if (snap.overdueShifts.length > 0) {
+  if (snap.totals.activeShortageShifts > 0) {
     issues.push(
-      `- Shift lupa ditutup (>16 jam): ${snap.overdueShifts
+      `- Selisih kas tekor (30 hari): ${snap.totals.activeShortageShifts} shift, total ${fmtRp(
+        snap.totals.activeShortageAmount
+      )}.`
+    );
+  }
+  if (snap.totals.overdueShifts > 0) {
+    issues.push(
+      `- Shift lupa ditutup (>16 jam): ${snap.totals.overdueShifts} shift (${snap.overdueShifts
+        .slice(0, 3)
         .map((s) => `${s.cashier} (${s.hoursOpen} jam)`)
-        .join(", ")}.`
+        .join(", ")}).`
     );
   }
   if (snap.pendingApprovals > 0) {
@@ -72,14 +80,14 @@ function buildLocalReply(question: string, snap: AuditSnapshot): string {
   if (/\b(stok|stock|minus|negatif|habis|opname|gudang)\b/.test(q)) {
     const lines = [
       `Hasil Inspeksi Stok (${snap.businessName}):`,
-      snap.negativeStock.length > 0
-        ? `1. Stok Negatif (${snap.negativeStock.length} item):\n${snap.negativeStock
+      snap.totals.negativeStock > 0
+        ? `1. Stok Negatif (${snap.totals.negativeStock} item):\n${snap.negativeStock
             .slice(0, 6)
             .map((s) => `   - ${s.name} (${s.sku}, ${s.outlet}): ${s.qty}`)
             .join("\n")}`
         : "1. Stok Negatif: Aman (0 item minus).",
-      snap.lowStock.length > 0
-        ? `2. Stok Kritis / Perlu Reorder (${snap.lowStock.length} item):\n${snap.lowStock
+      snap.totals.lowStock > 0
+        ? `2. Stok Kritis / Perlu Reorder (${snap.totals.lowStock} item):\n${snap.lowStock
             .slice(0, 6)
             .map((s) => `   - ${s.name} (${s.outlet}): sisa ${s.qty} (min ${s.reorder})`)
             .join("\n")}`
@@ -93,13 +101,15 @@ function buildLocalReply(question: string, snap: AuditSnapshot): string {
   if (/\b(shift|absen|selisih|tekor|potongan|telat|laci|kasir)\b/.test(q)) {
     const lines = [
       `Hasil Audit Shift & Laci Kas (${snap.businessName}):`,
-      snap.overdueShifts.length > 0
-        ? `1. Shift Masih Terbuka >16 Jam:\n${snap.overdueShifts
+      snap.totals.overdueShifts > 0
+        ? `1. Shift Masih Terbuka >16 Jam (${snap.totals.overdueShifts} shift):\n${snap.overdueShifts
             .map((s) => `   - ${s.cashier} (${s.outlet}), terbuka ${s.hoursOpen} jam`)
             .join("\n")}`
         : "1. Shift Terbuka >16 Jam: Tidak ada.",
       snap.shortageShifts.length > 0
-        ? `2. Riwayat Shift Tekor (30 Hari):\n${snap.shortageShifts
+        ? `2. Riwayat Shift Tekor 30 Hari (${snap.totals.activeShortageShifts} aktif, total ${fmtRp(
+            snap.totals.activeShortageAmount
+          )}):\n${snap.shortageShifts
             .slice(0, 5)
             .map(
               (s) =>
@@ -123,9 +133,9 @@ function buildLocalReply(question: string, snap: AuditSnapshot): string {
       `- Total Diskon & Voucher: -${fmtRp(snap.sales30d.discounts)}`,
       `- Penjualan Bersih (Net): ${fmtRp(snap.sales30d.netSales)}`,
       `- Total Saldo Kas & Bank Saat Ini: ${fmtRp(snap.totalCashBalance)}`,
-      snap.unbalancedJournals.length === 0
+      snap.totals.unbalancedJournals === 0
         ? "- Audit Jurnal SAK EMKM: 100% SEIMBANG (Debit = Kredit pada semua entri)."
-        : `- PERINGATAN Jurnal: Ditemukan ${snap.unbalancedJournals.length} entri tidak seimbang (${snap.unbalancedJournals
+        : `- PERINGATAN Jurnal: Ditemukan ${snap.totals.unbalancedJournals} entri tidak seimbang (${snap.unbalancedJournals
             .map((j) => `${j.entry_number}: D ${fmtRp(j.debit)} vs K ${fmtRp(j.credit)}`)
             .join("; ")}).`,
       "Catatan: Jika ada perbedaan saldo kas dengan fisik, cek mutasi Petty Cash/Cash Drop di menu Kas & Keuangan dan Log Shift di SDM & Cabang.",
@@ -187,13 +197,7 @@ async function askGeminiWithAudit(
     `DATA AUDIT REAL-TIME USAHA PENGGUNA:\n${JSON.stringify(snap)}`,
   ].join("\n");
 
-  const contents = [
-    ...history.slice(-8).map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content.slice(0, 1500) }],
-    })),
-    { role: "user", parts: [{ text: question }] },
-  ];
+  const contents = buildGeminiContents(history, question);
 
   const tryCallModel = async (
     model: string
@@ -343,10 +347,11 @@ export async function POST(request: Request) {
               [filterOutletId, session.businessId]
             )
           : Promise.resolve({ rows: [] as { name: string }[] }),
-        client.query<{ entry_number: string; debit: string; credit: string }>(
+        client.query<{ entry_number: string; debit: string; credit: string; total_count: number }>(
           `SELECT je.entry_number,
                   COALESCE(SUM(jl.debit), 0) AS debit,
-                  COALESCE(SUM(jl.credit), 0) AS credit
+                  COALESCE(SUM(jl.credit), 0) AS credit,
+                  COUNT(*) OVER()::int AS total_count
            FROM public.journal_entries je
            JOIN public.journal_lines jl ON jl.journal_entry_id = je.id
            WHERE je.business_id = $1
@@ -356,8 +361,9 @@ export async function POST(request: Request) {
            LIMIT 10`,
           [session.businessId, filterOutletId]
         ),
-        client.query<{ name: string; sku: string; outlet: string; qty: string }>(
-          `SELECT p.name, p.sku, COALESCE(o.name, 'Cabang') AS outlet, ib.qty_on_hand AS qty
+        client.query<{ name: string; sku: string; outlet: string; qty: string; total_count: number }>(
+          `SELECT p.name, p.sku, COALESCE(o.name, 'Cabang') AS outlet, ib.qty_on_hand AS qty,
+                  COUNT(*) OVER()::int AS total_count
            FROM public.inventory_balances ib
            JOIN public.products p ON p.id = ib.product_id
            LEFT JOIN public.outlets o ON o.id = ib.outlet_id
@@ -368,9 +374,10 @@ export async function POST(request: Request) {
            LIMIT 10`,
           [session.businessId, filterOutletId]
         ),
-        client.query<{ name: string; sku: string; outlet: string; qty: string; reorder: string }>(
+        client.query<{ name: string; sku: string; outlet: string; qty: string; reorder: string; total_count: number }>(
           `SELECT p.name, p.sku, COALESCE(o.name, 'Cabang') AS outlet,
-                  ib.qty_on_hand AS qty, ib.reorder_point AS reorder
+                  ib.qty_on_hand AS qty, ib.reorder_point AS reorder,
+                  COUNT(*) OVER()::int AS total_count
            FROM public.inventory_balances ib
            JOIN public.products p ON p.id = ib.product_id
            LEFT JOIN public.outlets o ON o.id = ib.outlet_id
@@ -384,11 +391,12 @@ export async function POST(request: Request) {
            LIMIT 10`,
           [session.businessId, filterOutletId]
         ),
-        client.query<{ cashier: string; outlet: string; opened_at: string; hours_open: string }>(
+        client.query<{ cashier: string; outlet: string; opened_at: string; hours_open: string; total_count: number }>(
           `SELECT COALESCE(up.full_name, au.full_name, 'Kasir') AS cashier,
                   COALESCE(o.name, 'Cabang') AS outlet,
                   cs.opened_at,
-                  ROUND(EXTRACT(EPOCH FROM (NOW() - cs.opened_at)) / 3600.0, 1) AS hours_open
+                  ROUND(EXTRACT(EPOCH FROM (NOW() - cs.opened_at)) / 3600.0, 1) AS hours_open,
+                  COUNT(*) OVER()::int AS total_count
            FROM public.cashier_shifts cs
            LEFT JOIN public.app_users au ON au.id = cs.cashier_id
            LEFT JOIN public.users_profile up ON up.id = cs.cashier_id
@@ -406,12 +414,16 @@ export async function POST(request: Request) {
           cash_variance: string;
           variance_waived: boolean;
           closed_at: string;
+          active_shortage_count: number;
+          active_shortage_total: string;
         }>(
           `SELECT COALESCE(up.full_name, au.full_name, 'Kasir') AS cashier,
                   COALESCE(o.name, 'Cabang') AS outlet,
                   cs.cash_variance,
                   COALESCE(cs.variance_waived, FALSE) AS variance_waived,
-                  cs.closed_at
+                  cs.closed_at,
+                  COUNT(*) FILTER (WHERE NOT COALESCE(cs.variance_waived, FALSE)) OVER()::int AS active_shortage_count,
+                  COALESCE(SUM(CASE WHEN NOT COALESCE(cs.variance_waived, FALSE) THEN ABS(cs.cash_variance) ELSE 0 END) OVER(), 0) AS active_shortage_total
            FROM public.cashier_shifts cs
            LEFT JOIN public.app_users au ON au.id = cs.cashier_id
            LEFT JOIN public.users_profile up ON up.id = cs.cashier_id
@@ -473,6 +485,14 @@ export async function POST(request: Request) {
       const scopeSuffix = outletNameRes.rows[0]?.name ? ` — Cabang ${outletNameRes.rows[0].name}` : "";
       return {
         businessName: `${baseName}${scopeSuffix}`,
+        totals: {
+          unbalancedJournals: Number(unbalRes.rows[0]?.total_count ?? 0),
+          negativeStock: Number(negStockRes.rows[0]?.total_count ?? 0),
+          lowStock: Number(lowStockRes.rows[0]?.total_count ?? 0),
+          overdueShifts: Number(overdueShiftRes.rows[0]?.total_count ?? 0),
+          activeShortageShifts: Number(shortageRes.rows[0]?.active_shortage_count ?? 0),
+          activeShortageAmount: Number(shortageRes.rows[0]?.active_shortage_total ?? 0),
+        },
         unbalancedJournals: unbalRes.rows.map((r) => ({
           entry_number: r.entry_number,
           debit: Number(r.debit),
@@ -521,11 +541,11 @@ export async function POST(request: Request) {
     const mode = geminiRes.text ? "gemini" : "local";
     const reply = geminiRes.text ?? buildLocalReply(question, snap);
 
-    const activeShortageCount = snap.shortageShifts.filter((s) => !s.waived).length;
+    const activeShortageCount = snap.totals.activeShortageShifts;
     const issuesCount =
-      snap.unbalancedJournals.length +
-      snap.negativeStock.length +
-      snap.overdueShifts.length +
+      snap.totals.unbalancedJournals +
+      snap.totals.negativeStock +
+      snap.totals.overdueShifts +
       activeShortageCount;
 
     return NextResponse.json({
@@ -535,10 +555,10 @@ export async function POST(request: Request) {
         reply,
         diagnostics: {
           issuesCount,
-          unbalancedJournals: snap.unbalancedJournals.length,
-          negativeStockCount: snap.negativeStock.length,
-          lowStockCount: snap.lowStock.length,
-          overdueShiftsCount: snap.overdueShifts.length,
+          unbalancedJournals: snap.totals.unbalancedJournals,
+          negativeStockCount: snap.totals.negativeStock,
+          lowStockCount: snap.totals.lowStock,
+          overdueShiftsCount: snap.totals.overdueShifts,
           shortageShiftsCount: activeShortageCount,
           pendingApprovals: snap.pendingApprovals,
           netSales30d: snap.sales30d.netSales,

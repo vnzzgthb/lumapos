@@ -9,19 +9,64 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
       ...(options?.headers ?? {}),
     },
   });
-  const json = await res.json();
-  if (!res.ok) {
-    if (
-      res.status === 401 &&
-      typeof window !== "undefined" &&
-      !window.location.pathname.startsWith("/login") &&
-      String(json?.error ?? "").includes("SESSION_REVOKED")
-    ) {
-      window.location.assign("/login?reason=session_revoked");
-    }
-    throw new Error(json?.error || "Permintaan ke server gagal.");
+
+  if (res.status === 204) {
+    return null as T;
   }
-  return json.data ?? json;
+
+  let json: Record<string, unknown> | null = null;
+  const contentType = res.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    try {
+      json = (await res.json()) as Record<string, unknown>;
+    } catch {
+      json = null;
+    }
+  } else {
+    const rawText = await res.text().catch(() => "");
+    if (rawText.trim()) {
+      try {
+        json = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        json = null;
+      }
+    }
+  }
+
+  if (!res.ok) {
+    const errText =
+      typeof json?.error === "string" && json.error.trim()
+        ? json.error
+        : res.status >= 500
+        ? `Server sementara bermasalah (HTTP ${res.status}). Coba lagi sesaat.`
+        : `Permintaan ke server gagal (HTTP ${res.status}).`;
+
+    if (typeof window !== "undefined") {
+      const path = window.location.pathname;
+      if (res.status === 401 && !path.startsWith("/login") && !path.startsWith("/receipt")) {
+        const reason = errText.includes("SESSION_REVOKED") ? "session_revoked" : "idle_timeout";
+        window.location.assign(`/login?reason=${reason}`);
+      } else if (
+        res.status === 423 &&
+        errText.includes("PIN_LOCKED") &&
+        !path.startsWith("/pin-lock")
+      ) {
+        window.location.assign("/pin-lock");
+      } else if (
+        res.status === 403 &&
+        errText.includes("MUST_CHANGE_PASSWORD") &&
+        !path.startsWith("/change-password")
+      ) {
+        window.location.assign("/change-password");
+      }
+    }
+    throw new Error(errText);
+  }
+
+  if (json && "data" in json) {
+    return json.data as T;
+  }
+  return json as T;
 }
 
 export interface ApiSessionUser {

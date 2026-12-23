@@ -30,6 +30,9 @@ const DEFAULT_COA_BY_KIND: Record<(typeof ENTRY_KINDS)[number], string> = {
   other_income: "4201",
 };
 const VALID_COA_CODE_RE = /^\d{4}$/;
+const CASH_ACCOUNT_TYPES = new Set(["cash_drawer", "cash_vault"]);
+const wibDateStr = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
 
 export async function GET(request: Request) {
   const auth = await requireRole(FINANCE_ROLES);
@@ -51,7 +54,8 @@ export async function GET(request: Request) {
           [session.businessId, filterOutletId]
         ),
         client.query(
-          `SELECT e.*, fa.name AS account_name, o.name AS outlet_name
+          `SELECT e.*, TO_CHAR(e.expense_date, 'YYYY-MM-DD') AS expense_date,
+                  fa.name AS account_name, o.name AS outlet_name
            FROM public.expenses e
            JOIN public.financial_accounts fa ON fa.id = e.financial_account_id
            LEFT JOIN public.outlets o ON o.id = e.outlet_id
@@ -62,14 +66,18 @@ export async function GET(request: Request) {
           [session.businessId, filterOutletId]
         ),
         client.query(
-          `SELECT * FROM public.fixed_assets
-           WHERE business_id = $1
-             AND ($2::uuid IS NULL OR outlet_id = $2::uuid)
-           ORDER BY purchase_date DESC`,
+          `SELECT fa.*,
+                  TO_CHAR(fa.purchase_date, 'YYYY-MM-DD') AS purchase_date,
+                  TO_CHAR(fa.last_depreciated_month, 'YYYY-MM-DD') AS last_depreciated_month
+           FROM public.fixed_assets fa
+           WHERE fa.business_id = $1
+             AND ($2::uuid IS NULL OR fa.outlet_id = $2::uuid)
+           ORDER BY fa.purchase_date DESC`,
           [session.businessId, filterOutletId]
         ),
         client.query(
           `SELECT l.*,
+             TO_CHAR(l.due_date, 'YYYY-MM-DD') AS due_date,
              CASE
                WHEN l.ledger_type = 'ap_supplier' THEN s.name
                ELSE c.name
@@ -115,8 +123,11 @@ export async function POST(request: Request) {
       const accountType = body.accountType as (typeof ACCOUNT_TYPES)[number];
       const coaCode = strField(body.coaCode, 4) || (accountType === "cash_drawer" ? "1101" : accountType === "cash_vault" ? "1102" : accountType === "bank" ? "1103" : "1104");
       const openingBalance = parseDecimal(body.openingBalance ?? 0);
-      const mdrRatePct = parseDecimal(body.mdrRatePct ?? 0, { max: new Decimal(50) });
-      const mdrMinAmount = parseDecimal(body.mdrMinAmount ?? 0);
+      const isCashType = CASH_ACCOUNT_TYPES.has(accountType);
+      const mdrRatePct = isCashType
+        ? new Decimal(0)
+        : parseDecimal(body.mdrRatePct ?? 0, { max: new Decimal(50) });
+      const mdrMinAmount = isCashType ? new Decimal(0) : parseDecimal(body.mdrMinAmount ?? 0);
 
       if (
         !name ||
@@ -131,6 +142,13 @@ export async function POST(request: Request) {
       let outletId = isUuid(body.outletId) ? body.outletId : null;
 
       const data = await withUserDbContext(session.userId, async (client) => {
+        const coaCheck = await client.query(
+          "SELECT 1 FROM public.chart_of_accounts WHERE business_id = $1 AND code = $2",
+          [session.businessId, coaCode]
+        );
+        if (coaCheck.rowCount === 0) {
+          throw { code: "P0001", message: `Kode CoA ${coaCode} tidak terdaftar pada bagan akun usaha.` };
+        }
         if (!outletId) {
           const outRes = await client.query<{ id: string }>(
             "SELECT id FROM public.outlets WHERE business_id = $1 ORDER BY created_at ASC LIMIT 1",
@@ -191,6 +209,14 @@ export async function POST(request: Request) {
         );
       }
       const updated = await withUserDbContext(session.userId, async (client) => {
+        const accCheck = await client.query<{ account_type: string }>(
+          "SELECT account_type FROM public.financial_accounts WHERE id = $1 AND business_id = $2",
+          [body.accountId, session.businessId]
+        );
+        if (!accCheck.rows[0]) return null;
+        if (CASH_ACCOUNT_TYPES.has(accCheck.rows[0].account_type) && mdrRatePct.gt(0)) {
+          throw { code: "P0001", message: "Akun Kas Tunai (Laci/Brankas) tidak dapat dikenakan biaya MDR." };
+        }
         const res = await client.query(
           `UPDATE public.financial_accounts
            SET mdr_rate_pct = $1, mdr_min_amount = $2
@@ -219,6 +245,12 @@ export async function POST(request: Request) {
         const fromAcc = res.rows.find((r) => r.id === body.fromAccountId);
         const toAcc = res.rows.find((r) => r.id === body.toAccountId);
         if (!fromAcc || !toAcc) throw { code: "P0001", message: "Rekening asal atau tujuan tidak ditemukan." };
+        if (fromAcc.outlet_id && toAcc.outlet_id && fromAcc.outlet_id !== toAcc.outlet_id) {
+          throw {
+            code: "P0001",
+            message: "Transfer antar rekening hanya dapat dilakukan di dalam cabang yang sama agar neraca tiap cabang tetap seimbang.",
+          };
+        }
 
         const amtStr = amount.toFixed(2);
         await client.query(
@@ -261,7 +293,7 @@ export async function POST(request: Request) {
       if (!VALID_COA_CODE_RE.test(coaCode)) {
         return NextResponse.json({ error: "Kode CoA harus 4 digit angka." }, { status: 400 });
       }
-      const expenseDate = isDateStr(body.expenseDate) ? body.expenseDate : new Date().toISOString().slice(0, 10);
+      const expenseDate = isDateStr(body.expenseDate) ? body.expenseDate : wibDateStr();
       const isRecurring = body.isRecurring === true;
       const recurringDay = isRecurring ? Number(body.recurringDayOfMonth) : null;
       if (isRecurring && (!Number.isInteger(recurringDay) || recurringDay! < 1 || recurringDay! > 28)) {
@@ -270,12 +302,22 @@ export async function POST(request: Request) {
       const outletId = isUuid(body.outletId) ? body.outletId : null;
 
       const data = await withUserDbContext(session.userId, async (client) => {
+        const coaCheck = await client.query(
+          "SELECT 1 FROM public.chart_of_accounts WHERE business_id = $1 AND code = $2",
+          [session.businessId, coaCode]
+        );
+        if (coaCheck.rowCount === 0) {
+          throw { code: "P0001", message: `Kode CoA ${coaCode} tidak terdaftar pada bagan akun usaha.` };
+        }
         const accRes = await client.query<{ id: string; coa_code: string; outlet_id: string | null }>(
           "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
           [body.financialAccountId, session.businessId]
         );
         const acc = accRes.rows[0];
         if (!acc) throw { code: "P0001", message: "Akun keuangan tidak ditemukan." };
+        if (outletId && acc.outlet_id && acc.outlet_id !== outletId) {
+          throw { code: "P0001", message: "Akun pembayaran harus milik cabang yang sama." };
+        }
 
         const resolvedOutletId = outletId ?? acc.outlet_id;
         const amtStr = amount.toFixed(2);
@@ -337,7 +379,7 @@ export async function POST(request: Request) {
     if (action === "create_asset") {
       const assetName = strField(body.assetName, 140);
       const assetCode = strField(body.assetCode, 60) || docCode("AST");
-      const purchaseDate = isDateStr(body.purchaseDate) ? body.purchaseDate : new Date().toISOString().slice(0, 10);
+      const purchaseDate = isDateStr(body.purchaseDate) ? body.purchaseDate : wibDateStr();
       const acquisitionCost = parseDecimal(body.acquisitionCost, { allowZero: false });
       const salvageValue = parseDecimal(body.salvageValue ?? 0);
       const usefulLifeMonths = Number(body.usefulLifeMonths);
@@ -365,6 +407,9 @@ export async function POST(request: Request) {
           );
           payAcc = accRes.rows[0] ?? null;
           if (!payAcc) throw { code: "P0001", message: "Akun pembayaran aset tidak ditemukan." };
+          if (resolvedOutletId && payAcc.outlet_id && payAcc.outlet_id !== resolvedOutletId) {
+            throw { code: "P0001", message: "Rekening pembayaran aset harus milik cabang yang sama." };
+          }
           if (!resolvedOutletId && payAcc.outlet_id) resolvedOutletId = payAcc.outlet_id;
         }
         if (!resolvedOutletId) {
@@ -446,12 +491,18 @@ export async function POST(request: Request) {
         if (amount.gt(remaining)) {
           throw { code: "P0001", message: "Nominal pembayaran melebihi sisa tagihan." };
         }
-        const accRes = await client.query<{ id: string; coa_code: string }>(
-          "SELECT id, coa_code FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+        const accRes = await client.query<{ id: string; coa_code: string; outlet_id: string | null }>(
+          "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
           [body.financialAccountId, session.businessId]
         );
         const acc = accRes.rows[0];
         if (!acc) throw { code: "P0001", message: "Akun kas/bank tidak ditemukan." };
+        if (ledger.outlet_id && acc.outlet_id && acc.outlet_id !== ledger.outlet_id) {
+          throw {
+            code: "P0001",
+            message: "Rekening pembayaran harus milik cabang yang sama dengan tagihan AP/AR ini.",
+          };
+        }
 
         const amtStr = amount.toFixed(2);
         const newPaid = new Decimal(ledger.paid_amount).plus(amount);
@@ -511,7 +562,7 @@ export async function POST(request: Request) {
     }
 
     if (action === "run_depreciation") {
-      const defaultMonth = `${new Date().toISOString().slice(0, 7)}-01`;
+      const defaultMonth = `${wibDateStr().slice(0, 7)}-01`;
       const runMonth = body.runMonth ? String(body.runMonth) : defaultMonth;
       if (!isDateStr(runMonth)) {
         return NextResponse.json({ error: "Format runMonth harus YYYY-MM-DD." }, { status: 400 });

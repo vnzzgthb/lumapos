@@ -30,6 +30,8 @@ import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants, modalVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
 
 type AccTab = "pnl" | "balance" | "cashflow" | "trial" | "journals" | "tax";
+const wibTodayStr = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
 
 export default function OwnerAccountingPage() {
   const {
@@ -110,9 +112,10 @@ export default function OwnerAccountingPage() {
   const handleSaveManualJournal = async (e: React.FormEvent) => {
     e.preventDefault();
     setManualError(null);
+    const todayStr = wibTodayStr();
     if (demoMode) {
       const res = addManualJournal(
-        new Date().toISOString().slice(0, 10),
+        todayStr,
         manualDesc.trim() || "Jurnal Penyesuaian Manual",
         manualLines
       );
@@ -128,12 +131,15 @@ export default function OwnerAccountingPage() {
     try {
       setSavingJournal(true);
       await lumaposApi.createManualJournal({
-        entryDate: new Date().toISOString().slice(0, 10),
+        entryDate: todayStr,
         description: manualDesc.trim() || "Jurnal Penyesuaian Manual",
         outletId: selectedOutletId || undefined,
         lines: manualLines,
       });
-      await queryClient.invalidateQueries({ queryKey: ["owner-accounting"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
+      ]);
       setManualOpen(false);
       setManualDesc("");
     } catch (err) {
@@ -150,6 +156,18 @@ export default function OwnerAccountingPage() {
       animate="visible"
       className="flex flex-col gap-5"
     >
+      {!demoMode && accountingQuery.isError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3.5 py-2.5 text-xs font-semibold text-semantic-down"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
+          <span>
+            {(accountingQuery.error as Error)?.message || "Gagal memuat laporan akuntansi dari PostgreSQL."}
+          </span>
+        </div>
+      )}
+
       {/* Integrity Banner + Action */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -248,6 +266,12 @@ export default function OwnerAccountingPage() {
               <span>[4102] Diskon &amp; Potongan Penjualan</span>
               <span className="tabular-nums">({formatIDR(st.pnl.salesDiscounts)})</span>
             </div>
+            {"salesReturns" in st.pnl && Number(st.pnl.salesReturns ?? 0) !== 0 && (
+              <div className="flex justify-between py-1 text-semantic-down">
+                <span>[4103] Retur &amp; Pembatalan Penjualan (Void)</span>
+                <span className="tabular-nums">({formatIDR(Number(st.pnl.salesReturns ?? 0))})</span>
+              </div>
+            )}
             <div className="flex justify-between border-t border-pastel-lilac pt-2 font-bold text-ink-primary">
               <span>Penjualan Bersih (Net Sales)</span>
               <span className="tabular-nums">{formatIDR(st.pnl.netSales)}</span>
@@ -262,6 +286,13 @@ export default function OwnerAccountingPage() {
               <span>Laba Kotor (Gross Profit)</span>
               <span className="tabular-nums">{formatIDR(st.pnl.grossProfit)}</span>
             </div>
+
+            {"otherRevenue" in st.pnl && Number(st.pnl.otherRevenue ?? 0) !== 0 && (
+              <div className="flex justify-between py-1 text-semantic-up">
+                <span>[4201] Pendapatan Lain-lain / Surplus</span>
+                <span className="tabular-nums">+{formatIDR(Number(st.pnl.otherRevenue ?? 0))}</span>
+              </div>
+            )}
 
             <p className="pt-3 font-bold uppercase tracking-wider text-accent-violet">
               Beban Operasional (OPEX, MDR &amp; Penyusutan)
@@ -279,7 +310,20 @@ export default function OwnerAccountingPage() {
               <span className="tabular-nums">({formatIDR(st.pnl.totalOpex)})</span>
             </div>
 
-            <div className="mt-3 flex justify-between rounded-2xl bg-semantic-upBg px-4 py-3.5 text-base font-bold text-semantic-up">
+            {"taxExpense" in st.pnl && Number(st.pnl.taxExpense ?? 0) !== 0 && (
+              <div className="flex justify-between py-1 text-semantic-down">
+                <span>[6201] Beban Pajak Penghasilan (PPh)</span>
+                <span className="tabular-nums">({formatIDR(Number(st.pnl.taxExpense ?? 0))})</span>
+              </div>
+            )}
+
+            <div
+              className={`mt-3 flex justify-between rounded-2xl px-4 py-3.5 text-base font-bold ${
+                st.pnl.netProfit >= 0
+                  ? "bg-semantic-upBg text-semantic-up"
+                  : "bg-semantic-downBg text-semantic-down"
+              }`}
+            >
               <span>Laba Bersih Usaha (Net Profit)</span>
               <span className="tabular-nums">{formatIDR(st.pnl.netProfit)}</span>
             </div>
@@ -322,13 +366,25 @@ export default function OwnerAccountingPage() {
           <motion.section variants={bentoCardVariants} className="bento-card p-6 space-y-3 text-xs">
             <div className="flex items-center justify-between border-b border-pastel-lilac pb-3">
               <h2 className="text-sm font-bold text-ink-primary">KEWAJIBAN &amp; EKUITAS (PERUBAHAN MODAL)</h2>
-              <span className="rounded-full bg-semantic-upBg px-2.5 py-0.5 text-[10px] font-bold text-semantic-up">
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                  st.balanceSheet.isBalanced
+                    ? "bg-semantic-upBg text-semantic-up"
+                    : "bg-semantic-downBg text-semantic-down"
+                }`}
+              >
                 Selisih: {formatIDR(st.balanceSheet.diff)}
               </span>
             </div>
             <p className="font-bold text-accent-violet">Kewajiban Lancar</p>
             <div className="flex justify-between"><span>Hutang Usaha Supplier (2101)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.apSupplier)}</span></div>
             <div className="flex justify-between"><span>Hutang Pajak PPN/PB1 &amp; PPh (2102/2104)</span><span className="tabular-nums">{formatIDR(st.balanceSheet.taxPayable)}</span></div>
+            {"otherPayable" in st.balanceSheet && Number(st.balanceSheet.otherPayable ?? 0) !== 0 && (
+              <div className="flex justify-between">
+                <span>Titipan Service Charge / Hutang Lain (2103)</span>
+                <span className="tabular-nums">{formatIDR(Number(st.balanceSheet.otherPayable ?? 0))}</span>
+              </div>
+            )}
             <div className="flex justify-between border-t border-pastel-lilac pt-2 font-bold">
               <span>Total Kewajiban</span>
               <span className="tabular-nums">{formatIDR(st.balanceSheet.totalLiabilities)}</span>
@@ -414,7 +470,13 @@ export default function OwnerAccountingPage() {
                   <td colSpan={2} className="px-5 py-3.5">TOTAL NERACA SALDO</td>
                   <td className="px-4 py-3.5 text-right tabular-nums">{formatIDR(st.tbTotalDebit)}</td>
                   <td className="px-4 py-3.5 text-right tabular-nums">{formatIDR(st.tbTotalCredit)}</td>
-                  <td className="px-5 py-3.5 text-right text-semantic-up">SEIMBANG</td>
+                  <td
+                    className={`px-5 py-3.5 text-right ${
+                      st.isJournalBalanced ? "text-semantic-up" : "text-semantic-down"
+                    }`}
+                  >
+                    {st.isJournalBalanced ? "SEIMBANG" : "TIDAK SEIMBANG"}
+                  </td>
                 </tr>
               </tfoot>
             </table>
@@ -518,12 +580,13 @@ export default function OwnerAccountingPage() {
               </label>
               <input
                 type="number"
+                min={0}
                 value={effectivePriorYtd}
-                onChange={(e) =>
-                  demoMode
-                    ? setPriorYtdGrossRevenue(Number(e.target.value))
-                    : setLivePriorYtdExtra(Number(e.target.value))
-                }
+                onChange={(e) => {
+                  const val = Math.max(0, Number(e.target.value) || 0);
+                  if (demoMode) setPriorYtdGrossRevenue(val);
+                  else setLivePriorYtdExtra(val);
+                }}
                 className="mt-1.5 h-9 w-full rounded-lg border border-pastel-lavender px-2.5 text-sm font-bold tabular-nums"
               />
             </div>

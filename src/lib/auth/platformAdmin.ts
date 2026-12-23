@@ -3,7 +3,7 @@ import { dbQuery } from "@/lib/db/pool";
 
 export interface TenantAccessResult {
   ok: boolean;
-  reason?: "suspended" | "expired";
+  reason?: "suspended" | "expired" | "db_error";
   maxOutlets: number;
   maxStaff: number;
   expiresAt?: string | null;
@@ -132,7 +132,8 @@ export async function checkTenantAccessByBusinessId(
     if (accessCache.size > 1000) accessCache.clear();
     accessCache.set(businessId, { expiresAt: now + CACHE_TTL_MS, value: result });
     return result;
-  } catch {
-    return { ok: true, ...DEFAULT_QUOTAS };
+  } catch (err) {
+    console.error("checkTenantAccessByBusinessId DB error (fail-closed):", err);
+    return { ok: false, reason: "db_error", maxOutlets: 1, maxStaff: 1 };
   }
 }

@@ -1,4 +1,3 @@
-import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
 import {
@@ -12,7 +11,6 @@ import {
 } from "@/lib/api/routeHelpers";
 
 const POS_ROLES = ["owner", "co_owner_finance", "outlet_manager", "cashier"] as const;
-const FINANCE_ROLES = ["owner", "co_owner_finance"] as const;
 const TABLE_STATUSES = ["available", "occupied", "awaiting_payment"] as const;
 const JOB_STATUSES = ["queued", "in_progress", "completed", "picked_up", "cancelled"] as const;
 const KDS_STATUSES = ["queued", "preparing", "ready", "served"] as const;
@@ -181,10 +179,24 @@ export async function GET(request: Request) {
                AND (
                  $3::uuid IS NULL
                  OR o.shift_id = $3::uuid
-                 OR (o.kds_status IS NOT NULL AND o.kds_status <> 'served')
+                 OR (
+                   -- Tiket dapur/bar yang belum disajikan dari shift sebelumnya (maks 24 jam), tanpa menyeret order retail biasa
+                   o.status = 'completed'
+                   AND o.kds_status IS NOT NULL AND o.kds_status <> 'served'
+                   AND o.created_at >= NOW() - INTERVAL '24 hours'
+                   AND (
+                     o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')
+                     OR EXISTS (
+                       SELECT 1 FROM public.order_items oi2
+                       JOIN public.products p2 ON p2.id = oi2.product_id
+                       JOIN public.categories c2 ON c2.id = p2.category_id
+                       WHERE oi2.order_id = o.id AND LOWER(c2.kitchen_station) IN ('kitchen', 'bar')
+                     )
+                   )
+                 )
                )
              ORDER BY o.created_at DESC
-             LIMIT 100`,
+             LIMIT 200`,
             [session.businessId, outletId, shiftId]
           ),
           client.query(
@@ -531,76 +543,23 @@ export async function POST(request: Request) {
     }
 
     if (body.action === "settle_ar") {
-      // shortcut: RLS restricts ap_ar_ledgers/journal_entries writes to owner/co_owner_finance; add SECURITY DEFINER RPC pay_ar_installment before enabling cashier AR settlement.
-      if (!FINANCE_ROLES.includes(session.role as (typeof FINANCE_ROLES)[number])) {
-        return NextResponse.json(
-          { error: "Pelunasan cicilan kasbon berjurnal otomatis saat ini memerlukan akses Owner/Finance." },
-          { status: 403 }
-        );
-      }
+      // Semua validasi (role, kunci cabang, sisa piutang, akun cabang) + jurnal + log kas shift ada di RPC SECURITY DEFINER.
       const amount = parseDecimal(body.amount, { allowZero: false });
       if (!isUuid(body.ledgerId) || !isUuid(body.financialAccountId) || !amount) {
         return NextResponse.json({ error: "ledgerId, financialAccountId, dan nominal > 0 wajib valid." }, { status: 400 });
       }
       const data = await withUserDbContext(session.userId, async (client) => {
-        const lRes = await client.query<{
-          id: string;
-          outlet_id: string | null;
-          party_id: string;
-          original_amount: string;
-          paid_amount: string;
-          remaining_amount: string;
-        }>(
-          `SELECT id, outlet_id, party_id, original_amount, paid_amount, remaining_amount
-           FROM public.ap_ar_ledgers
-           WHERE id = $1 AND business_id = $2 AND ledger_type = 'ar_customer'
-           FOR UPDATE`,
-          [body.ledgerId, session.businessId]
+        const res = await client.query<{ result: { id: string; status: string; paidAmount: string; shiftId: string | null } }>(
+          "SELECT public.pay_ar_installment($1, $2, $3, $4, $5) AS result",
+          [
+            session.businessId,
+            body.ledgerId,
+            body.financialAccountId,
+            amount.toFixed(2),
+            isUuid(body.shiftId) ? body.shiftId : null,
+          ]
         );
-        const ledger = lRes.rows[0];
-        if (!ledger) throw { code: "P0001", message: "Piutang kasbon tidak ditemukan." };
-        if (amount.gt(new Decimal(ledger.remaining_amount))) {
-          throw { code: "P0001", message: "Nominal cicilan melebihi sisa kasbon." };
-        }
-        const accRes = await client.query<{ id: string; coa_code: string }>(
-          "SELECT id, coa_code FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
-          [body.financialAccountId, session.businessId]
-        );
-        const acc = accRes.rows[0];
-        if (!acc) throw { code: "P0001", message: "Akun kas/bank penerima tidak ditemukan." };
-
-        const amtStr = amount.toFixed(2);
-        const newPaid = new Decimal(ledger.paid_amount).plus(amount);
-        const status = newPaid.gte(ledger.original_amount) ? "paid" : "partial";
-
-        await client.query(
-          "UPDATE public.ap_ar_ledgers SET paid_amount = $1, status = $2 WHERE id = $3",
-          [newPaid.toFixed(2), status, ledger.id]
-        );
-        await client.query(
-          "UPDATE public.financial_accounts SET current_balance = current_balance + $1 WHERE id = $2",
-          [amtStr, acc.id]
-        );
-        await client.query(
-          "UPDATE public.customers SET current_debt = GREATEST(0, current_debt - $1) WHERE id = $2 AND business_id = $3",
-          [amtStr, ledger.party_id, session.businessId]
-        );
-        const jRes = await client.query<{ id: string }>(
-          `INSERT INTO public.journal_entries
-             (business_id, outlet_id, entry_number, reference_type, reference_id, description, created_by)
-           VALUES ($1, $2, $3, 'ar_payment', $4, 'Pembayaran Cicilan Kasbon POS', $5)
-           RETURNING id`,
-          [session.businessId, ledger.outlet_id, docCode("JRN-AR"), ledger.id, session.userId]
-        );
-        await client.query(
-          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
-           VALUES
-             ($1, $2, $3, $4, 0.00, 'Penerimaan cicilan kasbon'),
-             ($1, $2, '1105', 0.00, $4, 'Pengurangan piutang kasbon')`,
-          [jRes.rows[0].id, session.businessId, acc.coa_code, amtStr]
-        );
-
-        return { id: ledger.id, status, paidAmount: newPaid.toFixed(2) };
+        return res.rows[0]?.result ?? null;
       });
       return NextResponse.json({ data });
     }
@@ -662,7 +621,10 @@ export async function PATCH(request: Request) {
             "SELECT id FROM public.cashier_shifts WHERE business_id = $1 AND outlet_id = $2 AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
             [session.businessId, tbl.outlet_id]
           );
-          if (openShift.rows[0]) {
+          if (!openShift.rows[0]) {
+            throw { code: "P0001", message: "Buka shift kasir di cabang ini terlebih dahulu sebelum membuka meja dengan data tamu." };
+          }
+          {
             const hRes = await client.query<{ id: string }>(
               `INSERT INTO public.held_orders
                  (business_id, outlet_id, shift_id, cashier_id, label, table_id, order_type, cart_snapshot, estimated_total)
@@ -744,24 +706,44 @@ export async function PATCH(request: Request) {
         const res = await client.query<{
           id: string;
           table_number: string;
+          status: string;
           active_held_order_id: string | null;
+          paid_invoice: string | null;
         }>(
-          `SELECT id, table_number, active_held_order_id
-           FROM public.outlet_tables
-           WHERE business_id = $1 AND id = ANY($2::uuid[])
-             AND ($3::uuid IS NULL OR outlet_id = $3::uuid)
-           FOR UPDATE`,
+          `SELECT ot.id, ot.table_number, ot.status, ot.active_held_order_id,
+                  NULLIF(ho.cart_snapshot->>'invoiceNumber', '') AS paid_invoice
+           FROM public.outlet_tables ot
+           LEFT JOIN public.held_orders ho ON ho.id = ot.active_held_order_id
+           WHERE ot.business_id = $1 AND ot.id = ANY($2::uuid[])
+             AND ($3::uuid IS NULL OR ot.outlet_id = $3::uuid)
+           FOR UPDATE OF ot`,
           [session.businessId, [body.sourceTableId, body.targetTableId], scopedOutletId]
         );
         const src = res.rows.find((r) => r.id === body.sourceTableId);
         const tgt = res.rows.find((r) => r.id === body.targetTableId);
         if (!src || !tgt) throw { code: "P0001", message: "Meja tidak ditemukan." };
+        if (src.status === "available") throw { code: "P0001", message: "Meja sumber masih kosong, tidak ada yang digabung." };
+        if (tgt.status === "available") {
+          throw { code: "P0001", message: "Meja tujuan kosong. Gunakan fitur Pindah Meja, bukan Gabung." };
+        }
+        if (src.paid_invoice || tgt.paid_invoice) {
+          throw { code: "P0001", message: "Meja yang tagihannya sudah dibayar tidak dapat digabung." };
+        }
 
         if (src.active_held_order_id && tgt.active_held_order_id) {
           await client.query(
             `UPDATE public.held_orders t
              SET estimated_total = t.estimated_total + s.estimated_total,
-                 label = t.label || ' + ' || $3
+                 label = t.label || ' + ' || $3,
+                 cart_snapshot = jsonb_set(
+                   CASE WHEN jsonb_typeof(t.cart_snapshot) = 'object' THEN t.cart_snapshot ELSE '{}'::jsonb END,
+                   '{guestCount}',
+                   to_jsonb(
+                     COALESCE(NULLIF(t.cart_snapshot->>'guestCount', '')::int, 0)
+                     + COALESCE(NULLIF(s.cart_snapshot->>'guestCount', '')::int, 0)
+                   )
+                 ),
+                 updated_at = NOW()
              FROM public.held_orders s
              WHERE t.id = $1 AND s.id = $2 AND t.business_id = $4`,
             [tgt.active_held_order_id, src.active_held_order_id, src.table_number, session.businessId]

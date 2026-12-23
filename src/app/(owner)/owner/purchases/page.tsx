@@ -37,6 +37,7 @@ interface LivePurchasesPayload {
     po_number: string;
     supplier_id: string;
     supplier_name: string;
+    outlet_id: string;
     outlet_name: string;
     payment_type: "cash" | "credit";
     status: "draft" | "ordered" | "partial" | "received" | "cancelled";
@@ -53,19 +54,32 @@ interface LivePurchasesPayload {
   }[];
 }
 
+type PoRecordWithOutlet = PurchaseOrderRecord & { outletId?: string };
+
+const formatWibDate = (d: Date) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(d);
+
+const normalizeWa = (raw: string) => {
+  const digits = raw.replace(/\D/g, "");
+  return digits.startsWith("0") ? `62${digits.slice(1)}` : digits;
+};
+
 export default function OwnerPurchasesPage() {
   const { demoMode, me } = useOwnerSession();
   const { selectedOutletId } = useOwnerFilterStore();
   const queryClient = useQueryClient();
   const demoStore = useOperationsStore();
 
-  const [receiveTarget, setReceiveTarget] = useState<PurchaseOrderRecord | null>(null);
+  const [receiveTarget, setReceiveTarget] = useState<PoRecordWithOutlet | null>(null);
   const [landedCostInput, setLandedCostInput] = useState<number>(0);
+  const [receiveAccountId, setReceiveAccountId] = useState<string>("");
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
+
+  const canReadFinance = me?.role === "owner" || me?.role === "co_owner_finance";
 
   const purchasesQuery = useQuery({
     queryKey: ["owner-purchases", selectedOutletId],
@@ -78,18 +92,32 @@ export default function OwnerPurchasesPage() {
     queryKey: ["owner-products", selectedOutletId],
     queryFn: () =>
       lumaposApi.getOwnerProducts(selectedOutletId || undefined) as Promise<{
-        products: { id: string; sku: string; name: string }[];
+        products: {
+          id: string;
+          sku: string;
+          name: string;
+          product_type?: string;
+          track_inventory?: boolean;
+          is_active?: boolean;
+        }[];
       }>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
   const financeQuery = useQuery({
-    queryKey: ["owner-finance", selectedOutletId],
+    queryKey: ["owner-finance", "all-for-po"],
     queryFn: () =>
-      lumaposApi.getOwnerFinance(selectedOutletId || undefined) as Promise<{
-        accounts: { id: string; account_type: string }[];
+      lumaposApi.getOwnerFinance() as Promise<{
+        accounts: {
+          id: string;
+          name: string;
+          coa_code: string;
+          account_type: string;
+          outlet_id: string | null;
+          is_active?: boolean;
+        }[];
       }>,
-    enabled: !demoMode && Boolean(me?.businessId),
+    enabled: !demoMode && Boolean(me?.businessId) && canReadFinance,
   });
 
   const suppliers: SupplierItem[] = useMemo(() => {
@@ -105,7 +133,7 @@ export default function OwnerPurchasesPage() {
     }));
   }, [demoMode, demoStore.suppliers, purchasesQuery.data]);
 
-  const purchaseOrders: PurchaseOrderRecord[] = useMemo(() => {
+  const purchaseOrders: PoRecordWithOutlet[] = useMemo(() => {
     if (demoMode) return demoStore.purchaseOrders;
     return (purchasesQuery.data?.purchaseOrders ?? [])
       .filter((po) => po.status !== "cancelled")
@@ -114,6 +142,7 @@ export default function OwnerPurchasesPage() {
         poNumber: po.po_number,
         supplierId: po.supplier_id,
         supplierName: po.supplier_name,
+        outletId: po.outlet_id,
         outlet: po.outlet_name,
         paymentType: po.payment_type,
         status: po.status === "received" ? "received" : "ordered",
@@ -136,13 +165,27 @@ export default function OwnerPurchasesPage() {
     if (demoMode) {
       return demoStore.inventory.map((i) => ({ id: i.id, sku: i.sku, name: i.name, unit: i.unit }));
     }
-    return (productsQuery.data?.products ?? []).map((p) => ({
-      id: p.id,
-      sku: p.sku,
-      name: p.name,
-      unit: "Unit",
-    }));
+    return (productsQuery.data?.products ?? [])
+      .filter((p) => p.is_active !== false && p.track_inventory !== false && p.product_type !== "service")
+      .map((p) => ({
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        unit: "Unit",
+      }));
   }, [demoMode, demoStore.inventory, productsQuery.data?.products]);
+
+  const receiveBranchAccounts = useMemo(() => {
+    const all = (financeQuery.data?.accounts ?? []).filter((a) => a.is_active !== false);
+    if (!receiveTarget?.outletId) return all;
+    return all.filter((a) => !a.outlet_id || a.outlet_id === receiveTarget.outletId);
+  }, [financeQuery.data?.accounts, receiveTarget?.outletId]);
+
+  const selectedReceiveAccount =
+    receiveBranchAccounts.find((a) => a.id === receiveAccountId) ??
+    receiveBranchAccounts.find((a) => a.account_type === "bank") ??
+    receiveBranchAccounts[0] ??
+    null;
 
   // Quick PO form state
   const [poSupplierId, setPoSupplierId] = useState("");
@@ -155,7 +198,7 @@ export default function OwnerPurchasesPage() {
   // Quick Supplier form state
   const [supName, setSupName] = useState("");
   const [supPic, setSupPic] = useState("");
-  const [supWa, setSupWa] = useState("628");
+  const [supWa, setSupWa] = useState("");
   const [supTerms, setSupTerms] = useState(14);
 
   const handleConfirmReceive = async (e: React.FormEvent) => {
@@ -174,16 +217,22 @@ export default function OwnerPurchasesPage() {
       return;
     }
 
-    const bankAccount =
-      financeQuery.data?.accounts.find((a) => a.account_type === "bank") ??
-      financeQuery.data?.accounts[0];
+    if (receiveTarget.paymentType === "cash" && canReadFinance && !selectedReceiveAccount) {
+      setErrorMsg(
+        `Cabang "${receiveTarget.outlet}" belum memiliki rekening kas/bank aktif untuk menerima PO tunai.`
+      );
+      return;
+    }
 
     setBusy(true);
     try {
       const res = (await lumaposApi.receivePurchaseOrder({
         poId: receiveTarget.id,
-        landedCost: landedCostInput,
-        financialAccountId: receiveTarget.paymentType === "cash" ? bankAccount?.id ?? null : null,
+        landedCost: Math.max(0, landedCostInput || 0),
+        financialAccountId:
+          receiveTarget.paymentType === "cash" && canReadFinance
+            ? selectedReceiveAccount?.id ?? null
+            : null,
       })) as { total_capitalized: number | string };
 
       setBannerMsg(
@@ -192,9 +241,12 @@ export default function OwnerPurchasesPage() {
         )} dikapitalisasi ke Persediaan (CoA 1201), batch FIFO terbentuk, dan jurnal tercatat otomatis.`
       );
       setReceiveTarget(null);
+      setReceiveAccountId("");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-purchases"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-finance"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
         queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
@@ -218,9 +270,12 @@ export default function OwnerPurchasesPage() {
       return;
     }
 
-    const dueDate = new Date(Date.now() + sup.paymentTermsDays * 86_400_000)
-      .toISOString()
-      .slice(0, 10);
+    if (poQty <= 0 || poConv <= 0 || poBuyPrice <= 0) {
+      setErrorMsg("Qty beli, isi/pack, dan harga beli/pack harus lebih besar dari 0.");
+      return;
+    }
+
+    const dueDate = formatWibDate(new Date(Date.now() + sup.paymentTermsDays * 86_400_000));
 
     if (demoMode) {
       demoStore.createPurchaseOrder({
@@ -228,7 +283,7 @@ export default function OwnerPurchasesPage() {
         supplierName: sup.name,
         outlet: "Cabang Pusat",
         paymentType: poPaymentType,
-        orderDate: new Date().toISOString().slice(0, 10),
+        orderDate: formatWibDate(new Date()),
         dueDate,
         landedCost: 0,
         items: [
@@ -283,12 +338,13 @@ export default function OwnerPurchasesPage() {
         action: "create_supplier",
         name: supName.trim(),
         contactPerson: supPic.trim(),
-        phoneWa: supWa.replace(/\D/g, ""),
+        phoneWa: normalizeWa(supWa),
         paymentTermsDays: supTerms,
       });
       await queryClient.invalidateQueries({ queryKey: ["owner-purchases"] });
       setSupName("");
       setSupPic("");
+      setSupWa("");
       setSupplierModalOpen(false);
     } catch (err) {
       setErrorMsg((err as Error).message || "Gagal menambah supplier.");
@@ -341,13 +397,13 @@ export default function OwnerPurchasesPage() {
         </div>
       )}
 
-      {errorMsg && (
+      {(errorMsg || (!demoMode && purchasesQuery.isError)) && (
         <div
           role="alert"
           className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3.5 py-2.5 text-xs font-medium text-semantic-down"
         >
           <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-          <span>{errorMsg}</span>
+          <span>{errorMsg || (purchasesQuery.error as Error)?.message || "Gagal memuat data pembelian."}</span>
         </div>
       )}
 
@@ -408,8 +464,15 @@ export default function OwnerPurchasesPage() {
                         {po.status === "ordered" && (
                           <button
                             onClick={() => {
+                              setErrorMsg(null);
                               setReceiveTarget(po);
                               setLandedCostInput(po.landedCost);
+                              const branchAccs = (financeQuery.data?.accounts ?? []).filter(
+                                (a) => a.is_active !== false && (!po.outletId || !a.outlet_id || a.outlet_id === po.outletId)
+                              );
+                              const defAcc =
+                                branchAccs.find((a) => a.account_type === "bank") ?? branchAccs[0];
+                              setReceiveAccountId(defAcc?.id ?? "");
                             }}
                             className="cta-pastel-gradient mt-2 inline-flex h-8 items-center gap-1.5 rounded-control px-3 text-[11px] font-bold"
                           >
@@ -483,12 +546,48 @@ export default function OwnerPurchasesPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setReceiveTarget(null)}
+                  onClick={() => {
+                    setReceiveTarget(null);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+
+              {!demoMode && receiveTarget.paymentType === "cash" && canReadFinance && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                    Rekening Pembayaran Cabang ({receiveTarget.outlet})
+                  </label>
+                  <select
+                    value={selectedReceiveAccount?.id ?? ""}
+                    onChange={(e) => setReceiveAccountId(e.target.value)}
+                    className="h-10 w-full rounded-control border border-pastel-lavender bg-white px-3 text-xs font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
+                  >
+                    {receiveBranchAccounts.length === 0 ? (
+                      <option value="">-- Belum ada rekening cabang ini --</option>
+                    ) : (
+                      receiveBranchAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          [{acc.coa_code}] {acc.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-ink-secondary">
@@ -538,7 +637,12 @@ export default function OwnerPurchasesPage() {
               <div className="rounded-xl bg-pastel-lilac/45 px-3.5 py-2.5 text-[11px] text-ink-secondary">
                 Jurnal Otomatis: <strong>Dr 1201 Persediaan</strong> •{" "}
                 <strong>
-                  Cr {receiveTarget.paymentType === "credit" ? "2101 Hutang Usaha (AP)" : "1103 Rekening Bank"}
+                  Cr{" "}
+                  {receiveTarget.paymentType === "credit"
+                    ? "2101 Hutang Usaha (AP)"
+                    : selectedReceiveAccount
+                    ? `${selectedReceiveAccount.coa_code} ${selectedReceiveAccount.name}`
+                    : "Rekening Cabang Aktif"}
                 </strong>
               </div>
 
@@ -576,12 +680,25 @@ export default function OwnerPurchasesPage() {
                 <h3 className="text-base font-bold text-ink-primary">Buat Purchase Order Baru</h3>
                 <button
                   type="button"
-                  onClick={() => setCreateOpen(false)}
+                  onClick={() => {
+                    setCreateOpen(false);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-ink-secondary">Supplier</label>
@@ -621,7 +738,7 @@ export default function OwnerPurchasesPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">Harga/Pack</label>
-                  <input type="number" min={0} value={poBuyPrice} onChange={(e) => setPoBuyPrice(Number(e.target.value))} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-bold tabular-nums" />
+                  <input type="number" min={1} required value={poBuyPrice} onChange={(e) => setPoBuyPrice(Number(e.target.value))} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-2.5 text-xs font-bold tabular-nums" />
                 </div>
               </div>
 
@@ -654,12 +771,24 @@ export default function OwnerPurchasesPage() {
                 <h3 className="text-base font-bold text-ink-primary">Tambah Supplier Baru</h3>
                 <button
                   type="button"
-                  onClick={() => setSupplierModalOpen(false)}
+                  onClick={() => {
+                    setSupplierModalOpen(false);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
               <input required value={supName} onChange={(e) => setSupName(e.target.value)} placeholder="Nama Perusahaan / Supplier" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs" />
               <div className="grid grid-cols-2 gap-3">
                 <input value={supPic} onChange={(e) => setSupPic(e.target.value)} placeholder="Nama Kontak PIC" className="h-10 rounded-control border border-pastel-lilac bg-white px-3 text-xs" />

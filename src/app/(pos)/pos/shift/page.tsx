@@ -35,8 +35,19 @@ const PETTY_CASH_CATEGORIES = [
   { label: "Utilitas & Perlengkapan Bar/Toko", coa: "6103" },
   { label: "Beli Bahan Baku Mendadak", coa: "1201" },
   { label: "Biaya Kurir / Operasional", coa: "6104" },
-  { label: "Setor Kas ke Brankas Pusat", coa: "1102" },
 ];
+
+// Label CoA otomatis untuk tipe non-petty (server menormalisasi: cash_drop -> 1102, cash_in -> 1101)
+const SYSTEM_CASH_LOG_LABELS: Record<string, string> = {
+  "1101": "Kas Masuk Laci",
+  "1102": "Cash Drop ke Brankas",
+  "1105": "Cicilan Kasbon Pelanggan",
+};
+
+const toWaPhone = (raw: string) => {
+  const digits = raw.replace(/\D/g, "");
+  return digits.startsWith("0") ? `62${digits.slice(1)}` : digits;
+};
 
 export default function PosShiftPage() {
   const { demoMode, me, ops, effectiveOutletId, invalidatePos } = usePosLiveData();
@@ -66,7 +77,8 @@ export default function PosShiftPage() {
 
   // State Blind Closing
   const [closingDenoms, setClosingDenoms] = useState<Record<string, number>>({});
-  const [closingCash, setClosingCash] = useState<number>(0);
+  const [closingCashInput, setClosingCashInput] = useState<string>("");
+  const closingCash = closingCashInput === "" ? 0 : Math.max(0, Number(closingCashInput) || 0);
   const [closingNotes, setClosingNotes] = useState("");
   const [liveClosingResult, setLiveClosingResult] = useState<BlindClosingResult | null>(null);
 
@@ -107,6 +119,11 @@ export default function PosShiftPage() {
   }, [demoMode]);
 
   const liveShift = ops?.activeShift ?? null;
+
+  // Rekap tutup shift milik cabang lain tidak boleh tampil saat Owner berpindah cabang
+  useEffect(() => {
+    setLiveClosingResult(null);
+  }, [effectiveOutletId]);
   const status: "open" | "closed" = demoMode
     ? demoStore.status
     : liveShift
@@ -149,7 +166,7 @@ export default function PosShiftPage() {
         id: l.id,
         logType: l.log_type,
         coaCode: coa,
-        categoryLabel: cat?.label ?? "Operasional",
+        categoryLabel: cat?.label ?? SYSTEM_CASH_LOG_LABELS[coa] ?? "Operasional",
         amount: Number(l.amount),
         notes: l.notes,
         receiptFileName: l.receipt_photo_path ? l.receipt_photo_path.split("/").pop() : undefined,
@@ -161,7 +178,13 @@ export default function PosShiftPage() {
     });
   }, [demoMode, demoStore.cashLogs, ops?.shiftCashLogs]);
 
-  const ordersCount = demoMode ? demoStore.orders.length : ops?.orders.length ?? 0;
+  const ordersCount = demoMode
+    ? demoStore.orders.length
+    : liveShift
+    ? (ops?.orders ?? []).filter((o) => o.shift_id === liveShift.id && o.status !== "voided").length
+    : 0;
+  const effectiveLogCoa =
+    logType === "cash_drop" ? "1102" : logType === "cash_in" ? "1101" : logCoa;
   const lastClosingResult = demoMode ? demoStore.lastClosingResult : liveClosingResult;
 
   const handleOpenShift = async (e: React.FormEvent) => {
@@ -218,11 +241,11 @@ export default function PosShiftPage() {
     if (logAmount <= 0 || !logNotes.trim()) return;
 
     if (demoMode) {
-      const cat = PETTY_CASH_CATEGORIES.find((c) => c.coa === logCoa);
+      const cat = PETTY_CASH_CATEGORIES.find((c) => c.coa === effectiveLogCoa);
       demoStore.addCashLog({
         logType,
-        coaCode: logCoa,
-        categoryLabel: cat?.label ?? "Operasional",
+        coaCode: effectiveLogCoa,
+        categoryLabel: cat?.label ?? SYSTEM_CASH_LOG_LABELS[effectiveLogCoa] ?? "Operasional",
         amount: logAmount,
         notes: logNotes.trim(),
         receiptFileName: logReceipt || undefined,
@@ -251,7 +274,7 @@ export default function PosShiftPage() {
         outletId: effectiveOutletId,
         shiftId: liveShift.id,
         logType,
-        categoryCoaCode: logCoa,
+        categoryCoaCode: effectiveLogCoa,
         amount: logAmount,
         notes: logNotes.trim(),
         receiptPhotoPath,
@@ -273,10 +296,15 @@ export default function PosShiftPage() {
     e.preventDefault();
     setErrorMsg(null);
 
+    if (closingCashInput.trim() === "") {
+      setErrorMsg("Isi total uang fisik di laci (ketik 0 bila laci kosong).");
+      return;
+    }
+
     if (demoMode) {
-      demoStore.finalizeBlindClosing(Math.max(0, closingCash), closingNotes.trim() || undefined);
+      demoStore.finalizeBlindClosing(closingCash, closingNotes.trim() || undefined);
       setClosingDenoms({});
-      setClosingCash(0);
+      setClosingCashInput("");
       setClosingNotes("");
       return;
     }
@@ -286,18 +314,18 @@ export default function PosShiftPage() {
       return;
     }
 
-    const cashSalesSnapshot = (ops?.orders ?? [])
-      .filter((o) => o.payment_method === "cash" && o.status !== "voided")
-      .reduce((s, o) => s + Number(o.net_amount), 0);
-
     setBusy(true);
     try {
       const res = (await lumaposApi.closeShiftBlind({
         shiftId: liveShift.id,
-        actualCash: Math.max(0, closingCash),
+        actualCash: closingCash,
         denominations: Object.keys(closingDenoms).length > 0 ? closingDenoms : null,
         notes: closingNotes.trim() || null,
       })) as {
+        opening_cash?: number | string;
+        cash_sales?: number | string;
+        cash_in?: number | string;
+        cash_out?: number | string;
         expected_cash: number | string;
         actual_cash: number | string;
         cash_variance: number | string;
@@ -312,10 +340,10 @@ export default function PosShiftPage() {
           hour: "2-digit",
           minute: "2-digit",
         }),
-        openingCash,
-        cashSales: cashSalesSnapshot,
-        cashIn: 0,
-        cashOut: 0,
+        openingCash: Number(res.opening_cash ?? openingCash),
+        cashSales: Number(res.cash_sales ?? 0),
+        cashIn: Number(res.cash_in ?? 0),
+        cashOut: Number(res.cash_out ?? 0),
         expectedCash: Number(res.expected_cash),
         actualCash: Number(res.actual_cash),
         variance: Number(res.cash_variance),
@@ -323,7 +351,7 @@ export default function PosShiftPage() {
       });
 
       setClosingDenoms({});
-      setClosingCash(0);
+      setClosingCashInput("");
       setClosingNotes("");
       invalidatePos();
     } catch (err) {
@@ -525,7 +553,10 @@ export default function PosShiftPage() {
                     type="number"
                     min={0}
                     value={openAmount}
-                    onChange={(e) => setOpenAmount(Number(e.target.value))}
+                    onChange={(e) => {
+                      setOpenDenoms({});
+                      setOpenAmount(Math.max(0, Number(e.target.value) || 0));
+                    }}
                     className="h-12 w-full rounded-control border border-pastel-lavender bg-white px-4 text-base font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                   />
                 </div>
@@ -633,17 +664,23 @@ export default function PosShiftPage() {
               <label className="mb-1 block text-xs font-semibold text-ink-secondary">
                 Kategori Akuntansi (CoA)
               </label>
-              <select
-                value={logCoa}
-                onChange={(e) => setLogCoa(e.target.value)}
-                className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-medium text-ink-primary focus:border-accent-violet focus:outline-none"
-              >
-                {PETTY_CASH_CATEGORIES.map((c) => (
-                  <option key={c.coa} value={c.coa}>
-                    [{c.coa}] {c.label}
-                  </option>
-                ))}
-              </select>
+              {logType === "petty_cash_out" ? (
+                <select
+                  value={logCoa}
+                  onChange={(e) => setLogCoa(e.target.value)}
+                  className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-medium text-ink-primary focus:border-accent-violet focus:outline-none"
+                >
+                  {PETTY_CASH_CATEGORIES.map((c) => (
+                    <option key={c.coa} value={c.coa}>
+                      [{c.coa}] {c.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="flex h-11 items-center rounded-control border border-pastel-lilac bg-pastel-lilac/30 px-3 text-xs font-medium text-ink-secondary">
+                  [{effectiveLogCoa}] {SYSTEM_CASH_LOG_LABELS[effectiveLogCoa]} (otomatis)
+                </p>
+              )}
             </div>
 
             <div>
@@ -829,6 +866,27 @@ export default function PosShiftPage() {
                 </div>
               </div>
 
+              {/* Versi cetak thermal 58mm (hanya tampil saat window.print) */}
+              <div id="thermal-receipt-print" className="hidden font-mono text-[11px] leading-snug print:block">
+                <p className="text-center font-bold">REKAP TUTUP SHIFT</p>
+                <p className="text-center">{outletName}</p>
+                <p>Kasir: {cashierName}</p>
+                <p>Tutup: {lastClosingResult.closedAt}</p>
+                <p>--------------------------------</p>
+                <p className="tabular-nums">Modal Awal : {formatIDR(lastClosingResult.openingCash)}</p>
+                <p className="tabular-nums">Jual Tunai : {formatIDR(lastClosingResult.cashSales)}</p>
+                <p className="tabular-nums">Kas Masuk  : {formatIDR(lastClosingResult.cashIn)}</p>
+                <p className="tabular-nums">Kas Keluar : {formatIDR(lastClosingResult.cashOut)}</p>
+                <p>--------------------------------</p>
+                <p className="tabular-nums">Ekspektasi : {formatIDR(lastClosingResult.expectedCash)}</p>
+                <p className="tabular-nums">Fisik      : {formatIDR(lastClosingResult.actualCash)}</p>
+                <p className="tabular-nums font-bold">
+                  Selisih    : {lastClosingResult.variance >= 0 ? "+" : ""}
+                  {formatIDR(lastClosingResult.variance)}
+                </p>
+                {lastClosingResult.notes && <p>Catatan: {lastClosingResult.notes}</p>}
+              </div>
+
               <div className="flex flex-wrap justify-end gap-2.5 border-t border-pastel-lilac pt-4">
                 <button
                   type="button"
@@ -839,14 +897,18 @@ export default function PosShiftPage() {
                       `Waktu Tutup: ${lastClosingResult.closedAt}`,
                       `Modal Awal: ${formatIDR(lastClosingResult.openingCash)}`,
                       `Penjualan Tunai: ${formatIDR(lastClosingResult.cashSales)}`,
+                      `Kas Masuk: ${formatIDR(lastClosingResult.cashIn)}`,
+                      `Kas Keluar / Cash Drop: ${formatIDR(lastClosingResult.cashOut)}`,
                       `Ekspektasi Sistem: ${formatIDR(lastClosingResult.expectedCash)}`,
                       `Kas Fisik Dilaporkan: ${formatIDR(lastClosingResult.actualCash)}`,
                       `Selisih Kas: ${lastClosingResult.variance >= 0 ? "+" : ""}${formatIDR(lastClosingResult.variance)}`,
                       ...(lastClosingResult.notes ? [`Catatan: ${lastClosingResult.notes}`] : []),
                     ].join("\n");
-                    const ownerPhone = (ops?.outlet?.phone ?? "").replace(/\D/g, "");
+                    const ownerPhone = toWaPhone(ops?.outlet?.phone ?? "");
                     window.open(
-                      `https://wa.me/${ownerPhone}?text=${encodeURIComponent(summary)}`,
+                      ownerPhone
+                        ? `https://wa.me/${ownerPhone}?text=${encodeURIComponent(summary)}`
+                        : `https://wa.me/?text=${encodeURIComponent(summary)}`,
                       "_blank",
                       "noopener,noreferrer"
                     );
@@ -882,8 +944,11 @@ export default function PosShiftPage() {
                     type="number"
                     min={0}
                     required
-                    value={closingCash || ""}
-                    onChange={(e) => setClosingCash(Number(e.target.value))}
+                    value={closingCashInput}
+                    onChange={(e) => {
+                      setClosingDenoms({});
+                      setClosingCashInput(e.target.value);
+                    }}
                     placeholder="Gunakan kalkulator pecahan atau ketik total"
                     className="h-12 w-full rounded-control border border-pastel-lavender bg-white px-4 text-base font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                   />
@@ -919,7 +984,7 @@ export default function PosShiftPage() {
                   counts={closingDenoms}
                   onChange={(nextCounts, total) => {
                     setClosingDenoms(nextCounts);
-                    setClosingCash(total);
+                    setClosingCashInput(Object.keys(nextCounts).length > 0 ? String(total) : "");
                   }}
                 />
               </div>

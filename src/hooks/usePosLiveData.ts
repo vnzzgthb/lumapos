@@ -89,6 +89,7 @@ export interface LiveShiftCashLogRow {
 
 export interface LivePosOrderRow {
   id: string;
+  shift_id?: string | null;
   invoice_number: string;
   public_receipt_token: string;
   order_type: string;

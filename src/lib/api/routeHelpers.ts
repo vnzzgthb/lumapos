@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import Decimal from "decimal.js";
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
   getServerSession,
@@ -21,10 +22,14 @@ export function markSessionRevoked(sessionId: string) {
   });
 }
 
-async function isSessionRevoked(sessionId: string): Promise<boolean> {
+async function checkSessionRevokedStatus(
+  sessionId: string
+): Promise<"active" | "revoked" | "db_error"> {
   const now = Date.now();
   const cached = revokedSessionCache.get(sessionId);
-  if (cached && cached.expiresAt > now) return cached.isRevoked;
+  if (cached && cached.expiresAt > now) {
+    return cached.isRevoked ? "revoked" : "active";
+  }
 
   try {
     const res = await dbQuery<{ is_revoked: boolean }>(
@@ -34,9 +39,10 @@ async function isSessionRevoked(sessionId: string): Promise<boolean> {
     const isRevoked = res.rows.length === 0 || res.rows[0].is_revoked === true;
     if (revokedSessionCache.size > 2000) revokedSessionCache.clear();
     revokedSessionCache.set(sessionId, { expiresAt: now + SESSION_CHECK_TTL_MS, isRevoked });
-    return isRevoked;
-  } catch {
-    return false;
+    return isRevoked ? "revoked" : "active";
+  } catch (err) {
+    console.error("isSessionRevoked DB check failed (fail-closed):", err);
+    return "db_error";
   }
 }
 
@@ -63,11 +69,31 @@ export function docCode(prefix: string): string {
 }
 
 export async function requireRole(
-  allowedRoles: readonly StaffRole[]
+  allowedRoles: readonly StaffRole[],
+  opts?: { allowPinLocked?: boolean }
 ): Promise<{ session: AuthedSession } | { response: NextResponse }> {
   const session = await getServerSession();
   if (!session) {
     return { response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) };
+  }
+  if (session.mustChangePassword) {
+    return {
+      response: NextResponse.json(
+        { error: "MUST_CHANGE_PASSWORD: Wajib mengganti password awal terlebih dahulu." },
+        { status: 403 }
+      ),
+    };
+  }
+  if (!opts?.allowPinLocked) {
+    const store = await cookies();
+    if (store.get(PIN_LOCK_COOKIE_NAME)?.value === "1") {
+      return {
+        response: NextResponse.json(
+          { error: "PIN_LOCKED: Layar sedang terkunci PIN. Buka kunci terlebih dahulu." },
+          { status: 423 }
+        ),
+      };
+    }
   }
   if (!session.businessId) {
     return {
@@ -83,18 +109,37 @@ export async function requireRole(
 
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
   if (!demoMode && process.env.DATABASE_URL) {
-    if (session.sessionId && (await isSessionRevoked(session.sessionId))) {
-      const res = NextResponse.json(
-        { error: "SESSION_REVOKED: Sesi Anda dihentikan karena login di perangkat lain atau dicabut Admin." },
-        { status: 401 }
-      );
-      res.cookies.delete(SESSION_COOKIE_NAME);
-      res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
-      res.cookies.delete(PIN_LOCK_COOKIE_NAME);
-      return { response: res };
+    if (session.sessionId) {
+      const sesStatus = await checkSessionRevokedStatus(session.sessionId);
+      if (sesStatus === "db_error") {
+        return {
+          response: NextResponse.json(
+            { error: "Verifikasi sesi database sementara tidak tersedia. Coba lagi." },
+            { status: 503 }
+          ),
+        };
+      }
+      if (sesStatus === "revoked") {
+        const res = NextResponse.json(
+          { error: "SESSION_REVOKED: Sesi Anda dihentikan karena login di perangkat lain atau dicabut Admin." },
+          { status: 401 }
+        );
+        res.cookies.delete(SESSION_COOKIE_NAME);
+        res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
+        res.cookies.delete(PIN_LOCK_COOKIE_NAME);
+        return { response: res };
+      }
     }
     const tenantAccess = await checkTenantAccessByBusinessId(session.businessId);
     if (!tenantAccess.ok) {
+      if (tenantAccess.reason === "db_error") {
+        return {
+          response: NextResponse.json(
+            { error: "Verifikasi lisensi database sementara tidak tersedia. Coba lagi." },
+            { status: 503 }
+          ),
+        };
+      }
       return {
         response: NextResponse.json(
           { error: "Akses usaha sedang ditangguhkan atau masa langganan berakhir." },

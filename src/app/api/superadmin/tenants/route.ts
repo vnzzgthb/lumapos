@@ -1,6 +1,7 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { dbQuery } from "@/lib/db/pool";
-import { getServerSession } from "@/lib/auth/session";
+import { getServerSession, PIN_LOCK_COOKIE_NAME } from "@/lib/auth/session";
 import {
   formatOwnerUsername,
   getPlatformAdminUsername,
@@ -8,7 +9,7 @@ import {
   isPlatformAdminEmail,
   normalizeOwnerLogin,
 } from "@/lib/auth/platformAdmin";
-import { isUuid, readJson, strField } from "@/lib/api/routeHelpers";
+import { isUuid, markSessionRevoked, readJson, strField } from "@/lib/api/routeHelpers";
 
 const USERNAME_OR_EMAIL_RE = /^([a-z0-9._-]{3,40}|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
 
@@ -17,6 +18,15 @@ async function requireSuperAdmin() {
   if (!session || (!session.isPlatformAdmin && !isPlatformAdminEmail(session.email))) {
     return {
       response: NextResponse.json({ error: "Forbidden: Khusus Super Admin." }, { status: 403 }),
+    };
+  }
+  const cookieStore = await cookies();
+  if (cookieStore.get(PIN_LOCK_COOKIE_NAME)?.value === "1") {
+    return {
+      response: NextResponse.json(
+        { error: "PIN_LOCKED: Layar sedang terkunci PIN. Buka kunci terlebih dahulu." },
+        { status: 423 }
+      ),
     };
   }
   return { session };
@@ -232,16 +242,30 @@ export async function PATCH(request: Request) {
       if (!row) {
         return NextResponse.json({ error: "Akun UMKM tidak ditemukan." }, { status: 404 });
       }
-      await dbQuery(
+      const updatedUser = await dbQuery<{ id: string }>(
         `UPDATE public.app_users
          SET password_hash = crypt($1, gen_salt('bf', 10)),
              must_change_password = TRUE,
              failed_login_attempts = 0,
              locked_until = NULL,
              updated_at = NOW()
-         WHERE id = $2 OR LOWER(email) = LOWER($3)`,
+         WHERE id = $2 OR LOWER(email) = LOWER($3)
+         RETURNING id`,
         [tempPass, row.user_id, row.email]
       );
+      // Putus seluruh sesi aktif perangkat owner agar password lama langsung tidak berlaku
+      for (const u of updatedUser.rows) {
+        const rev = await dbQuery<{ id: string }>(
+          `UPDATE public.active_sessions
+           SET is_revoked = TRUE, revoked_at = NOW()
+           WHERE user_id = $1 AND is_revoked = FALSE
+           RETURNING id`,
+          [u.id]
+        );
+        for (const s of rev.rows) {
+          markSessionRevoked(s.id);
+        }
+      }
       return NextResponse.json({
         data: {
           id: body.id,
@@ -335,6 +359,34 @@ export async function DELETE(request: Request) {
   }
 
   try {
+    // Cek terlebih dahulu apakah akun sudah onboarding / memiliki usaha aktif — dilarang hapus agar lisensi tidak lepas
+    const check = await dbQuery<{ user_id: string | null; has_business: boolean }>(
+      `SELECT w.user_id,
+              EXISTS (
+                SELECT 1 FROM public.businesses b
+                LEFT JOIN public.app_users u ON u.id = b.owner_user_id
+                WHERE (w.user_id IS NOT NULL AND b.owner_user_id = w.user_id)
+                   OR LOWER(u.email) = LOWER(w.email)
+              ) AS has_business
+       FROM public.platform_owner_whitelist w
+       WHERE w.id = $1
+       LIMIT 1`,
+      [id]
+    );
+    const target = check.rows[0];
+    if (!target) {
+      return NextResponse.json({ error: "Akun UMKM tidak ditemukan." }, { status: 404 });
+    }
+    if (target.has_business) {
+      return NextResponse.json(
+        {
+          error:
+            "Akun UMKM yang sudah memiliki usaha aktif tidak dapat dihapus dari daftar lisensi. Gunakan tombol Suspend atau biarkan masa aktif berakhir.",
+        },
+        { status: 409 }
+      );
+    }
+
     const wl = await dbQuery<{ user_id: string | null }>(
       "DELETE FROM public.platform_owner_whitelist WHERE id = $1 RETURNING user_id",
       [id]

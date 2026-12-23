@@ -19,8 +19,15 @@ export async function GET(request: Request) {
   const auth = await requireRole(GET_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
+  const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
   const outletId = new URL(request.url).searchParams.get("outletId");
-  const filterOutletId = isUuid(outletId) ? outletId : null;
+  const filterOutletId = canSwitchOutlet
+    ? isUuid(outletId)
+      ? outletId
+      : null
+    : isUuid(session.outletId)
+    ? session.outletId
+    : null;
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
@@ -142,10 +149,13 @@ export async function POST(request: Request) {
         }
         const i = raw as Record<string, unknown>;
         const qtyOrdered = parseDecimal(i.qtyOrdered, { maxDecimals: 4, allowZero: false });
-        const unitBuyPrice = parseDecimal(i.unitBuyPrice, { maxDecimals: 4 });
+        const unitBuyPrice = parseDecimal(i.unitBuyPrice, { maxDecimals: 4, allowZero: false });
         const conv = parseDecimal(i.conversionFactor ?? 1, { maxDecimals: 4, allowZero: false });
         if (!isUuid(i.productId) || !qtyOrdered || !unitBuyPrice || !conv) {
-          return NextResponse.json({ error: "Data item PO tidak valid." }, { status: 400 });
+          return NextResponse.json(
+            { error: "Data item PO tidak valid (qty, konversi, dan harga beli harus > 0)." },
+            { status: 400 }
+          );
         }
         const lineSub = qtyOrdered.mul(unitBuyPrice).toDecimalPlaces(2);
         subtotalSum = subtotalSum.plus(lineSub);
@@ -171,6 +181,30 @@ export async function POST(request: Request) {
           outletId = outRes.rows[0]?.id ?? null;
         }
         if (!outletId) throw { code: "P0001", message: "Cabang aktif tidak ditemukan." };
+        const supCheck = await client.query<{ id: string }>(
+          "SELECT id FROM public.suppliers WHERE id = $1 AND business_id = $2",
+          [body.supplierId, session.businessId]
+        );
+        if (!supCheck.rows[0]) {
+          throw { code: "P0001", message: "Supplier tidak ditemukan pada bisnis ini." };
+        }
+        const prodIds = Array.from(new Set(parsedItems.map((it) => it.productId)));
+        const validProds = await client.query<{ id: string; product_type: string; track_inventory: boolean; is_active: boolean }>(
+          "SELECT id, product_type, track_inventory, is_active FROM public.products WHERE business_id = $1 AND id = ANY($2::uuid[])",
+          [session.businessId, prodIds]
+        );
+        if (validProds.rows.length !== prodIds.length) {
+          throw { code: "P0001", message: "Salah satu produk PO tidak ditemukan." };
+        }
+        const invalidProd = validProds.rows.find(
+          (p) => !p.is_active || !p.track_inventory || p.product_type === "service"
+        );
+        if (invalidProd) {
+          throw {
+            code: "P0001",
+            message: "Produk arsip atau produk jasa (non-stok) tidak dapat dimasukkan ke Purchase Order.",
+          };
+        }
         const poNumber = strField(body.poNumber, 60) || docCode("PO");
         const total = subtotalSum.plus(landedCost);
         const poRes = await client.query<{ id: string }>(

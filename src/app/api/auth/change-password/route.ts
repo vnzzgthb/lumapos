@@ -1,9 +1,11 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { dbQuery } from "@/lib/db/pool";
 import {
   getServerSession,
   getSessionCookieOptions,
   LAST_ACTIVE_COOKIE_NAME,
+  PIN_LOCK_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   signSessionToken,
 } from "@/lib/auth/session";
@@ -15,20 +17,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const cookieStore = await cookies();
+  if (cookieStore.get(PIN_LOCK_COOKIE_NAME)?.value === "1") {
+    return NextResponse.json(
+      { error: "PIN_LOCKED: Buka kunci layar PIN terlebih dahulu sebelum mengubah kredensial." },
+      { status: 423 }
+    );
+  }
+
   const body = await readJson(request);
   const currentPassword = typeof body?.currentPassword === "string" ? body.currentPassword : "";
   const newPassword = typeof body?.newPassword === "string" ? body.newPassword : "";
-  if (
-    newPassword.length < 8 ||
-    newPassword.length > 72 ||
-    !/[A-Za-z]/.test(newPassword) ||
-    !/\d/.test(newPassword)
-  ) {
-    return NextResponse.json(
-      { error: "Password baru wajib 8–72 karakter dan mengandung kombinasi huruf serta angka." },
-      { status: 400 }
-    );
-  }
 
   try {
     // Jika bukan login pertama paksa (must_change_password = FALSE), wajib verifikasi password/PIN lama
@@ -45,6 +44,7 @@ export async function POST(request: Request) {
          EXISTS (
            SELECT 1 FROM public.staff_memberships sm
            WHERE sm.user_id = u.id
+             AND sm.is_active = TRUE
              AND sm.pin_hash IS NOT NULL
              AND sm.pin_hash = crypt($2, sm.pin_hash)
          ) AS pin_ok
@@ -54,6 +54,28 @@ export async function POST(request: Request) {
       [session.userId, currentPassword]
     );
     const uRow = userCheck.rows[0];
+    const isStaffPinAccount =
+      session.role !== "owner" && !session.isPlatformAdmin && !uRow?.must_change_password;
+
+    if (isStaffPinAccount) {
+      if (!/^\d{6}$/.test(newPassword.trim())) {
+        return NextResponse.json(
+          { error: "PIN login pegawai baru wajib tepat 6 digit angka." },
+          { status: 400 }
+        );
+      }
+    } else if (
+      newPassword.length < 8 ||
+      newPassword.length > 72 ||
+      !/[A-Za-z]/.test(newPassword) ||
+      !/\d/.test(newPassword)
+    ) {
+      return NextResponse.json(
+        { error: "Password baru wajib 8–72 karakter dan mengandung kombinasi huruf serta angka." },
+        { status: 400 }
+      );
+    }
+
     if (uRow && !uRow.must_change_password) {
       if (!currentPassword) {
         return NextResponse.json(
@@ -61,7 +83,11 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      const verified = uRow.has_pass ? uRow.pass_ok : uRow.pin_ok;
+      const verified = isStaffPinAccount
+        ? uRow.pin_ok || uRow.pass_ok
+        : uRow.has_pass
+        ? uRow.pass_ok
+        : uRow.pin_ok;
       if (!verified) {
         return NextResponse.json(
           { error: "Password / PIN saat ini salah." },
@@ -70,26 +96,28 @@ export async function POST(request: Request) {
       }
     }
 
-    await dbQuery(
-      `UPDATE public.app_users
-       SET password_hash = crypt($1, gen_salt('bf', 10)),
-           must_change_password = FALSE,
-           failed_login_attempts = 0,
-           locked_until = NULL,
-           updated_at = NOW()
-       WHERE id = $2`,
-      [newPassword, session.userId]
-    );
-
-    if (session.businessId) {
+    if (isStaffPinAccount) {
+      // Pegawai non-owner login menggunakan PIN 6 digit pada staff_memberships.pin_hash
       await dbQuery(
         `UPDATE public.staff_memberships
          SET pin_hash = crypt($1, gen_salt('bf', 10)),
              pin_failed_attempts = 0,
              pin_locked_until = NULL,
              updated_at = NOW()
-         WHERE user_id = $2 AND business_id = $3 AND role = 'owner'`,
-        [newPassword, session.userId, session.businessId]
+         WHERE user_id = $2 AND business_id = $3 AND is_active = TRUE`,
+        [newPassword.trim(), session.userId, session.businessId]
+      );
+    } else {
+      // Owner / Superadmin: perbarui HANYA app_users.password_hash (jangan timpa pin_hash 6 digit /pin-lock!)
+      await dbQuery(
+        `UPDATE public.app_users
+         SET password_hash = crypt($1, gen_salt('bf', 10)),
+             must_change_password = FALSE,
+             failed_login_attempts = 0,
+             locked_until = NULL,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [newPassword, session.userId]
       );
     }
 
@@ -97,13 +125,16 @@ export async function POST(request: Request) {
       ...session,
       mustChangePassword: false,
     });
-    const destination = session.isPlatformAdmin && !session.businessId
-      ? "/superadmin"
-      : !session.businessId
-      ? "/onboarding"
-      : ["owner", "co_owner_finance"].includes(session.role)
-      ? "/owner"
-      : "/pos";
+    const destination =
+      session.isPlatformAdmin && !session.businessId
+        ? "/superadmin"
+        : !session.businessId
+        ? "/onboarding"
+        : session.role === "warehouse_staff"
+        ? "/owner/inventory"
+        : ["owner", "co_owner_finance"].includes(session.role)
+        ? "/owner"
+        : "/pos";
 
     const cookieOpts = getSessionCookieOptions(request);
     const res = NextResponse.json({ data: { ok: true, destination } });
@@ -113,7 +144,7 @@ export async function POST(request: Request) {
   } catch (err) {
     console.error("POST /api/auth/change-password error:", err);
     return NextResponse.json(
-      { error: "Gagal menyimpan password baru ke database." },
+      { error: "Gagal menyimpan kredensial baru ke database." },
       { status: 500 }
     );
   }

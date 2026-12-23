@@ -11,7 +11,7 @@ import {
   strField,
 } from "@/lib/api/routeHelpers";
 
-const GET_ROLES = ["owner", "co_owner_finance", "outlet_manager"] as const;
+const GET_ROLES = ["owner", "co_owner_finance", "outlet_manager", "warehouse_staff"] as const;
 const WRITE_ROLES = ["owner", "outlet_manager"] as const;
 const PRODUCT_TYPES = [
   "single",
@@ -83,14 +83,51 @@ async function resolveUnitId(
   unitId: unknown,
   unitName: unknown
 ): Promise<string | null> {
-  if (isUuid(unitId)) return unitId;
   const label = strField(unitName, 40);
+  if (isUuid(unitId) && !label) return unitId;
   if (!label) return null;
-  const short = label.split(/\s|\(/)[0].toLowerCase().slice(0, 12) || "unit";
+
+  if (isUuid(unitId)) {
+    const existing = await client.query<{ id: string; name: string; short_name: string }>(
+      "SELECT id, name, short_name FROM public.units WHERE id = $1 AND business_id = $2",
+      [unitId, businessId]
+    );
+    const row = existing.rows[0];
+    if (
+      row &&
+      (row.name.toLowerCase() === label.toLowerCase() ||
+        row.short_name.toLowerCase() === label.toLowerCase())
+    ) {
+      return row.id;
+    }
+  }
+
+  const byName = await client.query<{ id: string }>(
+    "SELECT id FROM public.units WHERE business_id = $1 AND (LOWER(name) = LOWER($2) OR LOWER(short_name) = LOWER($2)) LIMIT 1",
+    [businessId, label]
+  );
+  if (byName.rows[0]) return byName.rows[0].id;
+
+  const baseSlug =
+    label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 16) || "unit";
+  let short = baseSlug;
+  for (let i = 1; i <= 5; i += 1) {
+    const taken = await client.query<{ id: string }>(
+      "SELECT id FROM public.units WHERE business_id = $1 AND short_name = $2 LIMIT 1",
+      [businessId, short]
+    );
+    if (!taken.rows[0]) break;
+    short = `${baseSlug.slice(0, 13)}-${i + 1}`;
+  }
+
   const upserted = await client.query<{ id: string }>(
     `INSERT INTO public.units (business_id, name, short_name)
      VALUES ($1, $2, $3)
-     ON CONFLICT (business_id, short_name) DO UPDATE SET name = public.units.name
+     ON CONFLICT (business_id, short_name) DO UPDATE SET name = EXCLUDED.name
      RETURNING id`,
     [businessId, label, short]
   );
@@ -102,41 +139,96 @@ async function syncDirectHpp(
   businessId: string,
   productId: string,
   body: Record<string, unknown>,
-  fallbackOutletId?: string | null
+  options: {
+    fallbackOutletId?: string | null;
+    isUpdate?: boolean;
+    trackInventory?: boolean;
+    variantIds?: string[];
+  } = {}
 ) {
-  if (body.directHpp === undefined || body.directHpp === null || body.directHpp === "") return;
-  const avgCost = parseDecimal(body.directHpp, { maxDecimals: 4 });
-  if (!avgCost) return;
+  if (options.trackInventory === false) return;
+  const hasHpp = body.directHpp !== undefined && body.directHpp !== null && body.directHpp !== "";
+  const avgCost = hasHpp ? parseDecimal(body.directHpp, { maxDecimals: 4 }) : null;
+  const initQty =
+    !options.isUpdate && body.stockQty !== undefined && body.stockQty !== null && body.stockQty !== ""
+      ? parseDecimal(body.stockQty, { maxDecimals: 4 }) ?? new Decimal(0)
+      : new Decimal(0);
 
-  let outletId = isUuid(body.outletId) ? body.outletId : isUuid(fallbackOutletId) ? fallbackOutletId : null;
+  if (!avgCost && (options.isUpdate || initQty.lte(0))) return;
+  const safeCost = avgCost ?? new Decimal(0);
+
+  const explicitOutletId = isUuid(body.outletId)
+    ? body.outletId
+    : isUuid(options.fallbackOutletId)
+    ? options.fallbackOutletId
+    : null;
+
+  // Pada EDIT di mode "Semua Cabang" (outletId null): jangan sisipkan stok phantom ke cabang pertama
+  if (options.isUpdate && !explicitOutletId) {
+    if (avgCost) {
+      await client.query(
+        "UPDATE public.inventory_balances SET avg_cost = $1 WHERE business_id = $2 AND product_id = $3",
+        [safeCost.toFixed(4), businessId, productId]
+      );
+    }
+    return;
+  }
+
+  let outletId = explicitOutletId;
   if (!outletId) {
-    const outRes = await client.query<{ id: string }>(
-      "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1",
-      [businessId]
-    );
-    outletId = outRes.rows[0]?.id ?? null;
+    const allowedIds =
+      body.outletOverrides &&
+      typeof body.outletOverrides === "object" &&
+      Array.isArray((body.outletOverrides as { allowed_outlet_ids?: unknown[] }).allowed_outlet_ids)
+        ? (body.outletOverrides as { allowed_outlet_ids: unknown[] }).allowed_outlet_ids.filter(
+            (x): x is string => isUuid(x)
+          )
+        : [];
+    if (allowedIds.length > 0) {
+      outletId = allowedIds[0];
+    } else {
+      const outRes = await client.query<{ id: string }>(
+        "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1",
+        [businessId]
+      );
+      outletId = outRes.rows[0]?.id ?? null;
+    }
   }
   if (!outletId) return;
 
-  const bal = await client.query<{ id: string }>(
-    `SELECT id FROM public.inventory_balances
-     WHERE business_id = $1 AND outlet_id = $2 AND product_id = $3
-       AND COALESCE(variant_id, $4::uuid) = $4::uuid`,
-    [businessId, outletId, productId, NIL_UUID]
-  );
-  if (bal.rows[0]) {
-    await client.query(
-      "UPDATE public.inventory_balances SET avg_cost = $1 WHERE id = $2",
-      [avgCost.toFixed(4), bal.rows[0].id]
+  const targetVariants: (string | null)[] =
+    options.variantIds && options.variantIds.length > 0 ? options.variantIds : [null];
+
+  for (const variantId of targetVariants) {
+    const bal = await client.query<{ id: string }>(
+      `SELECT id FROM public.inventory_balances
+       WHERE business_id = $1 AND outlet_id = $2 AND product_id = $3
+         AND COALESCE(variant_id, $4::uuid) = COALESCE($5::uuid, $4::uuid)`,
+      [businessId, outletId, productId, NIL_UUID, variantId]
     );
-  } else {
-    const initQty = parseDecimal(body.stockQty ?? 0, { maxDecimals: 4 }) ?? new Decimal(0);
-    await client.query(
-      `INSERT INTO public.inventory_balances
-         (business_id, outlet_id, product_id, qty_on_hand, avg_cost, last_purchase_cost)
-       VALUES ($1, $2, $3, $4, $5, $5)`,
-      [businessId, outletId, productId, initQty.toFixed(4), avgCost.toFixed(4)]
-    );
+    if (bal.rows[0]) {
+      if (avgCost) {
+        await client.query("UPDATE public.inventory_balances SET avg_cost = $1 WHERE id = $2", [
+          safeCost.toFixed(4),
+          bal.rows[0].id,
+        ]);
+      }
+    } else if (!options.isUpdate || avgCost) {
+      const qtyForInsert = options.isUpdate ? new Decimal(0) : initQty;
+      await client.query(
+        `INSERT INTO public.inventory_balances
+           (business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost)
+         VALUES ($1, $2, $3, $4, $5, $6, $6)`,
+        [
+          businessId,
+          outletId,
+          productId,
+          variantId,
+          qtyForInsert.toFixed(4),
+          safeCost.toFixed(4),
+        ]
+      );
+    }
   }
 }
 
@@ -145,10 +237,15 @@ async function syncProductRelations(
   businessId: string,
   productId: string,
   body: Record<string, unknown>
-): Promise<string | null> {
+): Promise<{ error: string | null; activeVariantIds: string[] }> {
+  const activeVariantIds: string[] = [];
+
   if (Array.isArray(body.variants)) {
+    const keptIds: string[] = [];
     for (const raw of body.variants) {
-      if (!raw || typeof raw !== "object") return "Format varian tidak valid.";
+      if (!raw || typeof raw !== "object") {
+        return { error: "Format varian tidak valid.", activeVariantIds };
+      }
       const v = raw as Record<string, unknown>;
       const sku = strField(v.sku, 80);
       const variantName = strField(v.variantName, 120);
@@ -158,14 +255,36 @@ async function syncProductRelations(
           ? parseDecimal(v.ojolPrice)
           : null;
       if (!sku || !variantName || !sellPrice || (v.ojolPrice && !ojolPrice)) {
-        return "Data varian wajib berisi sku, variantName, dan sellPrice valid.";
+        return {
+          error: "Data varian wajib berisi sku, variantName, dan sellPrice valid.",
+          activeVariantIds,
+        };
       }
-      if (isUuid(v.id)) {
-        await client.query(
+
+      const skuConflict = await client.query<{ id: string; product_id: string }>(
+        "SELECT id, product_id FROM public.product_variants WHERE business_id = $1 AND sku = $2 LIMIT 1",
+        [businessId, sku]
+      );
+      if (skuConflict.rows[0] && skuConflict.rows[0].product_id !== productId) {
+        return {
+          error: `SKU varian "${sku}" sudah digunakan oleh produk lain. Gunakan SKU yang unik.`,
+          activeVariantIds,
+        };
+      }
+
+      const targetVariantId = isUuid(v.id)
+        ? v.id
+        : skuConflict.rows[0]?.product_id === productId
+        ? skuConflict.rows[0].id
+        : null;
+
+      if (targetVariantId) {
+        const upd = await client.query<{ id: string }>(
           `UPDATE public.product_variants
            SET sku = $1, barcode = $2, variant_name = $3, attributes = $4::jsonb,
                sell_price = $5, ojol_price = $6, is_active = $7
-           WHERE id = $8 AND business_id = $9 AND product_id = $10`,
+           WHERE id = $8 AND business_id = $9 AND product_id = $10
+           RETURNING id`,
           [
             sku,
             strField(v.barcode, 80) || null,
@@ -174,23 +293,21 @@ async function syncProductRelations(
             sellPrice.toFixed(2),
             ojolPrice ? ojolPrice.toFixed(2) : null,
             v.isActive !== false,
-            v.id,
+            targetVariantId,
             businessId,
             productId,
           ]
         );
+        if (upd.rows[0]) {
+          keptIds.push(upd.rows[0].id);
+          if (v.isActive !== false) activeVariantIds.push(upd.rows[0].id);
+        }
       } else {
-        await client.query(
+        const ins = await client.query<{ id: string }>(
           `INSERT INTO public.product_variants
              (business_id, product_id, sku, barcode, variant_name, attributes, sell_price, ojol_price, is_active)
            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
-           ON CONFLICT (business_id, sku) DO UPDATE
-           SET barcode = EXCLUDED.barcode,
-               variant_name = EXCLUDED.variant_name,
-               attributes = EXCLUDED.attributes,
-               sell_price = EXCLUDED.sell_price,
-               ojol_price = EXCLUDED.ojol_price,
-               is_active = EXCLUDED.is_active`,
+           RETURNING id`,
           [
             businessId,
             productId,
@@ -203,8 +320,50 @@ async function syncProductRelations(
             v.isActive !== false,
           ]
         );
+        if (ins.rows[0]) {
+          keptIds.push(ins.rows[0].id);
+          if (v.isActive !== false) activeVariantIds.push(ins.rows[0].id);
+        }
       }
     }
+
+    const removedRes = await client.query<{ id: string }>(
+      `SELECT id FROM public.product_variants
+       WHERE business_id = $1 AND product_id = $2
+         AND ($3::uuid[] IS NULL OR cardinality($3::uuid[]) = 0 OR NOT (id = ANY($3::uuid[])))`,
+      [businessId, productId, keptIds]
+    );
+    for (const rem of removedRes.rows) {
+      const refCheck = await client.query<{ used: boolean }>(
+        `SELECT (
+           EXISTS (SELECT 1 FROM public.order_items WHERE variant_id = $1)
+           OR EXISTS (SELECT 1 FROM public.po_items WHERE variant_id = $1)
+           OR EXISTS (SELECT 1 FROM public.stock_movements WHERE variant_id = $1)
+         ) AS used`,
+        [rem.id]
+      );
+      if (refCheck.rows[0]?.used) {
+        await client.query(
+          "UPDATE public.product_variants SET is_active = FALSE WHERE id = $1 AND business_id = $2",
+          [rem.id, businessId]
+        );
+      } else {
+        await client.query(
+          "DELETE FROM public.inventory_balances WHERE variant_id = $1 AND business_id = $2",
+          [rem.id, businessId]
+        );
+        await client.query(
+          "DELETE FROM public.product_variants WHERE id = $1 AND business_id = $2",
+          [rem.id, businessId]
+        );
+      }
+    }
+  } else {
+    const existingVars = await client.query<{ id: string }>(
+      "SELECT id FROM public.product_variants WHERE business_id = $1 AND product_id = $2 AND is_active = TRUE",
+      [businessId, productId]
+    );
+    for (const row of existingVars.rows) activeVariantIds.push(row.id);
   }
 
   if (Array.isArray(body.recipesBom)) {
@@ -213,7 +372,9 @@ async function syncProductRelations(
       [businessId, productId]
     );
     for (const raw of body.recipesBom) {
-      if (!raw || typeof raw !== "object") return "Format recipesBom tidak valid.";
+      if (!raw || typeof raw !== "object") {
+        return { error: "Format recipesBom tidak valid.", activeVariantIds };
+      }
       const r = raw as Record<string, unknown>;
       const qtyRequired = parseDecimal(r.qtyRequired, { maxDecimals: 4, allowZero: false });
       const yieldFactor = parseDecimal(r.yieldFactor ?? 1, {
@@ -222,7 +383,10 @@ async function syncProductRelations(
         allowZero: false,
       });
       if (!isUuid(r.componentProductId) || !qtyRequired || !yieldFactor) {
-        return "Item recipesBom wajib berisi componentProductId, qtyRequired > 0, yieldFactor (0..1].";
+        return {
+          error: "Item recipesBom wajib berisi componentProductId, qtyRequired > 0, yieldFactor (0..1].",
+          activeVariantIds,
+        };
       }
       await client.query(
         `INSERT INTO public.recipes_bom
@@ -252,7 +416,9 @@ async function syncProductRelations(
       [businessId, productId]
     );
     for (const raw of body.priceTiers) {
-      if (!raw || typeof raw !== "object") return "Format priceTiers tidak valid.";
+      if (!raw || typeof raw !== "object") {
+        return { error: "Format priceTiers tidak valid.", activeVariantIds };
+      }
       const t = raw as Record<string, unknown>;
       const minQty = parseDecimal(t.minQty, { maxDecimals: 4, allowZero: false });
       const maxQty =
@@ -261,7 +427,7 @@ async function syncProductRelations(
           : null;
       const tierPrice = parseDecimal(t.tierPrice);
       if (!minQty || !tierPrice || (t.maxQty && !maxQty) || (maxQty && maxQty.lt(minQty))) {
-        return "Item priceTiers tidak valid.";
+        return { error: "Item priceTiers tidak valid.", activeVariantIds };
       }
       await client.query(
         `INSERT INTO public.product_price_tiers
@@ -285,16 +451,22 @@ async function syncProductRelations(
       [businessId, productId]
     );
     for (const raw of body.uomConversions) {
-      if (!raw || typeof raw !== "object") return "Format uomConversions tidak valid.";
+      if (!raw || typeof raw !== "object") {
+        return { error: "Format uomConversions tidak valid.", activeVariantIds };
+      }
       const u = raw as Record<string, unknown>;
       const conversionFactor = parseDecimal(u.conversionFactor, { maxDecimals: 4, allowZero: false });
-      const sellPrice =
+      const parsedSellPrice =
         u.sellPrice !== undefined && u.sellPrice !== null && u.sellPrice !== ""
           ? parseDecimal(u.sellPrice)
           : null;
+      const sellPrice = parsedSellPrice && parsedSellPrice.gt(0) ? parsedSellPrice : null;
       const resolvedUnitId = await resolveUnitId(client, businessId, u.unitId, u.unitName);
-      if (!resolvedUnitId || !conversionFactor || (u.sellPrice && !sellPrice)) {
-        return "Item uomConversions wajib berisi unitId/unitName dan conversionFactor > 0.";
+      if (!resolvedUnitId || !conversionFactor || (u.sellPrice && !parsedSellPrice)) {
+        return {
+          error: "Item uomConversions wajib berisi unitId/unitName dan conversionFactor > 0.",
+          activeVariantIds,
+        };
       }
       await client.query(
         `INSERT INTO public.product_uom_conversions
@@ -314,7 +486,7 @@ async function syncProductRelations(
     }
   }
 
-  return null;
+  return { error: null, activeVariantIds };
 }
 
 export async function GET(request: Request) {
@@ -341,7 +513,7 @@ export async function GET(request: Request) {
                  'sell_price', pv.sell_price, 'ojol_price', pv.ojol_price, 'is_active', pv.is_active
                ) ORDER BY pv.created_at ASC)
                FROM public.product_variants pv
-               WHERE pv.business_id = p.business_id AND pv.product_id = p.id
+               WHERE pv.business_id = p.business_id AND pv.product_id = p.id AND pv.is_active = TRUE
              ), '[]'::jsonb) AS variants,
              COALESCE((
                SELECT jsonb_agg(jsonb_build_object(
@@ -376,7 +548,7 @@ export async function GET(request: Request) {
              ), '[]'::jsonb) AS price_tiers,
              COALESCE((
                SELECT jsonb_agg(jsonb_build_object(
-                 'id', uc.id, 'unit_id', uc.unit_id, 'unit_short', u2.short_name,
+                 'id', uc.id, 'unit_id', uc.unit_id, 'unit_name', u2.name, 'unit_short', u2.short_name,
                  'conversion_factor', uc.conversion_factor, 'barcode', uc.barcode,
                  'sell_price', uc.sell_price, 'is_default_purchase', uc.is_default_purchase,
                  'is_default_sale', uc.is_default_sale
@@ -499,6 +671,7 @@ export async function POST(request: Request) {
       body.unitCost !== undefined && body.unitCost !== null && body.unitCost !== ""
         ? parseDecimal(body.unitCost, { maxDecimals: 4 })
         : null;
+    const variantId = isUuid(body.variantId) ? body.variantId : null;
     if (!isUuid(body.productId) || !qtyAdd || (body.unitCost && !unitCost)) {
       return NextResponse.json(
         { error: "productId dan qtyAdd > 0 wajib diisi." },
@@ -507,26 +680,52 @@ export async function POST(request: Request) {
     }
     try {
       const data = await withUserDbContext(session.userId, async (client) => {
+        const prodCheck = await client.query<{ id: string; product_type: string; track_inventory: boolean }>(
+          "SELECT id, product_type, track_inventory FROM public.products WHERE id = $1 AND business_id = $2",
+          [body.productId, session.businessId]
+        );
+        if (!prodCheck.rows[0]) {
+          throw { code: "P0001", message: "Produk tidak ditemukan." };
+        }
+        if (!prodCheck.rows[0].track_inventory || prodCheck.rows[0].product_type === "service") {
+          throw { code: "P0001", message: "Produk jasa (non-stok) tidak dapat ditambah stoknya." };
+        }
+        if (variantId) {
+          const vCheck = await client.query<{ id: string }>(
+            "SELECT id FROM public.product_variants WHERE id = $1 AND product_id = $2 AND business_id = $3 AND is_active = TRUE",
+            [variantId, body.productId, session.businessId]
+          );
+          if (!vCheck.rows[0]) {
+            throw { code: "P0001", message: "Varian produk tidak valid." };
+          }
+        }
+
         let outletId = isUuid(body.outletId)
           ? body.outletId
           : isUuid(session.outletId)
           ? session.outletId
           : null;
         if (!outletId) {
-          const outRes = await client.query<{ id: string }>(
-            "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1",
+          const activeOutlets = await client.query<{ id: string }>(
+            "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 2",
             [session.businessId]
           );
-          outletId = outRes.rows[0]?.id ?? null;
+          if (activeOutlets.rows.length > 1) {
+            throw {
+              code: "P0001",
+              message: "Pilih cabang tujuan terlebih dahulu sebelum melakukan Quick Restock.",
+            };
+          }
+          outletId = activeOutlets.rows[0]?.id ?? null;
         }
         if (!outletId) throw { code: "P0001", message: "Cabang aktif tidak ditemukan." };
 
         const balRes = await client.query<{ id: string; qty_on_hand: string; avg_cost: string }>(
           `SELECT id, qty_on_hand, avg_cost FROM public.inventory_balances
            WHERE business_id = $1 AND outlet_id = $2 AND product_id = $3
-             AND COALESCE(variant_id, $4::uuid) = $4::uuid
+             AND COALESCE(variant_id, $4::uuid) = COALESCE($5::uuid, $4::uuid)
            FOR UPDATE`,
-          [session.businessId, outletId, body.productId, NIL_UUID]
+          [session.businessId, outletId, body.productId, NIL_UUID, variantId]
         );
 
         let qtyAfter: Decimal;
@@ -563,12 +762,13 @@ export async function POST(request: Request) {
           finalCost = unitCost ?? new Decimal(0);
           await client.query(
             `INSERT INTO public.inventory_balances
-               (business_id, outlet_id, product_id, qty_on_hand, avg_cost, last_purchase_cost)
-             VALUES ($1, $2, $3, $4, $5, $5)`,
+               (business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost)
+             VALUES ($1, $2, $3, $4, $5, $6, $6)`,
             [
               session.businessId,
               outletId,
               body.productId,
+              variantId,
               qtyAfter.toFixed(4),
               finalCost.toFixed(4),
             ]
@@ -577,12 +777,13 @@ export async function POST(request: Request) {
 
         await client.query(
           `INSERT INTO public.stock_movements
-             (business_id, outlet_id, product_id, movement_type, qty_change, qty_after, unit_cost, reference_type, notes, created_by)
-           VALUES ($1, $2, $3, 'adjustment_in', $4, $5, $6, 'quick_restock', $7, $8)`,
+             (business_id, outlet_id, product_id, variant_id, movement_type, qty_change, qty_after, unit_cost, reference_type, notes, created_by)
+           VALUES ($1, $2, $3, $4, 'adjustment_in', $5, $6, $7, 'quick_restock', $8, $9)`,
           [
             session.businessId,
             outletId,
             body.productId,
+            variantId,
             qtyAdd.toFixed(4),
             qtyAfter.toFixed(4),
             (unitCost ?? finalCost).toFixed(4),
@@ -660,11 +861,17 @@ export async function POST(request: Request) {
               pType !== "service",
             ]
           );
-          await syncDirectHpp(client, session.businessId, res.rows[0].id, {
-            directHpp: item.directHpp ?? 0,
-            stockQty: item.stockQty ?? 0,
-            outletId: targetOutletId,
-          });
+          await syncDirectHpp(
+            client,
+            session.businessId,
+            res.rows[0].id,
+            {
+              directHpp: item.directHpp ?? 0,
+              stockQty: item.stockQty ?? 0,
+              outletId: targetOutletId,
+            },
+            { trackInventory: pType !== "service", isUpdate: false }
+          );
           importedCount += 1;
         }
         return { importedCount, skippedCount };
@@ -739,9 +946,15 @@ export async function POST(request: Request) {
         ]
       );
       const productId = inserted.rows[0].id;
-      const syncErr = await syncProductRelations(client, session.businessId, productId, body);
-      if (syncErr) throw { code: "P0001", message: syncErr };
-      await syncDirectHpp(client, session.businessId, productId, body, session.outletId);
+      const trackInv = productType !== "service" && body.trackInventory !== false;
+      const syncRes = await syncProductRelations(client, session.businessId, productId, body);
+      if (syncRes.error) throw { code: "P0001", message: syncRes.error };
+      await syncDirectHpp(client, session.businessId, productId, body, {
+        fallbackOutletId: session.outletId,
+        isUpdate: false,
+        trackInventory: trackInv,
+        variantIds: syncRes.activeVariantIds,
+      });
       return { id: productId };
     });
 
@@ -844,9 +1057,20 @@ export async function PATCH(request: Request) {
         if (exists.rowCount === 0) return null;
       }
 
-      const syncErr = await syncProductRelations(client, session.businessId, productId, body);
-      if (syncErr) throw { code: "P0001", message: syncErr };
-      await syncDirectHpp(client, session.businessId, productId, body, session.outletId);
+      const syncRes = await syncProductRelations(client, session.businessId, productId, body);
+      if (syncRes.error) throw { code: "P0001", message: syncRes.error };
+      const prodMeta = await client.query<{ track_inventory: boolean; product_type: string }>(
+        "SELECT track_inventory, product_type FROM public.products WHERE id = $1 AND business_id = $2",
+        [productId, session.businessId]
+      );
+      const trackInv =
+        Boolean(prodMeta.rows[0]?.track_inventory) && prodMeta.rows[0]?.product_type !== "service";
+      await syncDirectHpp(client, session.businessId, productId, body, {
+        fallbackOutletId: session.outletId,
+        isUpdate: true,
+        trackInventory: trackInv,
+        variantIds: syncRes.activeVariantIds,
+      });
       return { id: productId };
     });
 

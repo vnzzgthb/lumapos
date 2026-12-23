@@ -28,17 +28,21 @@ export function calculatePosTotals(input: CartCalculationInput): CartCalculation
   let itemDisc = new Decimal(0);
 
   for (const item of input.items) {
-    const unit = new Decimal(item.unitPrice).plus(item.modifiersTotal);
-    const lineGross = unit.times(item.qty).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const qty = Decimal.max(0, new Decimal(item.qty || 0));
+    const discPct = Decimal.min(100, Decimal.max(0, new Decimal(item.itemDiscountPct || 0)));
+    const unit = new Decimal(item.unitPrice || 0).plus(item.modifiersTotal || 0);
+    const lineGross = unit.times(qty).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     const lineDisc = lineGross
-      .times(new Decimal(item.itemDiscountPct).div(100))
+      .times(discPct.div(100))
       .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
     gross = gross.plus(lineGross);
     itemDisc = itemDisc.plus(lineDisc);
   }
 
-  const voucherDisc = new Decimal(input.voucherDiscountAmount ?? 0);
+  const remainingBeforeVoucher = Decimal.max(0, gross.minus(itemDisc));
+  const rawVoucherDisc = Decimal.max(0, new Decimal(input.voucherDiscountAmount ?? 0));
+  const voucherDisc = Decimal.min(remainingBeforeVoucher, rawVoucherDisc);
   const totalDisc = itemDisc.plus(voucherDisc);
   const taxableBase = Decimal.max(0, gross.minus(totalDisc));
 

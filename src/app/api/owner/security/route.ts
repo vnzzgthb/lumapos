@@ -39,10 +39,13 @@ export async function GET(request: Request) {
         ),
         client.query(
           `SELECT s.id, s.user_id, up.full_name, up.email, s.outlet_id, o.name AS outlet_name,
+                  COALESCE(sm.role::text, 'cashier') AS user_role,
                   s.device_name, s.user_agent, s.ip_address, s.is_trusted_terminal,
                   s.is_revoked, s.revoked_at, s.last_active_at, s.created_at
            FROM public.active_sessions s
            LEFT JOIN public.users_profile up ON up.id = s.user_id
+           LEFT JOIN public.staff_memberships sm
+             ON sm.user_id = s.user_id AND sm.business_id = s.business_id
            LEFT JOIN public.outlets o ON o.id = s.outlet_id
            WHERE s.business_id = $1
              AND ($2::uuid IS NULL OR s.outlet_id = $2::uuid)
@@ -131,6 +134,12 @@ export async function POST(request: Request) {
 
     if (!isUuid(body.sessionId)) {
       return NextResponse.json({ error: "sessionId valid wajib diisi." }, { status: 400 });
+    }
+    if (session.sessionId && body.sessionId === session.sessionId) {
+      return NextResponse.json(
+        { error: "Tidak dapat memutus sesi aktif Anda sendiri. Gunakan tombol Keluar." },
+        { status: 400 }
+      );
     }
 
     try {

@@ -153,6 +153,22 @@ export default function PosTablesPage() {
     if (!num) return;
     setErrorMsg(null);
     if (demoMode) {
+      useOperationsStore.setState((s) => ({
+        tables: s.tables.some((t) => t.tableNumber === num)
+          ? s.tables
+          : [
+              ...s.tables,
+              {
+                id: `demo-table-${Date.now()}`,
+                tableNumber: num,
+                zone: newTableZone as OutletTable["zone"],
+                capacity: Math.max(1, Math.round(newTableCap || 4)),
+                status: "available" as const,
+                guestCount: 0,
+                estimatedTotal: 0,
+              },
+            ],
+      }));
       setCreateOpen(false);
       setNewTableNo("");
       return;
@@ -184,6 +200,7 @@ export default function PosTablesPage() {
   const handleDeleteTable = async (table: OutletTable) => {
     setErrorMsg(null);
     if (demoMode) {
+      useOperationsStore.setState((s) => ({ tables: s.tables.filter((t) => t.id !== table.id) }));
       setSelected(null);
       return;
     }
@@ -202,12 +219,20 @@ export default function PosTablesPage() {
     }
   };
 
-  const handleOpenTable = () => {
+  const handleOpenTable = (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!selected) return;
+    const guests = Math.min(Math.max(1, Math.round(guestInput || 1)), Math.max(1, selected.capacity * 2));
     void handleSetTableStatus(selected, "occupied", {
-      guestCount: guestInput,
+      guestCount: guests,
       orderLabel: labelInput.trim() || `Meja ${selected.tableNumber}`,
     });
+  };
+
+  const switchMode = (mode: "detail" | "move" | "merge") => {
+    setActionMode(mode);
+    setTargetTableId("");
+    setErrorMsg(null);
   };
 
   const handleExecuteMoveOrMerge = async () => {
@@ -431,15 +456,28 @@ export default function PosTablesPage() {
                   </div>
                 </div>
                 <button
-                  onClick={() => setSelected(null)}
+                  onClick={() => {
+                    setSelected(null);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
 
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+
               {selected.status === "available" ? (
-                <div className="space-y-3">
+                <form onSubmit={handleOpenTable} className="space-y-3">
                   <div>
                     <label className="mb-1 block text-xs font-semibold text-ink-secondary">
                       Nama Tamu / Label Pesanan
@@ -459,14 +497,15 @@ export default function PosTablesPage() {
                       type="number"
                       min={1}
                       max={selected.capacity * 2}
-                      value={guestInput}
+                      required
+                      value={guestInput || ""}
                       onChange={(e) => setGuestInput(Number(e.target.value))}
                       className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-bold tabular-nums focus:border-accent-violet focus:outline-none"
                     />
                   </div>
                   <button
+                    type="submit"
                     disabled={busy}
-                    onClick={handleOpenTable}
                     className="cta-pastel-gradient flex h-11 w-full items-center justify-center rounded-control text-xs font-bold disabled:opacity-55"
                   >
                     {busy ? "Menyimpan..." : "Buka Meja & Tandai Terisi"}
@@ -482,7 +521,7 @@ export default function PosTablesPage() {
                       <span>Hapus Meja Ini</span>
                     </button>
                   )}
-                </div>
+                </form>
               ) : actionMode === "detail" ? (
                 <div className="space-y-3">
                   <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-4">
@@ -521,7 +560,7 @@ export default function PosTablesPage() {
                         <span>Tamu Pulang — Kosongkan Meja</span>
                       </button>
                       <button
-                        onClick={() => setActionMode("move")}
+                        onClick={() => switchMode("move")}
                         className="flex h-10 w-full items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
                       >
                         <ArrowRightLeft className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
@@ -532,14 +571,14 @@ export default function PosTablesPage() {
                     <>
                       <div className="grid grid-cols-2 gap-2.5">
                         <button
-                          onClick={() => setActionMode("move")}
+                          onClick={() => switchMode("move")}
                           className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
                         >
                           <ArrowRightLeft className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
                           <span>Pindah Meja</span>
                         </button>
                         <button
-                          onClick={() => setActionMode("merge")}
+                          onClick={() => switchMode("merge")}
                           className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
                         >
                           <Merge className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
@@ -567,7 +606,9 @@ export default function PosTablesPage() {
                       </div>
 
                       <Link
-                        href="/pos"
+                        href={`/pos?table=${encodeURIComponent(selected.tableNumber)}&guest=${encodeURIComponent(
+                          selected.orderLabel ?? ""
+                        )}&count=${selected.guestCount || 1}`}
                         className="cta-pastel-gradient flex h-11 w-full items-center justify-center gap-2 rounded-control text-xs font-bold"
                       >
                         <ShoppingBag className="h-4 w-4" strokeWidth={1.75} />
@@ -593,7 +634,7 @@ export default function PosTablesPage() {
                       .filter((t) =>
                         actionMode === "move"
                           ? t.status === "available"
-                          : t.id !== selected.id && t.status !== "available"
+                          : t.id !== selected.id && t.status !== "available" && !t.paidInvoice
                       )
                       .map((t) => (
                         <option key={t.id} value={t.id}>
@@ -603,7 +644,7 @@ export default function PosTablesPage() {
                   </select>
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
-                      onClick={() => setActionMode("detail")}
+                      onClick={() => switchMode("detail")}
                       className="h-10 rounded-control border border-pastel-lilac bg-white text-xs font-semibold text-ink-secondary"
                     >
                       Kembali
@@ -686,6 +727,15 @@ export default function PosTablesPage() {
                   />
                 </div>
               </div>
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
               <button
                 type="submit"
                 disabled={busy}

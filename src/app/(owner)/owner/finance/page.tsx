@@ -46,6 +46,8 @@ const OPEX_COA_OPTIONS = [
 interface LiveFinanceResponse {
   accounts?: {
     id: string;
+    outlet_id?: string | null;
+    outlet_name?: string | null;
     coa_code: string;
     name: string;
     account_type: FinancialAccount["accountType"];
@@ -68,6 +70,7 @@ interface LiveFinanceResponse {
   }[];
   fixedAssets?: {
     id: string;
+    outlet_id?: string | null;
     asset_code?: string | null;
     asset_name: string;
     purchase_date: string;
@@ -76,9 +79,11 @@ interface LiveFinanceResponse {
     useful_life_months: number;
     accumulated_depreciation: string | number;
     last_depreciated_month?: string | null;
+    status?: "active" | "fully_depreciated" | "disposed";
   }[];
   apArLedgers?: {
     id: string;
+    outlet_id?: string | null;
     ledger_type: "ap_supplier" | "ar_customer";
     party_name?: string | null;
     reference_id?: string | null;
@@ -89,6 +94,16 @@ interface LiveFinanceResponse {
     status: string;
   }[];
 }
+
+type AccountWithOutlet = FinancialAccount & { outletId?: string | null; outletName?: string | null };
+type ExpenseWithKind = Omit<ExpenseRecord, "entryKind"> & {
+  entryKind: "opex" | "prive" | "capital_injection" | "other_income";
+};
+type AssetWithStatus = FixedAssetRecord & { status?: "active" | "fully_depreciated" | "disposed" };
+type PayableWithOutlet = SupplierPayable & { outletId?: string | null };
+
+const wibTodayStr = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
 
 export default function OwnerFinancePage() {
   const demoStore = useFinanceStore();
@@ -103,10 +118,12 @@ export default function OwnerFinancePage() {
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
-  const accounts: FinancialAccount[] = useMemo(() => {
+  const accounts: AccountWithOutlet[] = useMemo(() => {
     if (demoMode) return demoStore.accounts;
     return (financeQuery.data?.accounts ?? []).map((r) => ({
       id: r.id,
+      outletId: r.outlet_id ?? null,
+      outletName: r.outlet_name ?? null,
       coaCode: r.coa_code,
       name: r.name,
       accountType: r.account_type,
@@ -124,13 +141,13 @@ export default function OwnerFinancePage() {
     }));
   }, [demoMode, demoStore.accounts, financeQuery.data?.accounts]);
 
-  const expenses: ExpenseRecord[] = useMemo(() => {
+  const expenses: ExpenseWithKind[] = useMemo(() => {
     if (demoMode) return demoStore.expenses;
     return (financeQuery.data?.expenses ?? []).map((r) => ({
       id: r.id,
       coaCode: r.coa_code,
       accountId: r.financial_account_id,
-      entryKind: r.entry_kind === "other_income" ? "capital_injection" : r.entry_kind,
+      entryKind: r.entry_kind,
       amount: Number(r.amount ?? 0),
       expenseDate: String(r.expense_date ?? "").slice(0, 10),
       description: r.description,
@@ -139,7 +156,7 @@ export default function OwnerFinancePage() {
     }));
   }, [demoMode, demoStore.expenses, financeQuery.data?.expenses]);
 
-  const assets: FixedAssetRecord[] = useMemo(() => {
+  const assets: AssetWithStatus[] = useMemo(() => {
     if (demoMode) return demoStore.assets;
     return (financeQuery.data?.fixedAssets ?? []).map((r) => ({
       id: r.id,
@@ -153,10 +170,11 @@ export default function OwnerFinancePage() {
       lastDepreciatedMonth: r.last_depreciated_month
         ? String(r.last_depreciated_month).slice(0, 7)
         : undefined,
+      status: r.status ?? "active",
     }));
   }, [demoMode, demoStore.assets, financeQuery.data?.fixedAssets]);
 
-  const payables: SupplierPayable[] = useMemo(() => {
+  const payables: PayableWithOutlet[] = useMemo(() => {
     if (demoMode) return demoStore.payables;
     return (financeQuery.data?.apArLedgers ?? [])
       .filter((l) => l.ledger_type === "ap_supplier")
@@ -173,6 +191,7 @@ export default function OwnerFinancePage() {
             : 0;
         return {
           id: l.id,
+          outletId: l.outlet_id ?? null,
           supplierName: l.party_name || "Supplier",
           poNumber: l.reference_id
             ? `PO-${String(l.reference_id).slice(0, 8).toUpperCase()}`
@@ -210,6 +229,7 @@ export default function OwnerFinancePage() {
   const [newAssetCost, setNewAssetCost] = useState(5000000);
   const [newAssetSalvage, setNewAssetSalvage] = useState(500000);
   const [newAssetMonths, setNewAssetMonths] = useState(36);
+  const [newAssetPayAccId, setNewAssetPayAccId] = useState("");
 
   // Transfer / Pencairan QRIS State
   const [fromAccId, setFromAccId] = useState("");
@@ -309,7 +329,7 @@ export default function OwnerFinancePage() {
     setErrorMsg(null);
     const resolvedCoa =
       entryKind === "prive" ? "3102" : entryKind === "capital_injection" ? "3101" : expCoa;
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = wibTodayStr();
 
     if (demoMode) {
       demoStore.recordExpenseOrEquity({
@@ -436,16 +456,19 @@ export default function OwnerFinancePage() {
     setErrorMsg(null);
     try {
       setBusy(true);
-      const payAcc = accounts.find((a) => a.accountType === "bank") ?? accounts[0];
+      const payAcc =
+        accounts.find((a) => a.id === newAssetPayAccId) ??
+        accounts.find((a) => a.accountType === "bank") ??
+        accounts[0];
       await lumaposApi.mutateOwnerFinance({
         action: "create_asset",
         assetName: newAssetName.trim(),
-        purchaseDate: new Date().toISOString().slice(0, 10),
+        purchaseDate: wibTodayStr(),
         acquisitionCost: newAssetCost,
         salvageValue: newAssetSalvage,
         usefulLifeMonths: newAssetMonths,
         financialAccountId: payAcc?.id,
-        outletId: selectedOutletId || undefined,
+        outletId: selectedOutletId || payAcc?.outletId || undefined,
       });
       await invalidateFinance();
       setAssetModalOpen(false);
@@ -478,6 +501,7 @@ export default function OwnerFinancePage() {
       setBusy(true);
       const res = (await lumaposApi.mutateOwnerFinance({
         action: "run_depreciation",
+        runMonth: `${wibTodayStr().slice(0, 7)}-01`,
       })) as { depreciatedCount?: number; runMonth?: string };
       await invalidateFinance();
       const count = Number(res?.depreciatedCount ?? 0);
@@ -495,10 +519,14 @@ export default function OwnerFinancePage() {
     }
   };
 
-  const handleSettleAp = async (ap: SupplierPayable, remaining: number) => {
-    const payAcc = accounts.find((a) => a.accountType === "bank") ?? accounts[0];
+  const handleSettleAp = async (ap: PayableWithOutlet, remaining: number) => {
+    const branchAccounts = ap.outletId
+      ? accounts.filter((a) => !a.outletId || a.outletId === ap.outletId)
+      : accounts;
+    const payAcc =
+      branchAccounts.find((a) => a.accountType === "bank") ?? branchAccounts[0];
     if (!payAcc) {
-      setErrorMsg("Belum ada akun kas/bank untuk melunasi hutang.");
+      setErrorMsg("Belum ada akun kas/bank milik cabang tagihan ini untuk melunasi hutang.");
       return;
     }
     setErrorMsg(null);
@@ -528,7 +556,7 @@ export default function OwnerFinancePage() {
     }
   };
 
-  const currentMonthKey = demoMode ? "2026-12" : new Date().toISOString().slice(0, 7);
+  const currentMonthKey = demoMode ? "2026-12" : wibTodayStr().slice(0, 7);
 
   return (
     <motion.div
@@ -594,15 +622,17 @@ export default function OwnerFinancePage() {
         </div>
       )}
 
-      {errorMsg && (
+      {(errorMsg || (!demoMode && financeQuery.isError)) && (
         <div className="flex items-center justify-between rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
-            {errorMsg}
+            {errorMsg || (financeQuery.error as Error)?.message || "Gagal memuat data keuangan."}
           </span>
-          <button onClick={() => setErrorMsg(null)} className="text-[11px] underline">
-            Tutup
-          </button>
+          {errorMsg && (
+            <button onClick={() => setErrorMsg(null)} className="text-[11px] underline">
+              Tutup
+            </button>
+          )}
         </div>
       )}
 
@@ -916,15 +946,20 @@ export default function OwnerFinancePage() {
                         ? "Prive Pemilik (Tidak mengurangi Laba Usaha)"
                         : ex.entryKind === "capital_injection"
                         ? "Tambahan Modal Disetor"
+                        : ex.entryKind === "other_income"
+                        ? "Pendapatan Lain-lain"
                         : "Beban Operasional"}
                     </p>
                   </div>
                   <span
                     className={`shrink-0 text-sm font-bold tabular-nums ${
-                      ex.entryKind === "capital_injection" ? "text-semantic-up" : "text-semantic-down"
+                      ex.entryKind === "capital_injection" || ex.entryKind === "other_income"
+                        ? "text-semantic-up"
+                        : "text-semantic-down"
                     }`}
                   >
-                    {ex.entryKind === "capital_injection" ? "+" : "-"} {formatIDR(ex.amount)}
+                    {ex.entryKind === "capital_injection" || ex.entryKind === "other_income" ? "+" : "-"}{" "}
+                    {formatIDR(ex.amount)}
                   </span>
                 </div>
               ))}
@@ -994,6 +1029,8 @@ export default function OwnerFinancePage() {
                   const bookVal = new Decimal(a.acquisitionCost)
                     .minus(a.accumulatedDepreciation)
                     .toNumber();
+                  const isFullyDepreciated =
+                    a.status === "fully_depreciated" || bookVal <= a.salvageValue;
                   const doneThisMonth = a.lastDepreciatedMonth === currentMonthKey;
                   return (
                     <tr key={a.id}>
@@ -1016,12 +1053,18 @@ export default function OwnerFinancePage() {
                       <td className="px-4 py-3.5 text-right">
                         <span
                           className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
-                            doneThisMonth
+                            isFullyDepreciated
+                              ? "bg-pastel-lilac text-accent-violet"
+                              : doneThisMonth
                               ? "bg-semantic-upBg text-semantic-up"
                               : "bg-semantic-warnBg text-semantic-warn"
                           }`}
                         >
-                          {doneThisMonth ? `Sudah Disusutkan (${currentMonthKey})` : `Menunggu ${currentMonthKey}`}
+                          {isFullyDepreciated
+                            ? "Selesai Disusutkan"
+                            : doneThisMonth
+                            ? `Sudah Disusutkan (${currentMonthKey})`
+                            : `Menunggu ${currentMonthKey}`}
                         </span>
                       </td>
                     </tr>
@@ -1039,7 +1082,10 @@ export default function OwnerFinancePage() {
           <h3 className="text-sm font-bold text-ink-primary">Daftar Hutang Usaha Supplier (AP 2101)</h3>
           <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
           {payables.map((ap) => {
-            const remaining = Math.max(0, ap.originalAmount - ap.paidAmount);
+            const remaining = Decimal.max(
+              0,
+              new Decimal(ap.originalAmount).minus(ap.paidAmount)
+            ).toNumber();
             const paid = remaining === 0;
             return (
               <div
@@ -1117,12 +1163,20 @@ export default function OwnerFinancePage() {
                 <h3 className="text-base font-bold text-ink-primary">Tambah Akun Kas / Bank</h3>
                 <button
                   type="button"
-                  onClick={() => setAccModalOpen(false)}
+                  onClick={() => {
+                    setAccModalOpen(false);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div role="alert" className="rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down">
+                  {errorMsg}
+                </div>
+              )}
               <input
                 required
                 value={newAccName}
@@ -1135,7 +1189,10 @@ export default function OwnerFinancePage() {
                 onChange={(e) => {
                   const next = e.target.value as typeof newAccType;
                   setNewAccType(next);
-                  if (next === "qris_settlement" && newAccMdrPct === 0 && newAccMdrMin === 0) {
+                  if (next === "cash_drawer" || next === "cash_vault") {
+                    setNewAccMdrPct(0);
+                    setNewAccMdrMin(0);
+                  } else if (next === "qris_settlement" && newAccMdrPct === 0 && newAccMdrMin === 0) {
                     setNewAccMdrPct(0.3);
                     setNewAccMdrMin(500000);
                   }
@@ -1231,12 +1288,20 @@ export default function OwnerFinancePage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setMdrEditTarget(null)}
+                  onClick={() => {
+                    setMdrEditTarget(null);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div role="alert" className="rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down">
+                  {errorMsg}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-ink-secondary">
@@ -1313,12 +1378,38 @@ export default function OwnerFinancePage() {
                 <h3 className="text-base font-bold text-ink-primary">Catat Pembelian Aset Tetap</h3>
                 <button
                   type="button"
-                  onClick={() => setAssetModalOpen(false)}
+                  onClick={() => {
+                    setAssetModalOpen(false);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div role="alert" className="rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down">
+                  {errorMsg}
+                </div>
+              )}
+              {!demoMode && accounts.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                    Rekening Pembayaran Aset
+                  </label>
+                  <select
+                    value={newAssetPayAccId || accounts.find((a) => a.accountType === "bank")?.id || accounts[0]?.id || ""}
+                    onChange={(e) => setNewAssetPayAccId(e.target.value)}
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary"
+                  >
+                    {accounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.outletName || "Cabang"}) — {formatIDR(acc.currentBalance)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <input
                 required
                 value={newAssetName}

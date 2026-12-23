@@ -47,7 +47,7 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [aiMode, setAiMode] = useState<"gemini" | "local">("local");
+  const [aiMode, setAiMode] = useState<"idle" | "gemini" | "local">("idle");
   const [fallbackReason, setFallbackReason] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -66,8 +66,12 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
     if (!clean || busy) return;
 
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", content: clean };
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    // Hanya kirim riwayat percakapan nyata (tanpa pesan welcome statis & tanpa menduplikasi userMsg yang dikirim di `message`)
+    const priorTurns = messages
+      .filter((m) => m.id !== "welcome")
+      .slice(-6)
+      .map((m) => ({ role: m.role, content: m.content }));
+    setMessages((prev) => [...prev, userMsg]);
     setInput("");
 
     if (demoMode) {
@@ -91,7 +95,7 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
         body: JSON.stringify({
           message: clean,
           outletId: selectedOutletId || undefined,
-          history: nextHistory.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+          history: priorTurns,
         }),
       });
       const json = (await res.json()) as {
@@ -170,11 +174,15 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
                 <div>
                   <p className="text-xs font-bold text-ink-primary">Asisten Audit LumaPOS</p>
                   <p className="text-[10px] font-semibold text-ink-secondary">
-                    {aiMode === "gemini"
+                    {demoMode
+                      ? "Mode Simulasi (Demo Preview)"
+                      : aiMode === "gemini"
                       ? "Gemini AI Live + Audit PostgreSQL"
-                      : fallbackReason
+                      : aiMode === "local" && fallbackReason
                       ? `Mode Lokal (${fallbackReason})`
-                      : "Mesin Audit PostgreSQL Otomatis (Read-Only)"}
+                      : aiMode === "local"
+                      ? "Mode Audit Lokal PostgreSQL (Read-Only)"
+                      : "Siap Audit PostgreSQL + Asisten AI"}
                   </p>
                 </div>
               </div>

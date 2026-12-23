@@ -43,6 +43,7 @@ export async function withUserDbContext<T>(
     return run;
   };
 
+  let releaseError: Error | undefined;
   try {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.current_user_id', $1, TRUE)", [userId]);
@@ -50,11 +51,16 @@ export async function withUserDbContext<T>(
     await client.query("COMMIT");
     return result;
   } catch (err) {
-    await client.query("ROLLBACK");
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      releaseError =
+        rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr));
+    }
     throw err;
   } finally {
     (client as unknown as { query: unknown }).query = originalQuery;
-    client.release();
+    client.release(releaseError);
   }
 }
 

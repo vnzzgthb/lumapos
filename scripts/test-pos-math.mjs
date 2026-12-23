@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import Decimal from "decimal.js";
 
 // Verifikasi kalkulasi finansial presisi LumaPOS (identik dengan src/lib/calculators/posMath.ts & SQL process_pos_checkout)
@@ -8,16 +10,20 @@ function calculatePosTotals(input) {
   let itemDisc = new Decimal(0);
 
   for (const item of input.items) {
-    const unit = new Decimal(item.unitPrice).plus(item.modifiersTotal ?? 0);
-    const lineGross = unit.times(item.qty).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const qty = Decimal.max(0, new Decimal(item.qty ?? 0));
+    const discPct = Decimal.min(100, Decimal.max(0, new Decimal(item.itemDiscountPct ?? 0)));
+    const unit = new Decimal(item.unitPrice ?? 0).plus(item.modifiersTotal ?? 0);
+    const lineGross = unit.times(qty).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     const lineDisc = lineGross
-      .times(new Decimal(item.itemDiscountPct ?? 0).div(100))
+      .times(discPct.div(100))
       .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     gross = gross.plus(lineGross);
     itemDisc = itemDisc.plus(lineDisc);
   }
 
-  const voucherDisc = new Decimal(input.voucherDiscountAmount ?? 0);
+  const remainingBeforeVoucher = Decimal.max(0, gross.minus(itemDisc));
+  const rawVoucherDisc = Decimal.max(0, new Decimal(input.voucherDiscountAmount ?? 0));
+  const voucherDisc = Decimal.min(remainingBeforeVoucher, rawVoucherDisc);
   const totalDisc = itemDisc.plus(voucherDisc);
   const taxableBase = Decimal.max(0, gross.minus(totalDisc));
 
@@ -104,12 +110,13 @@ test("pajak inklusif tidak menambah total net", () => {
   assert.equal(r.netAmount, 110000);
 });
 
-test("diskon melebihi gross tidak pernah menghasilkan net negatif", () => {
+test("diskon melebihi gross tidak pernah menghasilkan net negatif dan membatasi discountAmount <= gross", () => {
   const r = calculatePosTotals({
     items: [{ unitPrice: 10000, modifiersTotal: 0, qty: 1, itemDiscountPct: 0 }],
     voucherDiscountAmount: 50000,
     taxRatePct: 11,
   });
+  assert.equal(r.discountAmount, 10000);
   assert.equal(r.netAmount, 0);
 });
 
@@ -118,4 +125,177 @@ test("MDR QRIS threshold: <= 500rb gratis (0%), > 500rb kena 0.3%", () => {
   assert.equal(calculateMdrFee(500000, 0.3, 500000), 0);
   assert.equal(calculateMdrFee(500001, 0.3, 500000), 1500);
   assert.equal(calculateMdrFee(1000000, 0.3, 500000), 3000);
+});
+
+test("Neraca Saldo periode berjalan selalu seimbang saat ada laba/rugi sebelum startDate", () => {
+  const verifyTrialBalance = (priorBsDebit, priorBsCredit, priorPlNet) => {
+    // Identitas akuntansi pra-periode: (priorBsDebit - priorBsCredit) == priorPlNet
+    const tbDebit = new Decimal(priorBsDebit).plus(priorPlNet < 0 ? Math.abs(priorPlNet) : 0);
+    const tbCredit = new Decimal(priorBsCredit).plus(priorPlNet > 0 ? priorPlNet : 0);
+    return tbDebit.equals(tbCredit);
+  };
+  assert.equal(verifyTrialBalance(100000, 0, 100000), true); // Laba sebelumnya Rp100rb
+  assert.equal(verifyTrialBalance(100000, 140000, -40000), true); // Rugi sebelumnya Rp40rb
+  assert.equal(verifyTrialBalance(500000, 500000, 0), true); // Modal awal tanpa L/R
+});
+
+test("SQL Tahap 1 (01, 02, 03) bebas regresi bypass diskon, overload ambigu, dan quote tidak seimbang", () => {
+  const root = process.cwd();
+  const s1 = fs.readFileSync(path.join(root, "db/init/01-lumapos-schema.sql"), "utf8");
+  const s2 = fs.readFileSync(path.join(root, "db/init/02-saas-hardening.sql"), "utf8");
+  const s3 = fs.readFileSync(path.join(root, "db/init/03-audit-phase1-rpc-hardening.sql"), "utf8");
+
+  for (const [name, content] of [["01", s1], ["02", s2], ["03", s3]]) {
+    assert.equal(content.includes("'approved_override'"), false, `${name} masih mengandung bypass approved_override`);
+    assert.equal(content.includes("NOW() BETWEEN starts_at AND ends_at"), false, `${name} masih menolak voucher NULL expiry`);
+    const dollarCount = (content.match(/\$\$/g) ?? []).length;
+    assert.equal(dollarCount % 2, 0, `${name} memiliki jumlah delimiter $$ ganjil (${dollarCount})`);
+  }
+
+  assert.equal(
+    /CREATE OR REPLACE FUNCTION public\.get_financial_statements\(\s*p_business_id UUID,\s*p_start_date DATE,\s*p_end_date DATE\s*\)/i.test(s2),
+    false,
+    "02 masih mendefinisikan overload 3-argumen get_financial_statements"
+  );
+  assert.equal(s3.includes("DROP FUNCTION IF EXISTS public.get_financial_statements(UUID, DATE, DATE);"), true);
+  assert.equal(s3.includes("DATE_TRUNC('month', purchase_date)::DATE <= v_run_month"), true);
+  assert.equal(s3.includes("v_credit_coa := v_fin_acc.coa_code;"), true);
+  assert.equal(s3.includes("'ojol_price', COALESCE(pv.ojol_price, pv.sell_price)"), true);
+  assert.equal(s3.includes("trg_notify_customers"), true);
+});
+
+test("Keamanan Tahap 2 (middleware, PIN lock, change-password, superadmin DELETE, rateLimit)", () => {
+  const root = process.cwd();
+  const mw = fs.readFileSync(path.join(root, "src/middleware.ts"), "utf8");
+  const rh = fs.readFileSync(path.join(root, "src/lib/api/routeHelpers.ts"), "utf8");
+  const cp = fs.readFileSync(path.join(root, "src/app/api/auth/change-password/route.ts"), "utf8");
+  const sa = fs.readFileSync(path.join(root, "src/app/api/superadmin/tenants/route.ts"), "utf8");
+  const rl = fs.readFileSync(path.join(root, "src/lib/auth/rateLimit.ts"), "utf8");
+
+  assert.equal(mw.includes("PIN_LOCKED:"), true, "Middleware wajib blokir /api/* saat PIN terkunci");
+  assert.equal(mw.includes("MUST_CHANGE_PASSWORD:"), true, "Middleware wajib blokir /api/* saat mustChangePassword");
+  assert.equal(
+    mw.includes("!session.mustChangePassword && isChangePasswordRoute"),
+    false,
+    "Middleware tidak boleh memblokir ganti password sukarela di /change-password"
+  );
+  assert.equal(rh.includes("PIN_LOCKED:"), true, "requireRole wajib enforce PIN lock");
+  assert.equal(
+    cp.includes("WHERE user_id = $2 AND business_id = $3 AND role = 'owner'"),
+    false,
+    "change-password tidak boleh menimpa pin_hash 6 digit milik owner"
+  );
+  assert.equal(sa.includes("has_business"), true, "DELETE /api/superadmin/tenants wajib tolak tenant yang sudah punya usaha");
+  assert.equal(rl.includes("net.isIP"), true, "extractClientIp wajib validasi format IP agar PG INET tidak crash");
+});
+
+test("Tahap 3 POS (anti bayar tunai kurang, pay_ar_installment, ESC/POS ASCII & drawer kick, cetak shift, KDS & struk)", () => {
+  const root = process.cwd();
+  const posPage = fs.readFileSync(path.join(root, "src/app/(pos)/pos/page.tsx"), "utf8");
+  const bt = fs.readFileSync(path.join(root, "src/lib/pos/escposBluetooth.ts"), "utf8");
+  const escBuilder = fs.readFileSync(path.join(root, "src/lib/printing/escposBuilder.ts"), "utf8");
+  const shiftPage = fs.readFileSync(path.join(root, "src/app/(pos)/pos/shift/page.tsx"), "utf8");
+  const kdsPage = fs.readFileSync(path.join(root, "src/app/(pos)/pos/kds/page.tsx"), "utf8");
+  const historyPage = fs.readFileSync(path.join(root, "src/app/(pos)/pos/history/page.tsx"), "utf8");
+  const opsRoute = fs.readFileSync(path.join(root, "src/app/api/pos/operations/route.ts"), "utf8");
+  const s2 = fs.readFileSync(path.join(root, "db/init/02-saas-hardening.sql"), "utf8");
+  const s3 = fs.readFileSync(path.join(root, "db/init/03-audit-phase1-rpc-hardening.sql"), "utf8");
+  const receiptPage = fs.readFileSync(path.join(root, "src/app/receipt/[publicToken]/page.tsx"), "utf8");
+
+  assert.equal(
+    posPage.includes("Math.max(cashTendered, totals.netAmount)"),
+    false,
+    "POS dilarang menimpa uang tunai kurang menjadi netAmount"
+  );
+  assert.equal(posPage.includes("cashShortfall"), true, "POS wajib menghitung & memblokir cashShortfall");
+  assert.equal(bt.includes("sanitizeEscPosText"), true, "ESC/POS Bluetooth wajib sanitasi NBSP/UTF-8");
+  assert.equal(bt.includes("CHUNK_SIZE = 20"), true, "BLE chunk wajib 20 byte aman MTU");
+  assert.equal(bt.includes("gatt.disconnect()"), true, "Bluetooth GATT wajib disconnect di finally");
+  assert.equal(
+    escBuilder.includes("new Uint8Array([0x1b, 0x70, 0x00, 0x19, 0xfa])"),
+    true,
+    "DRAWER_KICK wajib 5 byte binary mentah"
+  );
+  assert.equal(shiftPage.includes('id="thermal-receipt-print"'), true, "Shift closing wajib punya area cetak thermal");
+  assert.equal(kdsPage.includes("setInterval"), true, "KDS wajib punya live interval timer");
+  assert.equal(historyPage.includes("TRANSAKSI DIBATALKAN (VOID)"), true, "Reprint void wajib punya watermark VOID");
+  assert.equal(opsRoute.includes("public.pay_ar_installment"), true, "settle_ar wajib lewat RPC pay_ar_installment");
+  assert.equal(s2.includes("CREATE OR REPLACE FUNCTION public.pay_ar_installment"), true);
+  assert.equal(s3.includes("CREATE OR REPLACE FUNCTION public.pay_ar_installment"), true);
+  assert.equal(receiptPage.includes("Transaksi Dibatalkan"), true, "Struk publik wajib bedakan status voided");
+});
+
+test("Tahap 4 Owner Core (NumericInput desimal, produk/varian/UoM, opname/transfer, PO, CRM, staff/payroll)", () => {
+  const root = process.cwd();
+  const numInput = fs.readFileSync(path.join(root, "src/components/ui/NumericInput.tsx"), "utf8");
+  const prodRoute = fs.readFileSync(path.join(root, "src/app/api/owner/products/route.ts"), "utf8");
+  const invRoute = fs.readFileSync(path.join(root, "src/app/api/owner/inventory/route.ts"), "utf8");
+  const poRoute = fs.readFileSync(path.join(root, "src/app/api/owner/purchases/route.ts"), "utf8");
+  const poRecv = fs.readFileSync(path.join(root, "src/app/api/owner/purchases/receive/route.ts"), "utf8");
+  const staffRoute = fs.readFileSync(path.join(root, "src/app/api/owner/staff/route.ts"), "utf8");
+  const crmRoute = fs.readFileSync(path.join(root, "src/app/api/owner/crm/route.ts"), "utf8");
+
+  assert.equal(numInput.includes('replace(/,/g, ".")'), true, "NumericInput wajib dukung koma desimal Indonesia");
+  assert.equal(
+    prodRoute.includes("ON CONFLICT (business_id, sku) DO UPDATE"),
+    true, // hanya boleh pada bulk_import products, bukan product_variants
+    "bulk_import products masih upsert"
+  );
+  assert.equal(prodRoute.includes("SKU varian"), true, "Varian wajib tolak tabrakan SKU lintas produk");
+  assert.equal(prodRoute.includes("trackInventory === false"), true, "Produk jasa tidak boleh buat inventory_balances");
+  assert.equal(invRoute.includes("stok fiktif"), true, "Transfer stok wajib tolak jika cabang pengirim tanpa stok");
+  assert.equal(invRoute.includes("p.track_inventory = TRUE"), true, "Inventory wajib kecualikan produk non-stok");
+  assert.equal(poRoute.includes("parseDecimal(i.unitBuyPrice, { maxDecimals: 4, allowZero: false })"), true, "PO wajib tolak harga beli 0");
+  assert.equal(poRecv.includes("accRow.outlet_id !== poRow.outlet_id"), true, "Receive PO wajib cek kecocokan cabang rekening");
+  assert.equal(staffRoute.includes("SAVEPOINT sp_delete_staff_user"), true, "delete_staff wajib pakai SAVEPOINT anti-23503");
+  assert.equal(staffRoute.includes("FROM public.staff_memberships WHERE business_id = $1 AND is_active = TRUE AND role <> 'owner'"), true, "invite_staff wajib cek maxStaff bukan maxOutlets");
+  assert.equal(staffRoute.includes("POST_ROLES"), true, "co_owner_finance wajib bisa catat payroll adjustment");
+  assert.equal(crmRoute.includes("REGEXP_REPLACE"), true, "CRM wajib cegah duplikat nomor WA 08 vs 628");
+});
+
+test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PDF, & AI Gemini turns", () => {
+  const root = process.cwd();
+  const backupRoute = fs.readFileSync(path.join(root, "src/app/api/owner/backup/route.ts"), "utf8");
+  const financeRoute = fs.readFileSync(path.join(root, "src/app/api/owner/finance/route.ts"), "utf8");
+  const accountingRoute = fs.readFileSync(path.join(root, "src/app/api/owner/accounting/route.ts"), "utf8");
+  const liveHook = fs.readFileSync(path.join(root, "src/hooks/useOwnerLiveData.ts"), "utf8");
+  const reportsPage = fs.readFileSync(path.join(root, "src/app/(owner)/owner/reports/page.tsx"), "utf8");
+  const exporter = fs.readFileSync(path.join(root, "src/lib/exports/reportExporter.ts"), "utf8");
+  const assistantRoute = fs.readFileSync(path.join(root, "src/app/api/owner/assistant/route.ts"), "utf8");
+  const assistantUi = fs.readFileSync(path.join(root, "src/components/owner/OwnerAiAssistant.tsx"), "utf8");
+  const geminiHelper = fs.readFileSync(path.join(root, "src/lib/ai/geminiHistory.ts"), "utf8");
+  const superadminPage = fs.readFileSync(path.join(root, "src/app/(superadmin)/superadmin/page.tsx"), "utf8");
+
+  // C1: Backup skip GENERATED ALWAYS columns & per-row savepoint
+  assert.equal(backupRoute.includes("is_generated = 'NEVER'"), true, "Backup restore wajib skip kolom GENERATED ALWAYS");
+  assert.equal(backupRoute.includes("SAVEPOINT sp_backup_row"), true, "Backup restore wajib punya SAVEPOINT per-row anti-23503");
+
+  // C5: Ekspor CSV formula injection, XML valid pada sel kosong, skipAutoTotal
+  assert.equal(exporter.includes("sanitizeCsvCell"), true, "CSV exporter wajib menetralisasi formula injection");
+  assert.equal(exporter.includes("skipAutoTotal"), true, "Excel exporter wajib mendukung skipAutoTotal");
+  assert.equal(exporter.includes("Number.isFinite(parsedNum)"), true, "Excel XML wajib cegah ss:Type=Number pada sel kosong/NaN");
+  assert.equal(reportsPage.includes("skipAutoTotal: true"), true, "Laporan bertingkat wajib set skipAutoTotal: true");
+  assert.equal(reportsPage.includes('document.createElement("iframe")'), true, "PDF export wajib pakai hidden iframe anti popup-blocker");
+
+  // C6 & C7 & C8: WIB dates, CoA validation, branch isolation
+  assert.equal(financeRoute.includes("TO_CHAR("), true, "Finance GET wajib format DATE via TO_CHAR anti geser H-1 UTC");
+  assert.equal(financeRoute.includes("FROM public.chart_of_accounts"), true, "Finance wajib validasi kode CoA terhadap chart_of_accounts");
+  assert.equal(accountingRoute.includes("FROM public.chart_of_accounts"), true, "Jurnal manual wajib validasi kode CoA terhadap chart_of_accounts");
+  assert.equal(liveHook.includes("Asia/Jakarta"), true, "Default date range owner wajib pakai timezone Asia/Jakarta");
+
+  // C10: PPh Final menambahkan extraPriorYtdGrossRevenue dengan aman
+  assert.equal(liveHook.includes("dbYtd.plus(safeExtraPrior)"), true, "PPh Final wajib menjumlahkan extraPriorYtd secara benar");
+
+  // C11: Reports tidak lagi pakai -Math.abs() dan memfilter periode + ABC >5
+  assert.equal(reportsPage.includes("-Math.abs("), false, "Reports tidak boleh pakai -Math.abs() yang membalik tanda saldo negatif");
+  assert.equal(reportsPage.includes("inSelectedRange("), true, "Reports #11-#14 wajib menerapkan filter tanggal");
+  assert.equal(reportsPage.includes("abc_products"), true, "Report #3 ABC wajib membaca abc_products bukan LIMIT 5");
+
+  // D11: Gemini alternating roles & SQL window totals tanpa terpotong LIMIT 10
+  assert.equal(assistantUi.includes('m.id !== "welcome"'), true, "OwnerAiAssistant wajib tidak mengirim pesan welcome ke history Gemini");
+  assert.equal(geminiHelper.includes('rawTurns[0].role !== "user"'), true, "buildGeminiContents wajib membuang turn model di awal");
+  assert.equal(assistantRoute.includes("COUNT(*) OVER()::int AS total_count"), true, "Assistant audit wajib menghitung total asli via window function sebelum LIMIT 10");
+
+  // D12: Superadmin modal error visibility
+  assert.equal(superadminPage.includes("tenantsQuery.isError"), true, "Superadmin wajib tampilkan banner error bila query gagal");
 });

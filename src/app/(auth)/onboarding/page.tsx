@@ -74,8 +74,23 @@ export default function OnboardingPage() {
     let active = true;
     fetch("/api/auth/me")
       .then((res) => (res.ok ? res.json() : null))
-      .then((json: { data?: ActiveUser } | null) => {
-        if (active && json?.data) setUser(json.data);
+      .then((json: { data?: ActiveUser & { businessId?: string | null; role?: string; isPlatformAdmin?: boolean } } | null) => {
+        if (!active || !json?.data) return;
+        if (json.data.isPlatformAdmin && !json.data.businessId) {
+          window.location.replace("/superadmin");
+          return;
+        }
+        if (json.data.businessId) {
+          const dest =
+            json.data.role === "warehouse_staff"
+              ? "/owner/inventory"
+              : json.data.role === "owner" || json.data.role === "co_owner_finance"
+              ? "/owner"
+              : "/pos";
+          window.location.replace(dest);
+          return;
+        }
+        setUser(json.data);
       })
       .catch(() => {});
     return () => {

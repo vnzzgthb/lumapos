@@ -47,8 +47,15 @@ import { formatIDR } from "@/lib/utils";
 import { MOTION_SPRINGS, SILKY_EASE, modalVariants } from "@/lib/motion/presets";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { NumericInput } from "@/components/ui/NumericInput";
-import { offlineDb } from "@/lib/offline/dexieDb";
-import { syncOfflineOrdersQueue } from "@/lib/offline/syncEngine";
+import { offlineDb, type OfflineOrderRecord } from "@/lib/offline/dexieDb";
+import {
+  dismissConflictOfflineOrder,
+  getOfflineQueueCounts,
+  listConflictOfflineOrders,
+  OFFLINE_SYNC_EVENT,
+  retryConflictOfflineOrders,
+  syncOfflineOrdersQueue,
+} from "@/lib/offline/syncEngine";
 import {
   buildWhatsappReceiptMessage,
   printViaWebBluetoothEscPos,
@@ -84,6 +91,7 @@ interface RawCatalogRow {
     barcode?: string | null;
     variant_name: string;
     sell_price: number | string;
+    ojol_price?: number | string | null;
     qty_on_hand: number | string;
   }[];
   uom_conversions?: {
@@ -92,7 +100,34 @@ interface RawCatalogRow {
     conversion_factor: number | string;
     sell_price: number | string | null;
   }[];
-  price_tiers?: { min_qty: number | string; tier_price: number | string }[];
+  price_tiers?: {
+    variant_id?: string | null;
+    min_qty: number | string;
+    max_qty?: number | string | null;
+    tier_price: number | string;
+  }[];
+}
+
+function buildSmartCashPresets(netAmount: number): number[] {
+  const safeNet = Math.max(0, Math.round(netAmount));
+  if (safeNet <= 0) return [0];
+  const candidates = new Set<number>([safeNet]);
+  const roundUp = (step: number) => Math.ceil(safeNet / step) * step;
+  for (const val of [
+    roundUp(10_000),
+    roundUp(50_000),
+    roundUp(100_000),
+    50_000,
+    100_000,
+    200_000,
+    500_000,
+    1_000_000,
+  ]) {
+    if (val > safeNet) candidates.add(val);
+  }
+  return Array.from(candidates)
+    .sort((a, b) => a - b)
+    .slice(0, 4);
 }
 
 function playScanBeep() {
@@ -123,6 +158,9 @@ export default function PosCashierPage() {
   const [activeCategory, setActiveCategory] = useState("Semua");
   const [isOnline, setIsOnline] = useState(true);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
+  const [conflictOfflineCount, setConflictOfflineCount] = useState(0);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const [conflictRecords, setConflictRecords] = useState<OfflineOrderRecord[]>([]);
   const [syncingOffline, setSyncingOffline] = useState(false);
   const [cameraScanOpen, setCameraScanOpen] = useState(false);
   const [cameraScanError, setCameraScanError] = useState<string | null>(null);
@@ -148,7 +186,6 @@ export default function PosCashierPage() {
   const [newMemberPhone, setNewMemberPhone] = useState("");
   const [savingMember, setSavingMember] = useState(false);
   const [memberErr, setMemberErr] = useState<string | null>(null);
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [selectedTableNumber, setSelectedTableNumber] = useState("");
   const [dineInGuestName, setDineInGuestName] = useState("");
   const [dineInGuestCount, setDineInGuestCount] = useState<number>(2);
@@ -199,8 +236,9 @@ export default function PosCashierPage() {
   const {
     orderType,
     setOrderType,
+    customerId: selectedCustomerId,
     customerName,
-    setCustomerName,
+    setCustomer,
     items,
     addItem,
     updateQty,
@@ -214,8 +252,23 @@ export default function PosCashierPage() {
     setVoucher,
     heldOrders,
     holdCurrentOrder,
+    attachHeldRemoteId,
     resumeHeldOrder,
   } = usePosCartStore();
+
+  // Baca query ?table=...&guest=...&count=... dari tombol "Buka di Mesin Kasir & Bayar" di Denah Meja
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const tbl = params.get("table")?.trim();
+    if (!tbl) return;
+    setOrderType("dine_in");
+    setSelectedTableNumber(tbl);
+    const guest = params.get("guest")?.trim();
+    if (guest) setDineInGuestName(guest);
+    const cnt = Number(params.get("count") ?? "");
+    if (Number.isFinite(cnt) && cnt >= 1) setDineInGuestCount(Math.min(50, Math.round(cnt)));
+  }, [setOrderType]);
 
   const catalogQuery = useQuery({
     queryKey: ["pos-catalog", me?.businessId, effectiveOutletId],
@@ -254,26 +307,93 @@ export default function PosCashierPage() {
         tierHint: firstTier
           ? `${Number(firstTier.min_qty)}+ ${formatIDR(Number(firstTier.tier_price))}`
           : undefined,
+        priceTiers: (row.price_tiers ?? []).map((pt) => ({
+          variantId: pt.variant_id ?? null,
+          minQty: Number(pt.min_qty),
+          maxQty: pt.max_qty !== null && pt.max_qty !== undefined ? Number(pt.max_qty) : null,
+          tierPrice: Number(pt.tier_price),
+        })),
         variants: (row.variants ?? []).map((v) => ({
           id: v.id,
           sku: v.sku,
           barcode: v.barcode ?? null,
           variantName: v.variant_name,
           sellPrice: Number(v.sell_price),
+          ojolPrice: Number(v.ojol_price ?? v.sell_price),
           qtyOnHand: Number(v.qty_on_hand),
         })),
-        uomConversions: (row.uom_conversions ?? []).map((u) => ({
-          unitId: u.unit_id,
-          unitShort: u.unit_short,
-          conversionFactor: Number(u.conversion_factor),
-          sellPrice:
-            u.sell_price !== null && u.sell_price !== undefined
-              ? Number(u.sell_price)
-              : Number(row.sell_price) * Number(u.conversion_factor),
-        })),
+        uomConversions: (row.uom_conversions ?? []).map((u) => {
+          const explicit =
+            u.sell_price !== null && u.sell_price !== undefined ? Number(u.sell_price) : null;
+          return {
+            unitId: u.unit_id,
+            unitShort: u.unit_short,
+            conversionFactor: Number(u.conversion_factor),
+            explicitSellPrice: explicit,
+            sellPrice:
+              explicit !== null
+                ? explicit
+                : new Decimal(row.sell_price)
+                    .times(u.conversion_factor)
+                    .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+                    .toNumber(),
+          };
+        }),
       };
     });
   }, [demoMode, catalogQuery.data, ops?.categories]);
+
+  const resolveCatalogPrice = useCallback(
+    (
+      p: PosCatalogItem,
+      opts?: { variantId?: string | null; unitId?: string | null; qty?: number }
+    ): number => {
+      const qty = Math.max(1, opts?.qty ?? 1);
+      const variant = opts?.variantId
+        ? p.variants?.find((v) => v.id === opts.variantId)
+        : undefined;
+      let basePrice = variant
+        ? orderType === "ojol"
+          ? variant.ojolPrice ?? variant.sellPrice
+          : variant.sellPrice
+        : orderType === "ojol"
+        ? p.ojolPrice
+        : p.sellPrice;
+
+      if (opts?.unitId) {
+        const uom = p.uomConversions?.find((u) => u.unitId === opts.unitId);
+        if (uom) {
+          if (uom.explicitSellPrice !== null && uom.explicitSellPrice !== undefined) {
+            return uom.explicitSellPrice;
+          }
+          return new Decimal(basePrice)
+            .times(uom.conversionFactor)
+            .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+            .toNumber();
+        }
+      }
+
+      // Harga grosir bertingkat (satuan dasar, cocok dengan SQL process_pos_checkout)
+      const matchingTiers = (p.priceTiers ?? [])
+        .filter(
+          (t) =>
+            (t.variantId === null || t.variantId === undefined || t.variantId === (opts?.variantId ?? null)) &&
+            qty >= t.minQty &&
+            (t.maxQty === null || t.maxQty === undefined || qty <= t.maxQty)
+        )
+        .sort((a, b) => {
+          const aSpec = a.variantId ? 1 : 0;
+          const bSpec = b.variantId ? 1 : 0;
+          if (bSpec !== aSpec) return bSpec - aSpec;
+          return b.minQty - a.minQty;
+        });
+      if (matchingTiers.length > 0) {
+        basePrice = matchingTiers[0].tierPrice;
+      }
+      return basePrice;
+    },
+    [orderType]
+  );
 
   const categories = useMemo(() => {
     if (demoMode) return DEMO_CATEGORIES;
@@ -308,47 +428,82 @@ export default function PosCashierPage() {
     }
   }, [visibleOrderTypes, orderType, setOrderType]);
 
-  // Otomatis sinkronkan harga item di keranjang saat ganti channel (misal Ritel <-> Ojol)
+  // Otomatis sinkronkan harga item (termasuk Varian Ojol, Multi-UoM Ojol, & Harga Grosir Bertingkat)
+  const itemsPricingKey = items
+    .map((i) => `${i.id}:${i.productId}:${i.variantId ?? ""}:${i.unitId ?? ""}:${i.qty}`)
+    .join("|");
   useEffect(() => {
     if (catalogItems.length === 0 || items.length === 0) return;
-    const priceMap: Record<string, number> = {};
-    for (const p of catalogItems) {
-      priceMap[p.id] = orderType === "ojol" ? p.ojolPrice : p.sellPrice;
+    const byId = new Map(catalogItems.map((p) => [p.id, p]));
+    syncItemPrices((item) => {
+      const prod = byId.get(item.productId);
+      if (!prod) return undefined;
+      return resolveCatalogPrice(prod, {
+        variantId: item.variantId,
+        unitId: item.unitId,
+        qty: item.qty,
+      });
+    });
+  }, [orderType, catalogItems, itemsPricingKey, items.length, resolveCatalogPrice, syncItemPrices]);
+
+  // Basis subtotal setelah diskon per baris (dibulatkan 2 desimal per baris identik dengan SQL & posMath.ts)
+  const cartBaseAfterItemDiscount = useMemo(() => {
+    return items.reduce((acc, item) => {
+      const lineGross = new Decimal(item.unitPrice)
+        .plus(item.modifiersTotal)
+        .times(item.qty)
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      const lineDisc = lineGross
+        .times(new Decimal(item.itemDiscountPct).div(100))
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      return acc.plus(lineGross.minus(lineDisc));
+    }, new Decimal(0));
+  }, [items]);
+
+  const matchedLiveVoucher = useMemo(() => {
+    if (!voucherCode || demoMode) return null;
+    return (
+      (ops?.vouchers ?? []).find((v) => v.code.toUpperCase() === voucherCode.toUpperCase()) ?? null
+    );
+  }, [voucherCode, demoMode, ops?.vouchers]);
+
+  const voucherIneligibleReason = useMemo(() => {
+    if (!voucherCode || demoMode || !matchedLiveVoucher) return null;
+    const minOrder = new Decimal(matchedLiveVoucher.min_order_amount ?? 0);
+    if (cartBaseAfterItemDiscount.lt(minOrder)) {
+      return `Minimal belanja ${formatIDR(minOrder.toNumber())} (setelah diskon item) untuk voucher ${voucherCode}.`;
     }
-    syncItemPrices(priceMap);
-  }, [orderType, catalogItems, items.length, syncItemPrices]);
+    return null;
+  }, [voucherCode, demoMode, matchedLiveVoucher, cartBaseAfterItemDiscount]);
 
   // Hitung diskon voucher secara live agar nominal langsung berubah sebelum klik Bayar
   const computedVoucherDiscount = useMemo(() => {
     if (!voucherCode) return 0;
-    if (demoMode) return voucherDiscountAmount;
-    const matched = (ops?.vouchers ?? []).find(
-      (v) => v.code.toUpperCase() === voucherCode.toUpperCase()
-    );
-    if (!matched) return voucherDiscountAmount;
+    if (demoMode) {
+      if (voucherCode.toUpperCase() === "GENZ10") {
+        return cartBaseAfterItemDiscount.times(0.1).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
+      }
+      return Decimal.min(cartBaseAfterItemDiscount, voucherDiscountAmount).toNumber();
+    }
+    if (!matchedLiveVoucher) return 0;
 
-    const cartBase = items.reduce((acc, item) => {
-      const lineGross = new Decimal(item.unitPrice)
-        .plus(item.modifiersTotal)
-        .times(item.qty);
-      const afterItemDisc = lineGross.times(
-        new Decimal(1).minus(new Decimal(item.itemDiscountPct).div(100))
-      );
-      return acc.plus(afterItemDisc);
-    }, new Decimal(0));
-
-    const minOrder = new Decimal(matched.min_order_amount ?? 0);
-    if (cartBase.lt(minOrder)) return 0;
+    const minOrder = new Decimal(matchedLiveVoucher.min_order_amount ?? 0);
+    if (cartBaseAfterItemDiscount.lt(minOrder)) return 0;
 
     let disc =
-      matched.discount_type === "percentage"
-        ? cartBase.times(new Decimal(matched.discount_value).div(100))
-        : new Decimal(matched.discount_value);
-    if (matched.max_discount_amount !== null && Number(matched.max_discount_amount) > 0) {
-      disc = Decimal.min(disc, new Decimal(matched.max_discount_amount));
+      matchedLiveVoucher.discount_type === "percentage"
+        ? cartBaseAfterItemDiscount.times(new Decimal(matchedLiveVoucher.discount_value).div(100))
+        : new Decimal(matchedLiveVoucher.discount_value);
+    if (
+      matchedLiveVoucher.max_discount_amount !== null &&
+      matchedLiveVoucher.max_discount_amount !== undefined
+    ) {
+      disc = Decimal.min(disc, new Decimal(matchedLiveVoucher.max_discount_amount));
     }
-    return Decimal.min(cartBase, disc).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
-  }, [voucherCode, demoMode, voucherDiscountAmount, ops?.vouchers, items]);
+    return Decimal.min(cartBaseAfterItemDiscount, Decimal.max(0, disc))
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      .toNumber();
+  }, [voucherCode, demoMode, voucherDiscountAmount, matchedLiveVoucher, cartBaseAfterItemDiscount]);
 
   const totals = useMemo(() => {
     return calculatePosTotals({
@@ -402,15 +557,31 @@ export default function PosCashierPage() {
     [demoMode, effectiveOutletId, liveShift?.id, items]
   );
 
+  const branchHeldOrders = useMemo(() => {
+    if (demoMode || !effectiveOutletId) return heldOrders;
+    return heldOrders.filter((h) => !h.outletId || h.outletId === effectiveOutletId);
+  }, [demoMode, effectiveOutletId, heldOrders]);
+
   const handleHoldOrder = useCallback(
     (label: string) => {
       if (items.length === 0) return;
       const finalLabel =
         label ||
-        `Hold ${new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`;
+        `Hold ${new Date().toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        })}`;
       const snapshot = [...items];
       const estTotal = totals.netAmount;
-      holdCurrentOrder(finalLabel);
+      const tblSnap = selectedTableNumber.trim() || null;
+      const localHoldId = holdCurrentOrder(finalLabel, {
+        outletId: effectiveOutletId ?? null,
+        tableNumber: tblSnap,
+      });
+      setSelectedTableNumber("");
+      setDineInGuestName("");
+      setDineInGuestCount(2);
       if (!demoMode && effectiveOutletId && liveShift?.id) {
         void lumaposApi
           .mutatePosOperations({
@@ -422,59 +593,91 @@ export default function PosCashierPage() {
             cartSnapshot: snapshot,
             estimatedTotal: estTotal,
           })
-          .then(() => invalidatePos())
+          .then((created) => {
+            const remoteId = (created as { id?: string } | null)?.id;
+            if (localHoldId && remoteId) attachHeldRemoteId(localHoldId, remoteId);
+            invalidatePos();
+          })
           .catch(() => {});
       }
     },
-    [items, totals.netAmount, holdCurrentOrder, demoMode, effectiveOutletId, liveShift?.id, orderType, invalidatePos]
+    [
+      items,
+      totals.netAmount,
+      selectedTableNumber,
+      holdCurrentOrder,
+      attachHeldRemoteId,
+      demoMode,
+      effectiveOutletId,
+      liveShift?.id,
+      orderType,
+      invalidatePos,
+    ]
   );
 
   const refreshOfflineCount = useCallback(async () => {
     try {
-      const bizId = me?.businessId;
-      const count = bizId
-        ? await offlineDb.offlineOrders
-            .where("business_id")
-            .equals(bizId)
-            .filter((r) => r.sync_status === "pending")
-            .count()
-        : await offlineDb.offlineOrders.where("sync_status").equals("pending").count();
-      setPendingOfflineCount(count);
+      const bizId = demoMode ? "demo-biz" : me?.businessId;
+      const counts = await getOfflineQueueCounts(bizId);
+      setPendingOfflineCount(counts.pending);
+      setConflictOfflineCount(counts.conflicts);
+      if (counts.conflicts > 0) {
+        const list = await listConflictOfflineOrders(bizId);
+        setConflictRecords(list);
+      } else {
+        setConflictRecords([]);
+      }
     } catch {
       // Abaikan jika IndexedDB tidak tersedia
     }
-  }, [me?.businessId]);
+  }, [demoMode, me?.businessId]);
 
   const handleManualOfflineSync = useCallback(async () => {
     if (syncingOffline || !navigator.onLine) return;
     setSyncingOffline(true);
     try {
+      if (demoMode) {
+        await offlineDb.offlineOrders
+          .where("business_id")
+          .equals("demo-biz")
+          .modify({ sync_status: "synced" });
+        await refreshOfflineCount();
+        return;
+      }
       const res = await syncOfflineOrdersQueue(me?.businessId ?? null);
       setPendingOfflineCount(res.remaining);
+      setConflictOfflineCount(res.conflicts);
+      await refreshOfflineCount();
       if (res.synced > 0) {
         invalidatePos();
       }
     } finally {
       setSyncingOffline(false);
     }
-  }, [syncingOffline, me?.businessId, invalidatePos]);
+  }, [syncingOffline, demoMode, me?.businessId, invalidatePos, refreshOfflineCount]);
 
-  // Monitor status online/offline browser & antrean offline
+  // Monitor status online/offline browser & event sync dari engine layout
   useEffect(() => {
     setIsOnline(navigator.onLine);
     void refreshOfflineCount();
     const onUp = () => {
       setIsOnline(true);
-      void handleManualOfflineSync();
+      void refreshOfflineCount();
     };
     const onDown = () => setIsOnline(false);
+    const onSyncUpdated = () => {
+      void refreshOfflineCount();
+      invalidatePos();
+    };
     window.addEventListener("online", onUp);
     window.addEventListener("offline", onDown);
+    window.addEventListener(OFFLINE_SYNC_EVENT, onSyncUpdated);
     return () => {
       window.removeEventListener("online", onUp);
       window.removeEventListener("offline", onDown);
+      window.removeEventListener(OFFLINE_SYNC_EVENT, onSyncUpdated);
     };
-  }, [refreshOfflineCount, handleManualOfflineSync]);
+  }, [refreshOfflineCount, invalidatePos]);
 
   // Tutup modal saat tekan Escape
   useEffect(() => {
@@ -499,18 +702,23 @@ export default function PosCashierPage() {
         !q ||
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
-        p.barcode.includes(q);
+        p.barcode.toLowerCase().includes(q);
       return matchCat && matchQuery;
     });
   }, [catalogItems, activeCategory, searchQuery]);
 
   const handleSelectProduct = (p: PosCatalogItem) => {
-    if (p.trackInventory && p.qtyOnHand <= 0 && (p.variants?.length ?? 0) === 0) return;
-    if ((p.variants?.length ?? 0) > 0 || (p.uomConversions?.length ?? 0) > 0) {
+    const hasVariants = (p.variants?.length ?? 0) > 0;
+    const isOut = hasVariants
+      ? p.trackInventory && p.variants!.every((v) => v.qtyOnHand <= 0)
+      : p.trackInventory && p.qtyOnHand <= 0;
+    if (isOut) return;
+    if (hasVariants || (p.uomConversions?.length ?? 0) > 0) {
       setOptionPickerProduct(p);
       return;
     }
-    const effectivePrice = orderType === "ojol" ? p.ojolPrice : p.sellPrice;
+    const existingQty = items.find((i) => i.productId === p.id && !i.variantId && !i.unitId)?.qty ?? 0;
+    const effectivePrice = resolveCatalogPrice(p, { qty: existingQty + 1 });
     addItem({
       productId: p.id,
       name: p.name,
@@ -532,22 +740,34 @@ export default function PosCashierPage() {
           if (p.trackInventory && matchedVariant.qtyOnHand <= 0) {
             return { ok: false, reason: `Stok ${p.name} (${matchedVariant.variantName}) habis.` };
           }
+          const existingQty =
+            items.find((i) => i.productId === p.id && i.variantId === matchedVariant.id)?.qty ?? 0;
           addItem({
             productId: p.id,
             variantId: matchedVariant.id,
             variantName: matchedVariant.variantName,
             name: `${p.name} (${matchedVariant.variantName})`,
-            unitPrice: matchedVariant.sellPrice,
+            unitPrice: resolveCatalogPrice(p, {
+              variantId: matchedVariant.id,
+              qty: existingQty + 1,
+            }),
           });
           playScanBeep();
           return { ok: true, label: `${p.name} (${matchedVariant.variantName})` };
         }
 
         if ((p.barcode && p.barcode.toLowerCase() === q) || p.sku.toLowerCase() === q) {
+          if ((p.variants?.length ?? 0) > 0) {
+            setOptionPickerProduct(p);
+            playScanBeep();
+            return { ok: true, label: `Pilih varian ${p.name}` };
+          }
           if (p.trackInventory && p.qtyOnHand <= 0) {
             return { ok: false, reason: `Stok ${p.name} habis.` };
           }
-          const effectivePrice = orderType === "ojol" ? p.ojolPrice : p.sellPrice;
+          const existingQty =
+            items.find((i) => i.productId === p.id && !i.variantId && !i.unitId)?.qty ?? 0;
+          const effectivePrice = resolveCatalogPrice(p, { qty: existingQty + 1 });
           addItem({
             productId: p.id,
             name: p.name,
@@ -559,7 +779,7 @@ export default function PosCashierPage() {
       }
       return { ok: false, reason: `Barcode "${raw.trim()}" tidak terdaftar di katalog.` };
     },
-    [catalogItems, addItem, orderType]
+    [catalogItems, addItem, items, resolveCatalogPrice]
   );
 
   // Kamera Barcode Scanner (native browser BarcodeDetector, tanpa library berat)
@@ -661,7 +881,8 @@ export default function PosCashierPage() {
   const handleQuickCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newMemberName.trim();
-    const cleanPhone = newMemberPhone.replace(/\D/g, "");
+    const rawDigits = newMemberPhone.replace(/\D/g, "");
+    const cleanPhone = rawDigits.startsWith("0") ? `62${rawDigits.slice(1)}` : rawDigits;
     if (!cleanName || cleanPhone.length < 8) {
       setMemberErr("Nama member & nomor WA (minimal 8 digit) wajib diisi.");
       return;
@@ -674,8 +895,7 @@ export default function PosCashierPage() {
         name: cleanName,
         phoneWa: cleanPhone,
       })) as { id: string; name: string };
-      setSelectedCustomerId(created.id);
-      setCustomerName(created.name);
+      setCustomer(created.id, created.name);
       setNewMemberName("");
       setNewMemberPhone("");
       setQuickMemberOpen(false);
@@ -755,6 +975,20 @@ export default function PosCashierPage() {
     : 0;
   const bankMdrPreview = computeMdrPreview(bankPayAmount, bankMdrRate, bankMdrMin);
 
+  const cashShortfall =
+    !splitEnabled && payMethod === "cash" && totals.netAmount > 0
+      ? Math.max(0, new Decimal(totals.netAmount).minus(cashTendered || 0).toNumber())
+      : 0;
+  const isCashInsufficient = cashShortfall > 0;
+  const liveCashChange =
+    !splitEnabled && payMethod === "cash"
+      ? Math.max(0, new Decimal(cashTendered || 0).minus(totals.netAmount).toNumber())
+      : 0;
+  const smartCashPresets = useMemo(
+    () => buildSmartCashPresets(totals.netAmount),
+    [totals.netAmount]
+  );
+
   const handleCompletePayment = async () => {
     setPayError(null);
     setBtFeedback(null);
@@ -766,6 +1000,16 @@ export default function PosCashierPage() {
         : m === "bank_transfer"
         ? "Transfer/EDC"
         : "Kasbon";
+
+    if (!shiftIsOpen) {
+      setPayError("Shift kasir belum dibuka. Buka shift di menu Shift sebelum memproses pembayaran.");
+      return;
+    }
+
+    if (voucherIneligibleReason) {
+      setPayError(`${voucherIneligibleReason} Lepas voucher atau tambah belanja terlebih dahulu.`);
+      return;
+    }
 
     if (splitEnabled) {
       if (payMethod === "kasbon") {
@@ -782,15 +1026,27 @@ export default function PosCashierPage() {
       }
     }
 
+    // Validasi ketat nominal tunai: DILARANG lolos bila uang diterima < total tagihan!
+    if (!splitEnabled && payMethod === "cash" && totals.netAmount > 0 && cashTendered < totals.netAmount) {
+      setPayError(
+        `Uang tunai diterima (${formatIDR(cashTendered)}) kurang ${formatIDR(
+          totals.netAmount - cashTendered
+        )} dari total tagihan (${formatIDR(totals.netAmount)}).`
+      );
+      return;
+    }
+
     const splitAmount2 = splitEnabled
       ? Decimal.max(0, new Decimal(totals.netAmount).minus(splitAmount1)).toNumber()
       : 0;
     const paid = splitEnabled
       ? totals.netAmount
       : payMethod === "cash"
-      ? Math.max(cashTendered, totals.netAmount)
+      ? cashTendered
       : totals.netAmount;
-    const change = splitEnabled ? 0 : Math.max(0, paid - totals.netAmount);
+    const change = splitEnabled
+      ? 0
+      : Math.max(0, new Decimal(paid).minus(totals.netAmount).toNumber());
     const activePayLabel = splitEnabled
       ? `${methodLabel(payMethod)} + ${methodLabel(splitMethod2)}`
       : methodLabel(payMethod);
@@ -806,6 +1062,10 @@ export default function PosCashierPage() {
     }));
 
     if (demoMode) {
+      if (payMethod === "kasbon" && !customerName) {
+        setPayError("Pembayaran Kasbon wajib memilih Member/Pelanggan terlebih dahulu.");
+        return;
+      }
       const invoiceNo = isOnline
         ? `INV-CBG1-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${idempotencyKey.slice(0, 4).toUpperCase()}`
         : `OFF-${idempotencyKey.slice(0, 6).toUpperCase()}`;
@@ -823,6 +1083,7 @@ export default function PosCashierPage() {
           retry_count: 0,
           local_created_at: new Date().toISOString(),
         });
+        void refreshOfflineCount();
       }
 
       demoShift.recordOrder({
@@ -853,7 +1114,9 @@ export default function PosCashierPage() {
         offline: !isOnline,
       });
       clearCart();
-      setSelectedCustomerId(null);
+      setSelectedTableNumber("");
+      setDineInGuestName("");
+      setDineInGuestCount(2);
       setCashTendered(0);
       setSplitEnabled(false);
       setSplitAmount1(0);
@@ -918,7 +1181,7 @@ export default function PosCashierPage() {
         orderType === "dine_in" && selectedTableNumber.trim()
           ? Math.max(1, Math.round(dineInGuestCount || 1))
           : null,
-      voucher_code: voucherCode || null,
+      voucher_code: voucherCode && !voucherIneligibleReason ? voucherCode : null,
       items: items.map((i) => ({
         product_id: i.productId,
         variant_id: i.variantId ?? null,
@@ -963,7 +1226,9 @@ export default function PosCashierPage() {
         offline: true,
       });
       clearCart();
-      setSelectedCustomerId(null);
+      setSelectedTableNumber("");
+      setDineInGuestName("");
+      setDineInGuestCount(2);
       setCashTendered(0);
       setSplitEnabled(false);
       setSplitAmount1(0);
@@ -979,19 +1244,27 @@ export default function PosCashierPage() {
       const res = (await lumaposApi.checkoutPos(rpcPayload)) as {
         invoice_number: string;
         public_receipt_token?: string;
-        change_amount: number | string;
+        gross_amount?: number | string;
+        discount_amount?: number | string;
+        service_charge_amount?: number | string;
+        tax_amount?: number | string;
+        rounding_amount?: number | string;
+        net_amount?: number | string;
+        paid_amount?: number | string;
+        change_amount?: number | string;
       };
+      // Gunakan seluruh nominal otoritatif dari respons PostgreSQL agar struk thermal & digital 100% identik
       setCheckoutSuccess({
         invoice: res.invoice_number,
         publicToken: res.public_receipt_token,
         change: Number(res.change_amount ?? change),
-        paid,
-        netAmount: totals.netAmount,
-        grossAmount: totals.grossAmount,
-        discountAmount: totals.discountAmount,
-        serviceChargeAmount: totals.serviceChargeAmount,
-        taxAmount: totals.taxAmount,
-        roundingAmount: totals.roundingAmount,
+        paid: Number(res.paid_amount ?? paid),
+        netAmount: Number(res.net_amount ?? totals.netAmount),
+        grossAmount: Number(res.gross_amount ?? totals.grossAmount),
+        discountAmount: Number(res.discount_amount ?? totals.discountAmount),
+        serviceChargeAmount: Number(res.service_charge_amount ?? totals.serviceChargeAmount),
+        taxAmount: Number(res.tax_amount ?? totals.taxAmount),
+        roundingAmount: Number(res.rounding_amount ?? totals.roundingAmount),
         payMethod,
         payLabel: activePayLabel,
         orderType,
@@ -999,7 +1272,6 @@ export default function PosCashierPage() {
         offline: false,
       });
       clearCart();
-      setSelectedCustomerId(null);
       setSelectedTableNumber("");
       setDineInGuestName("");
       setDineInGuestCount(2);
@@ -1073,22 +1345,24 @@ export default function PosCashierPage() {
     const esc = (s: string) =>
       s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const payLabel =
-      checkoutSuccess.payMethod === "cash"
+      checkoutSuccess.payLabel ||
+      (checkoutSuccess.payMethod === "cash"
         ? "Tunai"
         : checkoutSuccess.payMethod === "qris"
         ? "QRIS"
         : checkoutSuccess.payMethod === "bank_transfer"
         ? "Transfer / EDC"
-        : "Kasbon";
+        : "Kasbon");
     const rowsHtml = checkoutSuccess.items
       .map((it) => {
-        const lineNet = new Decimal(it.unitPrice)
+        const unitWithMod = new Decimal(it.unitPrice).plus(it.modifiersTotal ?? 0);
+        const lineNet = unitWithMod
           .times(it.qty)
           .times(new Decimal(1).minus(new Decimal(it.itemDiscountPct).div(100)))
           .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
           .toNumber();
         return `<tr>
-          <td style="padding:3px 0;">${esc(it.name)}<br/><span style="color:#666;font-size:10px;">${it.qty} x ${formatIDR(it.unitPrice)}${it.itemDiscountPct > 0 ? ` (Disc ${it.itemDiscountPct}%)` : ""}</span>${it.kitchenNotes ? `<br/><span style="color:#444;font-size:10px;font-style:italic;">* ${esc(it.kitchenNotes)}</span>` : ""}</td>
+          <td style="padding:3px 0;">${esc(it.name)}<br/><span style="color:#666;font-size:10px;">${it.qty} x ${formatIDR(unitWithMod.toNumber())}${it.itemDiscountPct > 0 ? ` (Disc ${it.itemDiscountPct}%)` : ""}</span>${it.kitchenNotes ? `<br/><span style="color:#444;font-size:10px;font-style:italic;">* ${esc(it.kitchenNotes)}</span>` : ""}</td>
           <td style="text-align:right;vertical-align:top;padding:3px 0;">${formatIDR(lineNet)}</td>
         </tr>`;
       })
@@ -1164,6 +1438,8 @@ export default function PosCashierPage() {
                       setSelectedOutletId(e.target.value);
                       clearCart();
                       setSelectedTableNumber("");
+                      setDineInGuestName("");
+                      setDineInGuestCount(2);
                     }}
                     className="bg-transparent text-[11px] font-bold text-ink-primary focus:outline-none"
                   >
@@ -1220,6 +1496,21 @@ export default function PosCashierPage() {
                 <span className="tabular-nums">
                   {syncingOffline ? "Sync..." : `${pendingOfflineCount} Antrean • Sync`}
                 </span>
+              </button>
+            )}
+
+            {conflictOfflineCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  void refreshOfflineCount();
+                  setConflictModalOpen(true);
+                }}
+                title="Ada transaksi offline gagal sinkron — klik untuk tinjau atau coba ulang"
+                className="inline-flex h-10 items-center gap-1.5 rounded-full border border-semantic-down/40 bg-semantic-downBg px-3 text-xs font-bold text-semantic-down transition hover:bg-white"
+              >
+                <AlertCircle className="h-3.5 w-3.5" strokeWidth={2} />
+                <span className="tabular-nums">{conflictOfflineCount} Gagal Sync</span>
               </button>
             )}
 
@@ -1287,8 +1578,15 @@ export default function PosCashierPage() {
         ) : (
           <div className="grid flex-1 grid-cols-2 content-start gap-2.5 overflow-y-auto pb-20 pr-1 sm:grid-cols-3 md:grid-cols-2 md:pb-0 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
             {filteredProducts.map((p) => {
-              const isOut = p.trackInventory && p.qtyOnHand <= 0;
-              const isLow = p.trackInventory && p.qtyOnHand > 0 && p.qtyOnHand <= p.reorderPoint;
+              const hasVariants = (p.variants?.length ?? 0) > 0;
+              const effectiveStock = hasVariants
+                ? p.variants!.reduce((sum, v) => sum + Math.max(0, v.qtyOnHand), 0)
+                : p.qtyOnHand;
+              const isOut = hasVariants
+                ? p.trackInventory && p.variants!.every((v) => v.qtyOnHand <= 0)
+                : p.trackInventory && p.qtyOnHand <= 0;
+              const isLow =
+                p.trackInventory && effectiveStock > 0 && effectiveStock <= p.reorderPoint;
               const inCartQty = items
                 .filter((i) => i.productId === p.id)
                 .reduce((sum, i) => sum + i.qty, 0);
@@ -1350,8 +1648,10 @@ export default function PosCashierPage() {
                         : isOut
                         ? "Habis"
                         : isLow
-                        ? `Sisa ${p.qtyOnHand}`
-                        : `Stok ${p.qtyOnHand}`}
+                        ? `Sisa ${effectiveStock}`
+                        : hasVariants
+                        ? `${p.variants!.length} Varian • ${effectiveStock}`
+                        : `Stok ${effectiveStock}`}
                     </span>
                     {p.tierHint && (
                       <span className="truncate text-[10px] font-semibold text-accent-periwinkle">
@@ -1372,18 +1672,34 @@ export default function PosCashierPage() {
           </div>
         )}
 
-        {/* Bar Lanjutkan Hold (hanya tampil jika ada pesanan ditahan) */}
-        {heldOrders.length > 0 && (
+        {/* Bar Lanjutkan Hold (terisolasi per cabang, lindungi keranjang aktif) */}
+        {branchHeldOrders.length > 0 && (
           <div className="mt-auto flex items-center justify-end border-t border-white/60 pt-2.5 text-[11px]">
             <button
               onClick={() => {
-                const target = heldOrders[0];
-                resumeHeldOrder(target.id);
+                if (
+                  items.length > 0 &&
+                  typeof window !== "undefined" &&
+                  !window.confirm(
+                    "Keranjang aktif masih berisi item. Lanjutkan Hold akan mengganti isi keranjang saat ini. Lanjutkan?"
+                  )
+                ) {
+                  return;
+                }
+                const target = branchHeldOrders[0];
+                const resumed = resumeHeldOrder(target.id);
+                if (resumed?.tableNumber) {
+                  setSelectedTableNumber(resumed.tableNumber);
+                } else {
+                  setSelectedTableNumber("");
+                }
                 if (!demoMode) {
-                  const remote = ops?.heldOrders.find((h) => h.label === target.label);
-                  if (remote) {
+                  const remoteId =
+                    target.remoteId ??
+                    ops?.heldOrders.find((h) => h.label === target.label)?.id;
+                  if (remoteId) {
                     void lumaposApi
-                      .patchPosOperations({ action: "delete_held_order", heldOrderId: remote.id })
+                      .patchPosOperations({ action: "delete_held_order", heldOrderId: remoteId })
                       .then(() => invalidatePos())
                       .catch(() => {});
                   }
@@ -1391,7 +1707,7 @@ export default function PosCashierPage() {
               }}
               className="rounded-full bg-pastel-rose/80 px-3 py-1 font-semibold text-semantic-warn hover:bg-pastel-rose"
             >
-              Lanjutkan Hold ({heldOrders.length})
+              Lanjutkan Hold ({branchHeldOrders.length})
             </button>
           </div>
         )}
@@ -1484,13 +1800,14 @@ export default function PosCashierPage() {
                       {(ops?.tables ?? []).filter((t) => t.status === "available").length} tersedia)
                     </option>
                     {(ops?.tables ?? []).map((t) => (
-                      <option
-                        key={t.id}
-                        value={t.table_number}
-                        disabled={t.status !== "available"}
-                      >
+                      <option key={t.id} value={t.table_number}>
                         Meja {t.table_number} {t.zone_name ? `(${t.zone_name})` : ""} • Kap.{" "}
-                        {t.capacity} — {t.status === "available" ? "Kosong" : "Penuh / Terisi"}
+                        {t.capacity} —{" "}
+                        {t.status === "available"
+                          ? "Kosong"
+                          : t.status === "awaiting_payment"
+                          ? "Menunggu Bayar"
+                          : "Terisi (Tautkan Bill)"}
                       </option>
                     ))}
                   </select>
@@ -1530,7 +1847,11 @@ export default function PosCashierPage() {
           <button
             type="button"
             onClick={() => {
-              if (!demoMode) setMemberModalOpen(true);
+              if (demoMode) {
+                setCustomer(customerName ? null : "demo-member-1", customerName ? null : "Kak Nadia (Member Demo)");
+              } else {
+                setMemberModalOpen(true);
+              }
             }}
             className="mb-4 flex h-11 w-full items-center justify-between rounded-control border border-pastel-lilac bg-white/85 px-3.5 text-xs font-medium text-ink-secondary transition hover:border-pastel-lavender"
           >
@@ -1721,9 +2042,9 @@ export default function PosCashierPage() {
                       setPromoError(`Voucher "${code}" tidak ditemukan atau sudah tidak aktif.`);
                       return;
                     }
-                    if (totals.grossAmount < Number(found.min_order_amount ?? 0)) {
+                    if (cartBaseAfterItemDiscount.lt(new Decimal(found.min_order_amount ?? 0))) {
                       setPromoError(
-                        `Minimal belanja ${formatIDR(Number(found.min_order_amount))} untuk voucher ${code}.`
+                        `Minimal belanja ${formatIDR(Number(found.min_order_amount))} (setelah diskon item) untuk voucher ${code}.`
                       );
                       return;
                     }
@@ -1746,6 +2067,12 @@ export default function PosCashierPage() {
                       key={v.id}
                       type="button"
                       onClick={() => {
+                        if (cartBaseAfterItemDiscount.lt(new Decimal(v.min_order_amount ?? 0))) {
+                          setPromoError(
+                            `Minimal belanja ${formatIDR(Number(v.min_order_amount))} untuk voucher ${v.code}.`
+                          );
+                          return;
+                        }
                         setPromoError(null);
                         setVoucher(v.code.toUpperCase(), 0);
                         setPromoInputOpen(false);
@@ -1803,11 +2130,19 @@ export default function PosCashierPage() {
             </div>
           </div>
 
+          {voucherIneligibleReason && (
+            <p className="mb-2 rounded-control border border-semantic-warn/30 bg-semantic-warnBg px-2.5 py-1.5 text-[11px] font-semibold text-semantic-warn">
+              {voucherIneligibleReason}
+            </p>
+          )}
+
           <motion.button
             whileTap={{ scale: 0.985 }}
             disabled={items.length === 0}
             onClick={() => {
               setPayError(null);
+              setSplitEnabled(false);
+              setSplitAmount1(0);
               setCashTendered(totals.netAmount);
               setPayModalOpen(true);
             }}
@@ -1914,8 +2249,7 @@ export default function PosCashierPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    setSelectedCustomerId(null);
-                    setCustomerName(null);
+                    setCustomer(null, null);
                     setMemberSearch("");
                     setMemberModalOpen(false);
                   }}
@@ -1943,8 +2277,7 @@ export default function PosCashierPage() {
                       key={c.id}
                       type="button"
                       onClick={() => {
-                        setSelectedCustomerId(c.id);
-                        setCustomerName(c.name);
+                        setCustomer(c.id, c.name);
                         setMemberSearch("");
                         setMemberModalOpen(false);
                       }}
@@ -2043,6 +2376,13 @@ export default function PosCashierPage() {
 
                 {(optionPickerProduct.variants ?? []).map((v) => {
                   const out = optionPickerProduct.trackInventory && v.qtyOnHand <= 0;
+                  const varPrice = resolveCatalogPrice(optionPickerProduct, {
+                    variantId: v.id,
+                    qty:
+                      (items.find(
+                        (i) => i.productId === optionPickerProduct.id && i.variantId === v.id
+                      )?.qty ?? 0) + 1,
+                  });
                   return (
                     <button
                       key={v.id}
@@ -2054,7 +2394,7 @@ export default function PosCashierPage() {
                           variantId: v.id,
                           variantName: v.variantName,
                           name: `${optionPickerProduct.name} (${v.variantName})`,
-                          unitPrice: v.sellPrice,
+                          unitPrice: varPrice,
                         });
                         setOptionPickerProduct(null);
                       }}
@@ -2068,42 +2408,47 @@ export default function PosCashierPage() {
                         </p>
                       </div>
                       <span className="font-bold text-accent-violet tabular-nums">
-                        {formatIDR(v.sellPrice)}
+                        {formatIDR(varPrice)}
                       </span>
                     </button>
                   );
                 })}
 
-                {(optionPickerProduct.uomConversions ?? []).map((u) => (
-                  <button
-                    key={u.unitId}
-                    type="button"
-                    onClick={() => {
-                      addItem({
-                        productId: optionPickerProduct.id,
-                        unitId: u.unitId,
-                        unitLabel: u.unitShort,
-                        conversionFactor: u.conversionFactor,
-                        name: `${optionPickerProduct.name} (${u.unitShort})`,
-                        unitPrice: u.sellPrice,
-                      });
-                      setOptionPickerProduct(null);
-                    }}
-                    className="flex w-full items-center justify-between rounded-tile border border-pastel-periwinkle/60 bg-pastel-periwinkle/15 p-3 text-left text-xs transition hover:border-accent-periwinkle"
-                  >
-                    <div>
-                      <p className="font-bold text-ink-primary">
-                        Satuan {u.unitShort} (Isi {u.conversionFactor})
-                      </p>
-                      <p className="text-[10px] text-ink-secondary">
-                        Otomatis memotong {u.conversionFactor} satuan dasar
-                      </p>
-                    </div>
-                    <span className="font-bold text-accent-periwinkle tabular-nums">
-                      {formatIDR(u.sellPrice)}
-                    </span>
-                  </button>
-                ))}
+                {(optionPickerProduct.uomConversions ?? []).map((u) => {
+                  const uomPrice = resolveCatalogPrice(optionPickerProduct, {
+                    unitId: u.unitId,
+                  });
+                  return (
+                    <button
+                      key={u.unitId}
+                      type="button"
+                      onClick={() => {
+                        addItem({
+                          productId: optionPickerProduct.id,
+                          unitId: u.unitId,
+                          unitLabel: u.unitShort,
+                          conversionFactor: u.conversionFactor,
+                          name: `${optionPickerProduct.name} (${u.unitShort})`,
+                          unitPrice: uomPrice,
+                        });
+                        setOptionPickerProduct(null);
+                      }}
+                      className="flex w-full items-center justify-between rounded-tile border border-pastel-periwinkle/60 bg-pastel-periwinkle/15 p-3 text-left text-xs transition hover:border-accent-periwinkle"
+                    >
+                      <div>
+                        <p className="font-bold text-ink-primary">
+                          Satuan {u.unitShort} (Isi {u.conversionFactor})
+                        </p>
+                        <p className="text-[10px] text-ink-secondary">
+                          Otomatis memotong {u.conversionFactor} satuan dasar
+                        </p>
+                      </div>
+                      <span className="font-bold text-accent-periwinkle tabular-nums">
+                        {formatIDR(uomPrice)}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </motion.div>
           </motion.div>
@@ -2243,13 +2588,14 @@ export default function PosCashierPage() {
                         >
                           <option value="">-- Pilih Meja Kosong --</option>
                           {(ops?.tables ?? []).map((t) => (
-                            <option
-                              key={t.id}
-                              value={t.table_number}
-                              disabled={t.status !== "available"}
-                            >
+                            <option key={t.id} value={t.table_number}>
                               Meja {t.table_number} {t.zone_name ? `(${t.zone_name})` : ""} • Kap.{" "}
-                              {t.capacity} org — {t.status === "available" ? "Kosong" : "Penuh"}
+                              {t.capacity} org —{" "}
+                              {t.status === "available"
+                                ? "Kosong"
+                                : t.status === "awaiting_payment"
+                                ? "Menunggu Bayar"
+                                : "Terisi (Tautkan Bill)"}
                             </option>
                           ))}
                         </select>
@@ -2306,7 +2652,17 @@ export default function PosCashierPage() {
                       return (
                         <button
                           key={m.id}
-                          onClick={() => setPayMethod(m.id)}
+                          onClick={() => {
+                            setPayMethod(m.id);
+                            setPayError(null);
+                            if (m.id === "kasbon" && splitEnabled) {
+                              setSplitEnabled(false);
+                              setSplitAmount1(0);
+                            }
+                            if (m.id === "cash" && cashTendered === 0) {
+                              setCashTendered(totals.netAmount);
+                            }
+                          }}
                           className={`flex items-center gap-2.5 rounded-tile border p-3 text-left text-xs font-semibold transition ${
                             active
                               ? "border-accent-violet bg-white shadow-bento text-accent-violet"
@@ -2398,16 +2754,44 @@ export default function PosCashierPage() {
                       </label>
                       <NumericInput
                         value={cashTendered}
-                        onChange={(v) => setCashTendered(v)}
+                        onChange={(v) => {
+                          setPayError(null);
+                          setCashTendered(v);
+                        }}
                         placeholder={String(totals.netAmount)}
-                        className="h-12 w-full rounded-control border border-pastel-lavender bg-white px-4 text-base font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
+                        className={`h-12 w-full rounded-control border bg-white px-4 text-base font-bold text-ink-primary tabular-nums focus:outline-none ${
+                          isCashInsufficient
+                            ? "border-semantic-down focus:border-semantic-down"
+                            : "border-pastel-lavender focus:border-accent-violet"
+                        }`}
                       />
+                      <div className="mt-2 flex items-center justify-between rounded-xl px-3 py-1.5 text-xs font-bold tabular-nums bg-white/80 border border-pastel-lilac">
+                        {isCashInsufficient ? (
+                          <>
+                            <span className="text-semantic-down">Kurang Bayar</span>
+                            <span className="text-semantic-down">-{formatIDR(cashShortfall)}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="text-ink-secondary">Kembalian</span>
+                            <span className="text-semantic-up">{formatIDR(liveCashChange)}</span>
+                          </>
+                        )}
+                      </div>
                       <div className="mt-2.5 flex flex-wrap gap-2">
-                        {[totals.netAmount, 50000, 100000, 200000].map((preset) => (
+                        {smartCashPresets.map((preset) => (
                           <button
-                            key={preset}
-                            onClick={() => setCashTendered(preset)}
-                            className="rounded-full border border-pastel-lilac bg-white/85 px-3 py-1 text-xs font-semibold text-ink-primary tabular-nums hover:bg-pastel-lilac"
+                            key={`preset-${preset}`}
+                            type="button"
+                            onClick={() => {
+                              setPayError(null);
+                              setCashTendered(preset);
+                            }}
+                            className={`rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition ${
+                              cashTendered === preset
+                                ? "border-accent-violet bg-pastel-lilac text-accent-violet"
+                                : "border-pastel-lilac bg-white/85 text-ink-primary hover:bg-pastel-lilac"
+                            }`}
                           >
                             {preset === totals.netAmount ? "Uang Pas" : formatIDR(preset)}
                           </button>
@@ -2518,13 +2902,15 @@ export default function PosCashierPage() {
 
                   <motion.button
                     whileTap={{ scale: 0.985 }}
-                    disabled={submittingPay}
+                    disabled={submittingPay || isCashInsufficient}
                     onClick={() => void handleCompletePayment()}
-                    className="cta-pastel-gradient flex h-12 w-full items-center justify-center gap-2 rounded-control text-sm font-bold disabled:opacity-55"
+                    className="cta-pastel-gradient flex h-12 w-full items-center justify-center gap-2 rounded-control text-sm font-bold disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <span>
                       {submittingPay
                         ? "Memproses Transaksi..."
+                        : isCashInsufficient
+                        ? `Uang Tunai Kurang ${formatIDR(cashShortfall)}`
                         : "Konfirmasi & Selesaikan Transaksi"}
                     </span>
                     <ArrowRight className="h-4 w-4" strokeWidth={2} />
@@ -2535,6 +2921,100 @@ export default function PosCashierPage() {
           </motion.div>
         )}
       </AnimatePresence>
+      {/* Modal Antrean Offline Bermasalah (Conflict Recovery) */}
+      <AnimatePresence>
+        {conflictModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/40 p-4 backdrop-blur-sm"
+            onClick={() => setConflictModalOpen(false)}
+          >
+            <motion.div
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              onClick={(e) => e.stopPropagation()}
+              className="glass-card w-full max-w-md rounded-card p-5"
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-ink-primary">
+                    Transaksi Offline Gagal Sinkron ({conflictRecords.length})
+                  </h2>
+                  <p className="text-[11px] text-ink-secondary">
+                    Transaksi ini sudah terjadi saat offline namun ditolak server 3x (mis. shift ditutup / voucher habis).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConflictModalOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                {conflictRecords.map((rec) => (
+                  <div
+                    key={rec.idempotency_key}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-semantic-down/25 bg-white p-3 text-xs"
+                  >
+                    <div>
+                      <p className="font-mono font-bold text-ink-primary">{rec.local_invoice_ref}</p>
+                      <p className="text-[11px] text-ink-secondary tabular-nums">
+                        {formatIDR(rec.net_amount)} •{" "}
+                        {new Date(rec.local_created_at).toLocaleString("id-ID")}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (
+                          typeof window !== "undefined" &&
+                          !window.confirm(
+                            `Hapus antrean ${rec.local_invoice_ref} dari perangkat ini? Pastikan Anda sudah mencatat transaksi secara manual bila diperlukan.`
+                          )
+                        ) {
+                          return;
+                        }
+                        await dismissConflictOfflineOrder(rec.idempotency_key);
+                        await refreshOfflineCount();
+                      }}
+                      className="rounded-lg border border-semantic-down/30 bg-semantic-downBg px-2.5 py-1 text-[11px] font-bold text-semantic-down"
+                    >
+                      Hapus
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  disabled={!isOnline || syncingOffline || conflictRecords.length === 0}
+                  onClick={async () => {
+                    setSyncingOffline(true);
+                    try {
+                      await retryConflictOfflineOrders(me?.businessId ?? null);
+                      await refreshOfflineCount();
+                      invalidatePos();
+                    } finally {
+                      setSyncingOffline(false);
+                    }
+                  }}
+                  className="cta-pastel-gradient flex h-10 flex-1 items-center justify-center gap-1.5 rounded-control text-xs font-bold disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingOffline ? "animate-spin" : ""}`} strokeWidth={2} />
+                  <span>Coba Sinkron Ulang Semua</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Modal Kamera Scan Barcode */}
       <AnimatePresence>
         {cameraScanOpen && (

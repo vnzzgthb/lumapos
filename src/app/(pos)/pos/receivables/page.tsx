@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from "react";
+import Decimal from "decimal.js";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   CreditCard,
@@ -17,6 +18,17 @@ import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants, modalVariants } from "@/lib/motion/presets";
 
+const wibTodayStr = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+
+const toWaPhone = (raw: string) => {
+  const digits = raw.replace(/\D/g, "");
+  return digits.startsWith("0") ? `62${digits.slice(1)}` : digits;
+};
+
+const remainingOf = (ar: CustomerReceivable) =>
+  Decimal.max(0, new Decimal(ar.originalAmount).minus(ar.paidAmount)).toNumber();
+
 export default function PosReceivablesPage() {
   const { demoMode, ops, invalidatePos } = usePosLiveData();
   const demoStore = useOperationsStore();
@@ -29,11 +41,11 @@ export default function PosReceivablesPage() {
 
   const receivables: CustomerReceivable[] = useMemo(() => {
     if (demoMode) return demoStore.receivables;
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = wibTodayStr();
     return (ops?.receivables ?? []).map((r) => {
       const orig = Number(r.original_amount);
       const paid = Number(r.paid_amount);
-      const rem = Math.max(0, orig - paid);
+      const rem = Decimal.max(0, new Decimal(r.original_amount).minus(r.paid_amount)).toNumber();
       const dueStr = String(r.due_date).slice(0, 10);
       return {
         id: r.id,
@@ -50,10 +62,9 @@ export default function PosReceivablesPage() {
     });
   }, [demoMode, demoStore.receivables, ops?.receivables]);
 
-  const totalOutstanding = receivables.reduce(
-    (sum, r) => sum + Math.max(0, r.originalAmount - r.paidAmount),
-    0
-  );
+  const totalOutstanding = receivables
+    .reduce((sum, r) => sum.plus(remainingOf(r)), new Decimal(0))
+    .toNumber();
   const overdueCount = receivables.filter(
     (r) => r.isOverdue && r.originalAmount > r.paidAmount
   ).length;
@@ -62,6 +73,10 @@ export default function PosReceivablesPage() {
     e.preventDefault();
     if (!payTarget || payAmount <= 0) return;
     setErrorMsg(null);
+    if (new Decimal(payAmount).gt(remainingOf(payTarget))) {
+      setErrorMsg(`Nominal melebihi sisa kasbon (${formatIDR(remainingOf(payTarget))}).`);
+      return;
+    }
 
     if (demoMode) {
       demoStore.recordReceivablePayment(payTarget.id, payAmount, payMethod);
@@ -71,17 +86,17 @@ export default function PosReceivablesPage() {
     }
 
     const accounts = ops?.financialAccounts ?? [];
-    const targetAccount =
-      accounts.find((a) =>
-        payMethod === "cash"
-          ? a.account_type === "cash_drawer"
-          : payMethod === "qris"
-          ? a.account_type === "qris_settlement" || a.account_type === "ewallet"
-          : a.account_type === "bank"
-      ) ?? accounts[0];
+    const targetAccount = accounts.find((a) =>
+      payMethod === "cash"
+        ? a.account_type === "cash_drawer"
+        : payMethod === "qris"
+        ? a.account_type === "qris_settlement" || a.account_type === "ewallet"
+        : a.account_type === "bank" || a.account_type === "edc_settlement"
+    );
 
     if (!targetAccount) {
-      setErrorMsg("Belum ada akun kas/bank aktif untuk menerima pelunasan.");
+      const label = payMethod === "cash" ? "Kas Laci" : payMethod === "qris" ? "QRIS / E-Wallet" : "Rekening Bank";
+      setErrorMsg(`Cabang ini belum punya akun ${label} aktif. Minta Owner menambahkannya di menu Keuangan.`);
       return;
     }
 
@@ -92,6 +107,7 @@ export default function PosReceivablesPage() {
         ledgerId: payTarget.id,
         financialAccountId: targetAccount.id,
         amount: payAmount,
+        shiftId: ops?.activeShift?.id ?? null,
       });
       invalidatePos();
       setPayTarget(null);
@@ -104,8 +120,8 @@ export default function PosReceivablesPage() {
   };
 
   const openWaReminder = (ar: CustomerReceivable, remaining: number) => {
-    const waPhone = ar.phoneWa.replace(/\D/g, "").replace(/^0/, "62");
-    if (!waPhone) return;
+    const waPhone = toWaPhone(ar.phoneWa);
+    if (waPhone.length < 9) return;
     const text = encodeURIComponent(
       `Halo ${ar.customerName}, kami mengingatkan tagihan faktur ${ar.invoiceNumber} dengan sisa kasbon sebesar ${formatIDR(
         remaining
@@ -158,8 +174,9 @@ export default function PosReceivablesPage() {
       ) : (
         <div className="grid max-h-[calc(100vh-230px)] grid-cols-1 gap-4 overflow-y-auto pr-1 lg:grid-cols-2">
           {receivables.map((ar) => {
-            const remaining = Math.max(0, ar.originalAmount - ar.paidAmount);
+            const remaining = remainingOf(ar);
             const isPaid = remaining === 0;
+            const canWa = toWaPhone(ar.phoneWa).length >= 9;
             const pctPaid =
               ar.originalAmount > 0
                 ? Math.min(100, Math.round((ar.paidAmount / ar.originalAmount) * 100))
@@ -228,7 +245,9 @@ export default function PosReceivablesPage() {
                   <div className="flex items-center gap-2.5 border-t border-pastel-lilac pt-3.5">
                     <button
                       onClick={() => openWaReminder(ar, remaining)}
-                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white px-3.5 text-xs font-semibold text-semantic-up hover:bg-semantic-upBg"
+                      disabled={!canWa}
+                      title={canWa ? "Kirim pengingat via WhatsApp" : "Nomor WhatsApp pelanggan belum diisi"}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lilac bg-white px-3.5 text-xs font-semibold text-semantic-up hover:bg-semantic-upBg disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <MessageCircle className="h-4 w-4" strokeWidth={1.75} />
                       <span>Tagih WA</span>
@@ -279,7 +298,10 @@ export default function PosReceivablesPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setPayTarget(null)}
+                  onClick={() => {
+                    setPayTarget(null);
+                    setErrorMsg(null);
+                  }}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
@@ -288,12 +310,13 @@ export default function PosReceivablesPage() {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                  Nominal Pembayaran (Maks: {formatIDR(payTarget.originalAmount - payTarget.paidAmount)})
+                  Nominal Pembayaran (Maks: {formatIDR(remainingOf(payTarget))})
                 </label>
                 <input
                   type="number"
-                  min={1}
-                  max={payTarget.originalAmount - payTarget.paidAmount}
+                  min={0.01}
+                  step="any"
+                  max={remainingOf(payTarget)}
                   required
                   value={payAmount || ""}
                   onChange={(e) => setPayAmount(Number(e.target.value))}

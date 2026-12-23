@@ -32,20 +32,35 @@ export async function POST(request: Request) {
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
       // Verify tenant ownership before invoking SECURITY DEFINER RPC.
-      const poCheck = await client.query(
-        "SELECT id FROM public.purchase_orders WHERE id = $1 AND business_id = $2",
+      const poCheck = await client.query<{ id: string; outlet_id: string; payment_type: string }>(
+        "SELECT id, outlet_id, payment_type FROM public.purchase_orders WHERE id = $1 AND business_id = $2",
         [body.poId, session.businessId]
       );
-      if (poCheck.rowCount === 0) {
+      const poRow = poCheck.rows[0];
+      if (!poRow) {
         throw { code: "P0001", message: "Purchase Order tidak ditemukan." };
       }
+      if (
+        session.role === "warehouse_staff" &&
+        session.outletId &&
+        poRow.outlet_id !== session.outletId
+      ) {
+        throw { code: "P0001", message: "Staf gudang hanya dapat menerima PO milik cabangnya sendiri." };
+      }
       if (financialAccountId) {
-        const accCheck = await client.query(
-          "SELECT id FROM public.financial_accounts WHERE id = $1 AND business_id = $2",
+        const accCheck = await client.query<{ id: string; outlet_id: string | null }>(
+          "SELECT id, outlet_id FROM public.financial_accounts WHERE id = $1 AND business_id = $2 AND is_active = TRUE",
           [financialAccountId, session.businessId]
         );
-        if (accCheck.rowCount === 0) {
-          throw { code: "P0001", message: "Rekening pembayaran tidak ditemukan." };
+        const accRow = accCheck.rows[0];
+        if (!accRow) {
+          throw { code: "P0001", message: "Rekening pembayaran tidak ditemukan atau tidak aktif." };
+        }
+        if (accRow.outlet_id && accRow.outlet_id !== poRow.outlet_id) {
+          throw {
+            code: "P0001",
+            message: "Rekening pembayaran harus milik cabang yang sama dengan Purchase Order.",
+          };
         }
       }
 

@@ -48,6 +48,7 @@ interface LiveSecurityResponse {
     full_name?: string | null;
     email?: string | null;
     outlet_name?: string | null;
+    user_role?: string | null;
     device_name?: string | null;
     ip_address?: string | null;
     is_trusted_terminal: boolean;
@@ -125,7 +126,7 @@ export default function OwnerSecurityPage() {
     return (securityQuery.data?.activeSessions ?? []).map((s) => ({
       id: s.id,
       userName: s.full_name || s.email || "Perangkat Staf",
-      role: "cashier",
+      role: (s.user_role as ActiveDeviceSession["role"]) || "cashier",
       outletName: s.outlet_name || "Semua Cabang",
       deviceName: s.device_name || "Terminal Browser POS",
       ipAddress: s.ip_address || "-",
@@ -134,6 +135,7 @@ export default function OwnerSecurityPage() {
       isRevoked: Boolean(s.is_revoked),
     }));
   }, [demoMode, demoStore.activeSessions, securityQuery.data?.activeSessions]);
+  const isOwnerRole = demoMode || me?.role === "owner";
 
   const auditLogs: AuditLogEntry[] = useMemo(() => {
     if (demoMode) return demoStore.auditLogs;
@@ -469,24 +471,30 @@ export default function OwnerSecurityPage() {
                   {formatIDR(apr.amount)}
                 </span>
                 {apr.status === "pending" ? (
-                  <>
-                    <button
-                      disabled={busyId === apr.id}
-                      onClick={() => handleDecideApproval(apr.id, "rejected")}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-control border border-semantic-down/25 bg-semantic-downBg px-3.5 text-xs font-bold text-semantic-down disabled:opacity-60"
-                    >
-                      <XCircle className="h-4 w-4" strokeWidth={1.75} />
-                      <span>Tolak</span>
-                    </button>
-                    <button
-                      disabled={busyId === apr.id}
-                      onClick={() => handleDecideApproval(apr.id, "approved")}
-                      className="cta-pastel-gradient inline-flex h-9 items-center gap-1.5 rounded-control px-4 text-xs font-bold disabled:opacity-60"
-                    >
-                      <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
-                      <span>Setujui</span>
-                    </button>
-                  </>
+                  isOwnerRole ? (
+                    <>
+                      <button
+                        disabled={busyId === apr.id}
+                        onClick={() => handleDecideApproval(apr.id, "rejected")}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-control border border-semantic-down/25 bg-semantic-downBg px-3.5 text-xs font-bold text-semantic-down disabled:opacity-60"
+                      >
+                        <XCircle className="h-4 w-4" strokeWidth={1.75} />
+                        <span>Tolak</span>
+                      </button>
+                      <button
+                        disabled={busyId === apr.id}
+                        onClick={() => handleDecideApproval(apr.id, "approved")}
+                        className="cta-pastel-gradient inline-flex h-9 items-center gap-1.5 rounded-control px-4 text-xs font-bold disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
+                        <span>Setujui</span>
+                      </button>
+                    </>
+                  ) : (
+                    <span className="rounded-full bg-pastel-lilac/60 px-3 py-1 text-[11px] font-semibold text-ink-secondary">
+                      Menunggu Persetujuan Owner
+                    </span>
+                  )
                 ) : (
                   <span
                     className={`rounded-full px-3 py-1 text-xs font-bold ${
@@ -539,6 +547,11 @@ export default function OwnerSecurityPage() {
                         Trusted Terminal
                       </span>
                     )}
+                    {me?.sessionId && ses.id === me.sessionId && (
+                      <span className="rounded-full bg-pastel-lilac px-2 py-0.5 text-[10px] font-bold text-accent-violet">
+                        Sesi Anda
+                      </span>
+                    )}
                   </div>
                   <p className="mt-0.5 text-xs text-ink-secondary">
                     {ses.deviceName} • {ses.outletName}
@@ -553,7 +566,11 @@ export default function OwnerSecurityPage() {
                 <span className="rounded-full bg-semantic-downBg px-3.5 py-1.5 text-xs font-bold text-semantic-down">
                   Sesi Dicabut
                 </span>
-              ) : (
+              ) : me?.sessionId && ses.id === me.sessionId ? (
+                <span className="rounded-full bg-semantic-upBg px-3.5 py-1.5 text-xs font-bold text-semantic-up">
+                  Perangkat Aktif Ini
+                </span>
+              ) : isOwnerRole ? (
                 <button
                   disabled={busyId === ses.id}
                   onClick={() => handleRevokeSession(ses.id)}
@@ -562,6 +579,10 @@ export default function OwnerSecurityPage() {
                   <Power className="h-4 w-4" strokeWidth={2} />
                   <span>Putus Sesi Paksa (Kill Switch)</span>
                 </button>
+              ) : (
+                <span className="rounded-full bg-pastel-lilac/50 px-3 py-1.5 text-[11px] font-semibold text-ink-secondary">
+                  Khusus Owner
+                </span>
               )}
             </motion.div>
           ))}
@@ -706,12 +727,12 @@ export default function OwnerSecurityPage() {
               </p>
               <button
                 type="button"
-                disabled={backupBusy}
+                disabled={backupBusy || !isOwnerRole}
                 onClick={() => void handleExportBackup()}
                 className="cta-pastel-gradient mt-4 inline-flex h-10 items-center gap-2 rounded-control px-4 text-xs font-bold disabled:opacity-60"
               >
                 <Download className="h-4 w-4" strokeWidth={1.75} />
-                <span>{backupBusy ? "Memproses..." : "Export Database JSON"}</span>
+                <span>{!isOwnerRole ? "Khusus Owner" : backupBusy ? "Memproses..." : "Export Database JSON"}</span>
               </button>
             </div>
 
@@ -725,13 +746,19 @@ export default function OwnerSecurityPage() {
                 </code>{" "}
                 Anda secara atomik sehingga tidak mungkin menimpa data UMKM lain.
               </p>
-              <label className="mt-4 inline-flex h-10 cursor-pointer items-center gap-2 rounded-control border border-pastel-lavender bg-pastel-lilac/40 px-4 text-xs font-bold text-accent-violet transition hover:bg-pastel-lilac/70">
+              <label
+                className={`mt-4 inline-flex h-10 items-center gap-2 rounded-control border border-pastel-lavender bg-pastel-lilac/40 px-4 text-xs font-bold text-accent-violet transition ${
+                  isOwnerRole ? "cursor-pointer hover:bg-pastel-lilac/70" : "cursor-not-allowed opacity-60"
+                }`}
+              >
                 <Upload className="h-4 w-4" strokeWidth={1.75} />
-                <span>{backupBusy ? "Memulihkan..." : "Pilih File Backup (.json)"}</span>
+                <span>
+                  {!isOwnerRole ? "Khusus Owner" : backupBusy ? "Memulihkan..." : "Pilih File Backup (.json)"}
+                </span>
                 <input
                   type="file"
                   accept="application/json,.json"
-                  disabled={backupBusy}
+                  disabled={backupBusy || !isOwnerRole}
                   onChange={(e) => void handleImportBackup(e)}
                   className="hidden"
                 />

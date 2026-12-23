@@ -2,8 +2,8 @@
 
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "next/navigation";
 import { isDemoPreviewEnabled } from "@/lib/utils";
+import { resetTenantSessionScope } from "@/lib/storage/rehydrateStores";
 
 export interface LiveOwnerAlert {
   id: string;
@@ -36,7 +36,6 @@ export function useRealtimeSync({
   onLiveAlert,
 }: RealtimeSyncOptions) {
   const queryClient = useQueryClient();
-  const router = useRouter();
 
   useEffect(() => {
     if (isDemoPreviewEnabled() || !businessId) return;
@@ -56,6 +55,8 @@ export function useRealtimeSync({
           queryClient.invalidateQueries({ queryKey: ["owner-accounting"] });
           queryClient.invalidateQueries({ queryKey: ["owner-finance"] });
           queryClient.invalidateQueries({ queryKey: ["owner-inventory"] });
+          queryClient.invalidateQueries({ queryKey: ["owner-products"] });
+          queryClient.invalidateQueries({ queryKey: ["owner-crm"] });
         }
 
         if (mode === "owner" && data.event === "approval_updated") {
@@ -98,6 +99,7 @@ export function useRealtimeSync({
 
         if (mode === "owner" && data.event === "cash_log_created") {
           queryClient.invalidateQueries({ queryKey: ["owner-finance"] });
+          queryClient.invalidateQueries({ queryKey: ["owner-accounting"] });
           queryClient.invalidateQueries({ queryKey: ["owner-overview"] });
           const amt = Number(data.amount ?? 0);
           const logType = String(data.log_type ?? "petty_cash_out");
@@ -140,7 +142,7 @@ export function useRealtimeSync({
           queryClient.invalidateQueries({ queryKey: ["owner-overview"] });
         }
 
-        if (mode === "pos" && data.event === "catalog_updated") {
+        if (mode === "pos" && (data.event === "catalog_updated" || data.event === "order_created")) {
           queryClient.invalidateQueries({ queryKey: ["pos-catalog", businessId] });
         }
 
@@ -148,7 +150,9 @@ export function useRealtimeSync({
           mode === "pos" &&
           (data.event === "order_created" ||
             data.event === "approval_updated" ||
-            data.event === "ops_updated")
+            data.event === "ops_updated" ||
+            data.event === "shift_updated" ||
+            data.event === "cash_log_created")
         ) {
           queryClient.invalidateQueries({ queryKey: ["pos-operations"] });
         }
@@ -159,7 +163,9 @@ export function useRealtimeSync({
             (!sessionId && userId && data.user_id === userId))
         ) {
           await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-          router.replace("/login?reason=session_revoked");
+          queryClient.clear();
+          resetTenantSessionScope();
+          window.location.assign("/login?reason=session_revoked");
         }
       } catch {
         // Abaikan ping / pesan non-JSON
@@ -169,5 +175,5 @@ export function useRealtimeSync({
     return () => {
       evtSource.close();
     };
-  }, [businessId, userId, sessionId, mode, queryClient, router, onApprovalRequest, onLiveAlert]);
+  }, [businessId, userId, sessionId, mode, queryClient, onApprovalRequest, onLiveAlert]);
 }

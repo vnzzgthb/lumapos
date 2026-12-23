@@ -127,7 +127,7 @@ export default function OwnerCrmPage() {
 
   // Form Customer
   const [cName, setCName] = useState("");
-  const [cPhone, setCPhone] = useState("628");
+  const [cPhone, setCPhone] = useState("");
   const [cCreditEnabled, setCCreditEnabled] = useState(false);
   const [cCreditLimit, setCCreditLimit] = useState(1000000);
 
@@ -138,6 +138,11 @@ export default function OwnerCrmPage() {
   const [vValue, setVValue] = useState(10);
   const [vMinOrder, setVMinOrder] = useState(50000);
   const [vLimit, setVLimit] = useState(100);
+
+  const normalizeWa = (raw: string) => {
+    const digits = raw.replace(/\D/g, "");
+    return digits.startsWith("0") ? `62${digits.slice(1)}` : digits;
+  };
 
   const visibleCustomers = customers.filter((c) => {
     const matchSeg = rfmFilter === "all" || c.rfmSegment === rfmFilter;
@@ -153,17 +158,25 @@ export default function OwnerCrmPage() {
     e.preventDefault();
     if (!cName.trim()) return;
     setErrorMsg(null);
-    const cleanedPhone = cPhone.replace(/\D/g, "");
+    const cleanedPhone = normalizeWa(cPhone);
+    if (cleanedPhone.length < 9) {
+      setErrorMsg("Nomor WhatsApp minimal 9 digit (contoh: 0812xxxx atau 62812xxxx).");
+      return;
+    }
+    if (cCreditEnabled && cCreditLimit < 0) {
+      setErrorMsg("Limit kasbon tidak boleh bernilai negatif.");
+      return;
+    }
 
     if (demoMode) {
       demoStore.addCustomer({
         name: cName.trim(),
         phoneWa: cleanedPhone,
         creditEnabled: cCreditEnabled,
-        creditLimit: cCreditEnabled ? cCreditLimit : 0,
+        creditLimit: cCreditEnabled ? Math.max(0, cCreditLimit) : 0,
       });
       setCName("");
-      setCPhone("628");
+      setCPhone("");
       setCustModal(false);
       return;
     }
@@ -175,11 +188,14 @@ export default function OwnerCrmPage() {
         name: cName.trim(),
         phoneWa: cleanedPhone,
         creditEnabled: cCreditEnabled,
-        creditLimit: cCreditEnabled ? cCreditLimit : 0,
+        creditLimit: cCreditEnabled ? Math.max(0, cCreditLimit) : 0,
       });
-      await queryClient.invalidateQueries({ queryKey: ["owner-crm"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-crm"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
+      ]);
       setCName("");
-      setCPhone("628");
+      setCPhone("");
       setCustModal(false);
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -192,6 +208,23 @@ export default function OwnerCrmPage() {
     e.preventDefault();
     if (!vCode.trim() || (demoMode && !vName.trim())) return;
     setErrorMsg(null);
+
+    if (vValue <= 0 || (vType === "percentage" && vValue > 100)) {
+      setErrorMsg(
+        vType === "percentage"
+          ? "Nilai diskon persentase harus antara 1% hingga 100%."
+          : "Nominal potongan voucher harus lebih besar dari Rp 0."
+      );
+      return;
+    }
+    if (vMinOrder < 0) {
+      setErrorMsg("Minimal belanja tidak boleh negatif.");
+      return;
+    }
+    if (vLimit < 0) {
+      setErrorMsg("Kuota klaim tidak boleh negatif (isi 0 untuk tanpa batas).");
+      return;
+    }
 
     if (demoMode) {
       demoStore.addVoucher({
@@ -219,10 +252,13 @@ export default function OwnerCrmPage() {
         discountType: vType,
         discountValue: vValue,
         minOrderAmount: vMinOrder,
-        usageLimit: vLimit > 0 ? vLimit : null,
+        usageLimit: vLimit === 0 ? null : Math.floor(vLimit),
         endsAt: endsAtIso,
       });
-      await queryClient.invalidateQueries({ queryKey: ["owner-crm"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-crm"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
+      ]);
       setVCode("");
       setVName("");
       setVoucherModal(false);
@@ -241,7 +277,10 @@ export default function OwnerCrmPage() {
     }
     try {
       await lumaposApi.toggleVoucher(v.id, !v.isActive);
-      await queryClient.invalidateQueries({ queryKey: ["owner-crm"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["owner-crm"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
+      ]);
     } catch (err) {
       setErrorMsg((err as Error).message);
     }
@@ -267,7 +306,9 @@ export default function OwnerCrmPage() {
   const handleDeleteVoucher = async (v: PromoVoucher) => {
     setErrorMsg(null);
     if (demoMode) {
-      demoStore.toggleVoucher(v.id);
+      useAdminStore.setState((s) => ({
+        vouchers: s.vouchers.filter((item) => item.id !== v.id),
+      }));
       return;
     }
     try {
@@ -312,15 +353,17 @@ export default function OwnerCrmPage() {
       animate="visible"
       className="flex flex-col gap-5"
     >
-      {errorMsg && (
+      {(errorMsg || (!demoMode && crmQuery.isError)) && (
         <div className="flex items-center justify-between rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
-            {errorMsg}
+            {errorMsg || (crmQuery.error as Error)?.message || "Gagal memuat data CRM."}
           </span>
-          <button onClick={() => setErrorMsg(null)} className="underline">
-            Tutup
-          </button>
+          {errorMsg && (
+            <button onClick={() => setErrorMsg(null)} className="underline">
+              Tutup
+            </button>
+          )}
         </div>
       )}
 
@@ -621,18 +664,34 @@ export default function OwnerCrmPage() {
                   <Users className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
                   <h3 className="text-base font-bold text-ink-primary">Daftar Member CRM Baru</h3>
                 </div>
-                <button type="button" onClick={() => setCustModal(false)} className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustModal(false);
+                    setErrorMsg(null);
+                  }}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
               <input required value={cName} onChange={(e) => setCName(e.target.value)} placeholder="Nama Pelanggan / Usaha" className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs" />
-              <input required value={cPhone} onChange={(e) => setCPhone(e.target.value)} placeholder="No. WhatsApp (628...)" className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 font-mono text-xs" />
+              <input required inputMode="tel" value={cPhone} onChange={(e) => setCPhone(e.target.value)} placeholder="No. WhatsApp (0812... / 62812...)" className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 font-mono text-xs" />
               <label className="flex items-center gap-2 text-xs text-ink-secondary">
                 <input type="checkbox" checked={cCreditEnabled} onChange={(e) => setCCreditEnabled(e.target.checked)} className="h-4 w-4 accent-[#7C5CBF]" />
                 <span>Izinkan Pembayaran Kasbon (Piutang)</span>
               </label>
               {cCreditEnabled && (
-                <input type="number" value={cCreditLimit} onChange={(e) => setCCreditLimit(Number(e.target.value))} placeholder="Limit Kredit (Rp)" className="h-11 w-full rounded-control border border-pastel-lavender bg-white px-3.5 text-sm font-bold tabular-nums" />
+                <input type="number" min={0} value={cCreditLimit} onChange={(e) => setCCreditLimit(Math.max(0, Number(e.target.value) || 0))} placeholder="Limit Kredit (Rp)" className="h-11 w-full rounded-control border border-pastel-lavender bg-white px-3.5 text-sm font-bold tabular-nums" />
               )}
               <button
                 type="submit"
@@ -669,10 +728,26 @@ export default function OwnerCrmPage() {
                   <Gift className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
                   <h3 className="text-base font-bold text-ink-primary">Buat Kode Voucher Baru</h3>
                 </div>
-                <button type="button" onClick={() => setVoucherModal(false)} className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoucherModal(false);
+                    setErrorMsg(null);
+                  }}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
               <input required value={vCode} onChange={(e) => setVCode(e.target.value)} placeholder="Kode Voucher (Misal: HEMAT15)" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3.5 font-mono text-xs uppercase" />
               <input required={demoMode} value={vName} onChange={(e) => setVName(e.target.value)} placeholder="Nama Kampanye Promo" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs" />
               <div className="grid grid-cols-2 gap-3">
@@ -687,17 +762,24 @@ export default function OwnerCrmPage() {
                   <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
                     {vType === "percentage" ? "Nilai Diskon (%)" : "Nominal Diskon (Rp)"}
                   </label>
-                  <input type="number" min={1} value={vValue} onChange={(e) => setVValue(Number(e.target.value))} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums" />
+                  <input
+                    type="number"
+                    min={1}
+                    max={vType === "percentage" ? 100 : undefined}
+                    value={vValue}
+                    onChange={(e) => setVValue(Number(e.target.value))}
+                    className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums"
+                  />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">Min. Belanja (Rp)</label>
-                  <input type="number" value={vMinOrder} onChange={(e) => setVMinOrder(Number(e.target.value))} placeholder="Min. Belanja" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs tabular-nums" />
+                  <input type="number" min={0} value={vMinOrder} onChange={(e) => setVMinOrder(Math.max(0, Number(e.target.value) || 0))} placeholder="Min. Belanja" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs tabular-nums" />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">Kuota Klaim</label>
-                  <input type="number" value={vLimit} onChange={(e) => setVLimit(Number(e.target.value))} placeholder="Kuota Klaim" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs tabular-nums" />
+                  <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">Kuota Klaim (0 = Tanpa Batas)</label>
+                  <input type="number" min={0} value={vLimit} onChange={(e) => setVLimit(Math.max(0, Math.floor(Number(e.target.value) || 0)))} placeholder="0 = Tanpa Batas" className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs tabular-nums" />
                 </div>
               </div>
               <button

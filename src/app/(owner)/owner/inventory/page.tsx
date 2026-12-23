@@ -1,6 +1,7 @@
 'use client';
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import Decimal from "decimal.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import {
@@ -34,6 +35,9 @@ interface LiveInventoryPayload {
     outlet_id: string;
     outlet_name: string;
     product_id: string;
+    variant_id?: string | null;
+    variant_name?: string | null;
+    unit_short?: string | null;
     sku: string;
     product_name: string;
     qty_on_hand: string | number;
@@ -44,6 +48,7 @@ interface LiveInventoryPayload {
     id: string;
     outlet_id: string;
     product_id: string;
+    variant_id?: string | null;
     batch_no: string;
     expiry_date: string | null;
     remaining_qty: string | number;
@@ -55,7 +60,7 @@ interface LiveInventoryPayload {
     to_outlet_name: string;
     status: "draft" | "in_transit" | "received" | "cancelled";
     created_at: string;
-    items: { product_name: string; qty_sent: string | number }[];
+    items: { product_name: string; variant_name?: string | null; qty_sent: string | number }[];
   }[];
   opnames: {
     id: string;
@@ -92,14 +97,24 @@ export default function OwnerInventoryPage() {
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
-  const liveOutlets = staffQuery.data?.outlets ?? [];
+  const liveOutlets = useMemo(
+    () => (staffQuery.data?.outlets ?? []).filter((o) => o.is_active !== false),
+    [staffQuery.data?.outlets]
+  );
 
-  const inventory: (InventoryItem & { productId?: string; outletId?: string })[] = useMemo(() => {
+  const inventory: (InventoryItem & {
+    productId?: string;
+    variantId?: string | null;
+    outletId?: string;
+  })[] = useMemo(() => {
     if (demoMode) return demoStore.inventory;
     const batches = invQuery.data?.batches ?? [];
     return (invQuery.data?.balances ?? []).map((b) => {
       const matchedBatch = batches.find(
-        (bt) => bt.product_id === b.product_id && bt.outlet_id === b.outlet_id
+        (bt) =>
+          bt.product_id === b.product_id &&
+          bt.outlet_id === b.outlet_id &&
+          (bt.variant_id ?? null) === (b.variant_id ?? null)
       );
       const expStr = matchedBatch?.expiry_date ? String(matchedBatch.expiry_date).slice(0, 10) : undefined;
       const daysToExpiry = expStr
@@ -108,11 +123,12 @@ export default function OwnerInventoryPage() {
       return {
         id: b.id,
         productId: b.product_id,
+        variantId: b.variant_id ?? null,
         outletId: b.outlet_id,
         sku: b.sku,
-        name: b.product_name,
+        name: b.variant_name ? `${b.product_name} (${b.variant_name})` : b.product_name,
         outlet: b.outlet_name,
-        unit: "Unit",
+        unit: b.unit_short || "pcs",
         qtyOnHand: Number(b.qty_on_hand),
         reorderPoint: Number(b.reorder_point),
         avgCost: Number(b.avg_cost),
@@ -127,23 +143,31 @@ export default function OwnerInventoryPage() {
     if (demoMode) return demoStore.transfers;
     return (invQuery.data?.transfers ?? [])
       .filter((t) => t.status !== "cancelled")
-      .map((t) => ({
-        id: t.id,
-        transferNumber: t.transfer_number,
-        fromOutlet: t.from_outlet_name,
-        toOutlet: t.to_outlet_name,
-        itemName: t.items?.[0]?.product_name ?? "Item Transfer",
-        qtySent: Number(t.items?.[0]?.qty_sent ?? 0),
-        unit: "Unit",
-        status: t.status as StockTransferRecord["status"],
-        createdAt: new Date(t.created_at).toLocaleString("id-ID", {
-          day: "2-digit",
-          month: "short",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-      }));
+      .map((t) => {
+        const first = t.items?.[0];
+        const label = first
+          ? first.variant_name
+            ? `${first.product_name} (${first.variant_name})`
+            : first.product_name
+          : "Item Transfer";
+        return {
+          id: t.id,
+          transferNumber: t.transfer_number,
+          fromOutlet: t.from_outlet_name,
+          toOutlet: t.to_outlet_name,
+          itemName: label,
+          qtySent: Number(first?.qty_sent ?? 0),
+          unit: "Unit",
+          status: t.status as StockTransferRecord["status"],
+          createdAt: new Date(t.created_at).toLocaleString("id-ID", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        };
+      });
   }, [demoMode, demoStore.transfers, invQuery.data?.transfers]);
 
   const opnames: StockOpnameRecord[] = useMemo(() => {
@@ -164,15 +188,57 @@ export default function OwnerInventoryPage() {
   }, [demoMode, demoStore.opnames, invQuery.data?.opnames]);
 
   // Transfer Form
-  const [trFrom, setTrFrom] = useState("Gudang Pusat");
-  const [trTo, setTrTo] = useState("Cabang Timur");
+  const [trFrom, setTrFrom] = useState(demoMode ? "Gudang Pusat" : "");
+  const [trTo, setTrTo] = useState(demoMode ? "Cabang Timur" : "");
   const [trItem, setTrItem] = useState("");
   const [trQty, setTrQty] = useState(10);
 
-  // Opname Counts
+  // Opname Counts & Cabang Opname (eksplisit saat mode "Semua Cabang")
+  const [opnameOutletId, setOpnameOutletId] = useState("");
   const [opnameCounts, setOpnameCounts] = useState<Record<string, number>>({});
 
-  const totalInventoryValuation = inventory.reduce((s, i) => s + i.qtyOnHand * i.avgCost, 0);
+  useEffect(() => {
+    if (demoMode || liveOutlets.length === 0) return;
+    setTrFrom((cur) =>
+      cur && liveOutlets.some((o) => o.id === cur)
+        ? cur
+        : selectedOutletId && liveOutlets.some((o) => o.id === selectedOutletId)
+        ? selectedOutletId
+        : liveOutlets[0].id
+    );
+    setTrTo((cur) => {
+      if (cur && liveOutlets.some((o) => o.id === cur)) return cur;
+      const alt = liveOutlets.find((o) => o.id !== (selectedOutletId || liveOutlets[0].id));
+      return alt?.id ?? liveOutlets[0].id;
+    });
+  }, [demoMode, liveOutlets, selectedOutletId]);
+
+  useEffect(() => {
+    if (selectedOutletId) {
+      setOpnameOutletId(selectedOutletId);
+    } else if (!opnameOutletId && liveOutlets.length > 0) {
+      setOpnameOutletId(liveOutlets[0].id);
+    }
+    setOpnameCounts({});
+  }, [selectedOutletId, liveOutlets, opnameOutletId]);
+
+  const effectiveOpnameOutletId = selectedOutletId || opnameOutletId || liveOutlets[0]?.id || me?.outletId || "";
+  const transferSourceItems = useMemo(() => {
+    if (demoMode) return inventory;
+    return trFrom ? inventory.filter((i) => i.outletId === trFrom) : inventory;
+  }, [demoMode, inventory, trFrom]);
+
+  const opnameItems = useMemo(() => {
+    if (demoMode) return inventory;
+    return effectiveOpnameOutletId
+      ? inventory.filter((i) => i.outletId === effectiveOpnameOutletId)
+      : inventory;
+  }, [demoMode, inventory, effectiveOpnameOutletId]);
+
+  const totalInventoryValuation = inventory
+    .reduce((s, i) => s.plus(new Decimal(i.qtyOnHand).times(i.avgCost)), new Decimal(0))
+    .toDecimalPlaces(2)
+    .toNumber();
   const lowStockCount = inventory.filter((i) => i.qtyOnHand <= i.reorderPoint).length;
   const expiringCount = inventory.filter(
     (i) => i.daysToExpiry !== undefined && i.daysToExpiry <= 30
@@ -195,20 +261,17 @@ export default function OwnerInventoryPage() {
       return;
     }
 
-    const fromId = trFrom && liveOutlets.some((o) => o.id === trFrom) ? trFrom : liveOutlets[0]?.id;
-    const toId = trTo && liveOutlets.some((o) => o.id === trTo) ? trTo : liveOutlets[1]?.id;
+    const fromId = liveOutlets.some((o) => o.id === trFrom) ? trFrom : "";
+    const toId = liveOutlets.some((o) => o.id === trTo) ? trTo : "";
     if (!fromId || !toId || fromId === toId) {
       setErrorMsg("Pilih 2 cabang asal dan tujuan yang berbeda (minimal 2 cabang aktif).");
       return;
     }
-    const selectedInv = inventory.find((i) => i.productId === trItem) ?? inventory[0];
+    const selectedInv =
+      transferSourceItems.find((i) => i.id === trItem) ?? transferSourceItems[0];
 
-    if (!fromId || !toId || fromId === toId) {
-      setErrorMsg("Pilih 2 cabang berbeda untuk membuat surat jalan transfer.");
-      return;
-    }
     if (!selectedInv?.productId || trQty <= 0) {
-      setErrorMsg("Pilih produk dan jumlah kirim > 0.");
+      setErrorMsg("Cabang asal belum memiliki saldo produk ini atau jumlah kirim <= 0.");
       return;
     }
 
@@ -221,6 +284,7 @@ export default function OwnerInventoryPage() {
         items: [
           {
             productId: selectedInv.productId,
+            variantId: selectedInv.variantId ?? undefined,
             qtySent: trQty,
             unitCost: selectedInv.avgCost,
           },
@@ -249,6 +313,8 @@ export default function OwnerInventoryPage() {
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
         queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
       ]);
     } catch (err) {
@@ -264,9 +330,10 @@ export default function OwnerInventoryPage() {
 
     if (demoMode) {
       const merged = Object.fromEntries(
-        inventory.map((i) => [i.id, opnameCounts[i.id] ?? i.qtyOnHand])
+        inventory.map((i) => [i.id, Math.max(0, opnameCounts[i.id] ?? i.qtyOnHand)])
       );
       const res = demoStore.submitStockOpname(merged);
+      setOpnameCounts({});
       setOpnameFeedback(
         `Stock Opname ${res.opnameNumber} selesai. Jurnal penyesuaian otomatis dibuat dengan selisih nilai ${formatIDR(
           res.varianceValue
@@ -275,18 +342,18 @@ export default function OwnerInventoryPage() {
       return;
     }
 
-    const targetOutletId =
-      selectedOutletId || inventory[0]?.outletId || liveOutlets[0]?.id || me?.outletId;
-    if (!targetOutletId || inventory.length === 0) {
-      setErrorMsg("Tidak ada item stok pada cabang aktif untuk di-opname.");
+    const targetOutletId = effectiveOpnameOutletId;
+    if (!targetOutletId || opnameItems.length === 0) {
+      setErrorMsg("Tidak ada item stok pada cabang terpilih untuk di-opname.");
       return;
     }
 
-    const itemsPayload = inventory
-      .filter((i) => i.outletId === targetOutletId && i.productId)
+    const itemsPayload = opnameItems
+      .filter((i) => i.productId)
       .map((i) => ({
         productId: i.productId!,
-        countedQty: opnameCounts[i.id] ?? i.qtyOnHand,
+        variantId: i.variantId ?? undefined,
+        countedQty: Math.max(0, opnameCounts[i.id] ?? i.qtyOnHand),
       }));
 
     if (itemsPayload.length === 0) {
@@ -302,6 +369,7 @@ export default function OwnerInventoryPage() {
         items: itemsPayload,
       })) as { opnameNumber: string; totalVarianceValue: string | number };
 
+      setOpnameCounts({});
       setOpnameFeedback(
         `Stock Opname ${res.opnameNumber} selesai. Jurnal penyesuaian otomatis dibuat dengan selisih nilai ${formatIDR(
           Number(res.totalVarianceValue)
@@ -309,6 +377,8 @@ export default function OwnerInventoryPage() {
       );
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
         queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
       ]);
@@ -371,13 +441,13 @@ export default function OwnerInventoryPage() {
         </motion.div>
       </div>
 
-      {errorMsg && (
+      {(errorMsg || (!demoMode && invQuery.isError)) && (
         <div
           role="alert"
           className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3.5 py-2.5 text-xs font-medium text-semantic-down"
         >
           <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-          <span>{errorMsg}</span>
+          <span>{errorMsg || (invQuery.error as Error)?.message || "Gagal memuat data inventaris."}</span>
         </div>
       )}
 
@@ -474,7 +544,14 @@ export default function OwnerInventoryPage() {
                                     : "text-ink-muted"
                                 }`}
                               >
-                                Exp: {item.expiryDate} {isExpiring ? `(H-${item.daysToExpiry})` : ""}
+                                Exp: {item.expiryDate}{" "}
+                                {item.daysToExpiry !== undefined && item.daysToExpiry < 0
+                                  ? `(Kadaluarsa ${Math.abs(item.daysToExpiry)} hr lalu)`
+                                  : item.daysToExpiry === 0
+                                  ? "(Kadaluarsa Hari Ini)"
+                                  : isExpiring
+                                  ? `(H-${item.daysToExpiry})`
+                                  : ""}
                               </span>
                             )}
                           </div>
@@ -540,16 +617,27 @@ export default function OwnerInventoryPage() {
                 onChange={(e) => setTrItem(e.target.value)}
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
               >
-                {inventory.map((i) => (
-                  <option key={i.id} value={demoMode ? i.name : i.productId}>
-                    {i.name}
-                  </option>
-                ))}
+                {transferSourceItems.length === 0 ? (
+                  <option value="">-- Belum ada stok di cabang asal --</option>
+                ) : (
+                  transferSourceItems.map((i) => (
+                    <option key={i.id} value={demoMode ? i.name : i.id}>
+                      {i.name} (Stok: {i.qtyOnHand} {i.unit})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-ink-secondary">Jumlah Dikirim</label>
-              <input type="number" min={1} value={trQty} onChange={(e) => setTrQty(Number(e.target.value))} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums" />
+              <input
+                type="number"
+                min={0.01}
+                step="any"
+                value={trQty}
+                onChange={(e) => setTrQty(Math.max(0, Number(e.target.value)))}
+                className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums"
+              />
             </div>
             <button type="submit" disabled={busy} className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-55">
               {busy ? "Menyimpan..." : "Buat Draft Transfer"}
@@ -635,9 +723,27 @@ export default function OwnerInventoryPage() {
                 </p>
               </div>
             </div>
-            <button type="submit" disabled={busy} className="cta-pastel-gradient h-10 rounded-control px-5 text-xs font-bold disabled:opacity-55">
-              {busy ? "Memproses Jurnal..." : "Finalisasi Opname & Jurnal Penyesuaian"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!demoMode && !selectedOutletId && liveOutlets.length > 1 && (
+                <select
+                  value={effectiveOpnameOutletId}
+                  onChange={(e) => {
+                    setOpnameOutletId(e.target.value);
+                    setOpnameCounts({});
+                  }}
+                  className="h-10 rounded-control border border-pastel-lavender bg-white px-3 text-xs font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
+                >
+                  {liveOutlets.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      Cabang: {o.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button type="submit" disabled={busy || opnameItems.length === 0} className="cta-pastel-gradient h-10 rounded-control px-5 text-xs font-bold disabled:opacity-55">
+                {busy ? "Memproses Jurnal..." : "Finalisasi Opname & Jurnal Penyesuaian"}
+              </button>
+            </div>
           </div>
 
           {opnameFeedback && (
@@ -658,30 +764,39 @@ export default function OwnerInventoryPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-pastel-lilac/70">
-                {inventory.length === 0 && (
+                {opnameItems.length === 0 && (
                   <tr>
                     <td colSpan={5} className="px-4 py-8 text-center text-xs text-ink-muted">
                       Belum ada produk terlacak stok di cabang ini. Tambahkan produk di menu Produk &amp; BOM terlebih dahulu.
                     </td>
                   </tr>
                 )}
-                {inventory.map((i) => {
+                {opnameItems.map((i) => {
                   const counted = opnameCounts[i.id] ?? i.qtyOnHand;
-                  const diffQty = Number((counted - i.qtyOnHand).toFixed(2));
-                  const diffVal = diffQty * i.avgCost;
+                  const diffQty = new Decimal(counted).minus(i.qtyOnHand).toDecimalPlaces(2).toNumber();
+                  const diffVal = new Decimal(diffQty).times(i.avgCost).toDecimalPlaces(2).toNumber();
                   return (
                     <tr key={i.id}>
-                      <td className="px-4 py-3 font-semibold text-ink-primary">{i.name}</td>
+                      <td className="px-4 py-3 font-semibold text-ink-primary">
+                        <span>{i.name}</span>
+                        <span className="ml-2 rounded-full bg-pastel-lilac/60 px-2 py-0.5 text-[10px] font-medium text-ink-secondary">
+                          {i.outlet}
+                        </span>
+                      </td>
                       <td className="px-4 py-3 text-right tabular-nums text-ink-secondary">
                         {i.qtyOnHand} {i.unit}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <input
                           type="number"
-                          step="0.1"
+                          min={0}
+                          step="any"
                           value={counted}
                           onChange={(e) =>
-                            setOpnameCounts((prev) => ({ ...prev, [i.id]: Number(e.target.value) }))
+                            setOpnameCounts((prev) => ({
+                              ...prev,
+                              [i.id]: Math.max(0, Number(e.target.value) || 0),
+                            }))
                           }
                           className="h-9 w-24 rounded-lg border border-pastel-lavender bg-white px-2.5 text-right font-bold tabular-nums"
                         />

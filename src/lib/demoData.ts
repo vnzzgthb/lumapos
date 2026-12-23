@@ -77,12 +77,19 @@ export interface PosCatalogItem {
   accentBg: string;
   imageUrl?: string;
   tierHint?: string;
+  priceTiers?: {
+    variantId?: string | null;
+    minQty: number;
+    maxQty?: number | null;
+    tierPrice: number;
+  }[];
   variants?: {
     id: string;
     sku: string;
     barcode?: string | null;
     variantName: string;
     sellPrice: number;
+    ojolPrice?: number;
     qtyOnHand: number;
   }[];
   uomConversions?: {
@@ -90,6 +97,7 @@ export interface PosCatalogItem {
     unitShort: string;
     conversionFactor: number;
     sellPrice: number;
+    explicitSellPrice?: number | null;
   }[];
 }
 

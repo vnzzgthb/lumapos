@@ -16,7 +16,7 @@ const ALL_PIN_ROLES = [
 ] as const;
 
 export async function POST(request: Request) {
-  const auth = await requireRole(ALL_PIN_ROLES);
+  const auth = await requireRole(ALL_PIN_ROLES, { allowPinLocked: true });
   if ("response" in auth) return auth.response;
   const { session } = auth;
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
@@ -45,14 +45,29 @@ export async function POST(request: Request) {
     }
 
     if (action === "set") {
-      const store = await cookies();
-      if (store.get(PIN_LOCK_COOKIE_NAME)?.value === "1") {
+      if (!/^\d{6}$/.test(pin ?? "")) {
         return NextResponse.json(
-          { ok: false, error: "Layar sedang terkunci PIN. Verifikasi PIN lama terlebih dahulu." },
-          { status: 403 }
+          { ok: false, error: "PIN layar wajib tepat 6 digit angka." },
+          { status: 400 }
         );
       }
+      const store = await cookies();
+      const isLocked = store.get(PIN_LOCK_COOKIE_NAME)?.value === "1";
+
       await withUserDbContext(session.userId, async (client) => {
+        if (isLocked) {
+          // Saat layar terkunci, izinkan set PIN HANYA jika user belum pernah memiliki PIN (setup pertama, anti-deadlock)
+          const existing = await client.query<{ has_pin: boolean }>(
+            `SELECT (pin_hash IS NOT NULL) AS has_pin
+             FROM public.staff_memberships
+             WHERE user_id = $1 AND business_id = $2 AND is_active = TRUE
+             LIMIT 1`,
+            [session.userId, session.businessId]
+          );
+          if (existing.rows[0]?.has_pin) {
+            throw new Error("PIN_ALREADY_SET");
+          }
+        }
         await client.query("SELECT public.set_staff_shift_pin($1, $2)", [
           session.businessId,
           pin ?? "",
@@ -76,6 +91,12 @@ export async function POST(request: Request) {
     }
     return res;
   } catch (err) {
+    if ((err as Error).message === "PIN_ALREADY_SET") {
+      return NextResponse.json(
+        { ok: false, error: "Layar sedang terkunci PIN. Verifikasi PIN lama terlebih dahulu." },
+        { status: 403 }
+      );
+    }
     return NextResponse.json({ ok: false, error: (err as Error).message }, { status: 400 });
   }
 }

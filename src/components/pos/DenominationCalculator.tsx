@@ -4,7 +4,7 @@ import Decimal from "decimal.js";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { formatIDR } from "@/lib/utils";
 
-export const IDR_DENOMINATIONS = [100000, 50000, 20000, 10000, 5000, 2000, 1000, 500] as const;
+export const IDR_DENOMINATIONS = [100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 200, 100] as const;
 
 interface DenominationCalculatorProps {
   counts: Record<string, number>;
