@@ -154,6 +154,8 @@ export interface LivePosOperationsData {
     name: string;
     account_type: string;
     coa_code: string;
+    mdr_rate_pct?: string | number;
+    mdr_min_amount?: string | number;
   }[];
   customers: {
     id: string;

@@ -185,10 +185,11 @@ export async function POST(request: Request) {
 
       await client.query(
         `INSERT INTO public.financial_accounts
-           (business_id, outlet_id, coa_code, name, account_type, current_balance, card_gradient_variant)
+           (business_id, outlet_id, coa_code, name, account_type, mdr_rate_pct, mdr_min_amount, current_balance, card_gradient_variant)
          VALUES
-           ($1, $2, '1101', 'Kas Laci', 'cash_drawer', $3, 'lavender_orchid'),
-           ($1, $2, '1103', 'Rekening Bank', 'bank', $4, 'periwinkle_lavender')`,
+           ($1, $2, '1101', 'Kas Laci', 'cash_drawer', 0.00, 0.00, $3, 'lavender_orchid'),
+           ($1, $2, '1103', 'Rekening Bank', 'bank', 0.00, 0.00, $4, 'periwinkle_lavender'),
+           ($1, $2, '1104', 'QRIS Toko', 'qris_settlement', 0.30, 500000.00, 0.00, 'lilac_pink')`,
         [businessId, outletId, initialCashStr, initialBankStr]
       );
 

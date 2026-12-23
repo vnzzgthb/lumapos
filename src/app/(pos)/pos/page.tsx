@@ -699,6 +699,62 @@ export default function PosCashierPage() {
     removeItem(item.id);
   };
 
+  const qrisAccount = useMemo(
+    () =>
+      ops?.financialAccounts.find(
+        (a) => a.account_type === "qris_settlement" || a.account_type === "ewallet"
+      ) ?? null,
+    [ops?.financialAccounts]
+  );
+  const bankAccount = useMemo(
+    () =>
+      ops?.financialAccounts.find(
+        (a) => a.account_type === "bank" || a.account_type === "edc_settlement"
+      ) ?? null,
+    [ops?.financialAccounts]
+  );
+  const qrisMdrRate = Number(qrisAccount?.mdr_rate_pct ?? 0);
+  const qrisMdrMin = Number(qrisAccount?.mdr_min_amount ?? 0);
+  const qrisButtonLabel =
+    qrisMdrRate > 0
+      ? qrisMdrMin > 0
+        ? `QRIS (MDR ${qrisMdrRate}% >${Math.round(qrisMdrMin / 1000)}rb)`
+        : `QRIS (MDR ${qrisMdrRate}%)`
+      : "QRIS (MDR 0%)";
+
+  const computeMdrPreview = (amount: number, ratePct: number, minAmount: number) => {
+    const amt = new Decimal(Math.max(0, amount));
+    if (ratePct <= 0 || amt.lte(minAmount)) {
+      return { fee: 0, netSettle: amt.toNumber(), isFreeByThreshold: ratePct > 0 && amt.lte(minAmount) };
+    }
+    const fee = amt.times(new Decimal(ratePct).div(100)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    return { fee: fee.toNumber(), netSettle: amt.minus(fee).toNumber(), isFreeByThreshold: false };
+  };
+
+  const qrisPayAmount = splitEnabled
+    ? payMethod === "qris"
+      ? splitAmount1
+      : splitMethod2 === "qris"
+      ? Math.max(0, totals.netAmount - splitAmount1)
+      : 0
+    : payMethod === "qris"
+    ? totals.netAmount
+    : 0;
+  const qrisMdrPreview = computeMdrPreview(qrisPayAmount, qrisMdrRate, qrisMdrMin);
+
+  const bankMdrRate = Number(bankAccount?.mdr_rate_pct ?? 0);
+  const bankMdrMin = Number(bankAccount?.mdr_min_amount ?? 0);
+  const bankPayAmount = splitEnabled
+    ? payMethod === "bank_transfer"
+      ? splitAmount1
+      : splitMethod2 === "bank_transfer"
+      ? Math.max(0, totals.netAmount - splitAmount1)
+      : 0
+    : payMethod === "bank_transfer"
+    ? totals.netAmount
+    : 0;
+  const bankMdrPreview = computeMdrPreview(bankPayAmount, bankMdrRate, bankMdrMin);
+
   const handleCompletePayment = async () => {
     setPayError(null);
     setBtFeedback(null);
@@ -2237,8 +2293,8 @@ export default function PosCashierPage() {
                   <div className="mb-5 grid grid-cols-2 gap-2.5">
                     {[
                       { id: "cash" as const, label: "Tunai", icon: Banknote, bg: "#F4E7F8" },
-                      { id: "qris" as const, label: "QRIS (MDR 0.7%)", icon: QrCode, bg: "#C3C7F4" },
-                      { id: "bank_transfer" as const, label: "Transfer / EDC", icon: CreditCard, bg: "#E3AADD" },
+                      { id: "qris" as const, label: qrisButtonLabel, icon: QrCode, bg: "#C3C7F4" },
+                      { id: "bank_transfer" as const, label: bankMdrRate > 0 ? `Transfer / EDC (${bankMdrRate}%)` : "Transfer / EDC", icon: CreditCard, bg: "#E3AADD" },
                       { id: "kasbon" as const, label: "Kasbon Member", icon: UserPlus, bg: "#F2DDDC" },
                     ].map((m) => {
                       const Icon = m.icon;
@@ -2316,7 +2372,7 @@ export default function PosCashierPage() {
                             }
                             className="h-10 w-full rounded-control border border-pastel-lavender bg-white px-2.5 text-xs font-bold text-ink-primary focus:border-accent-violet focus:outline-none"
                           >
-                            <option value="qris">QRIS (MDR 0.7%)</option>
+                            <option value="qris">{qrisButtonLabel}</option>
                             <option value="bank_transfer">Transfer / EDC</option>
                             <option value="cash">Tunai</option>
                           </select>
@@ -2356,14 +2412,47 @@ export default function PosCashierPage() {
                     </div>
                   )}
 
-                  {payMethod === "qris" && (
+                  {(payMethod === "qris" || (splitEnabled && splitMethod2 === "qris")) && (
                     <div className="mb-5 rounded-tile border border-pastel-lilac bg-white/85 p-4 text-center">
+                      <div className="mb-3 rounded-xl border border-pastel-lavender/60 bg-pastel-lilac/35 px-3 py-2 text-left text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-ink-secondary">
+                            Nominal QRIS ({qrisAccount?.name || "QRIS"})
+                          </span>
+                          <strong className="text-ink-primary tabular-nums">
+                            {formatIDR(qrisPayAmount)}
+                          </strong>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between">
+                          <span className="text-ink-secondary">
+                            Biaya MDR{" "}
+                            {qrisMdrPreview.isFreeByThreshold
+                              ? `(Gratis <= ${formatIDR(qrisMdrMin)})`
+                              : `(${qrisMdrRate}%)`}
+                          </span>
+                          <strong
+                            className={`tabular-nums ${
+                              qrisMdrPreview.fee > 0 ? "text-semantic-warn" : "text-semantic-up"
+                            }`}
+                          >
+                            {qrisMdrPreview.fee > 0
+                              ? `- ${formatIDR(qrisMdrPreview.fee)}`
+                              : "Rp 0 (Gratis)"}
+                          </strong>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between border-t border-pastel-lavender/50 pt-1">
+                          <span className="font-bold text-ink-primary">Dana Cair ke Toko</span>
+                          <strong className="font-bold text-accent-violet tabular-nums">
+                            {formatIDR(qrisMdrPreview.netSettle)}
+                          </strong>
+                        </div>
+                      </div>
                       {ops?.outlet?.qris_image_path ? (
                         <>
                           <p className="text-[11px] font-semibold text-ink-secondary">
                             Tunjukkan QRIS berikut ke pelanggan • Nominal{" "}
                             <strong className="text-ink-primary tabular-nums">
-                              {formatIDR(totals.netAmount)}
+                              {formatIDR(qrisPayAmount)}
                             </strong>
                           </p>
                           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -2386,16 +2475,30 @@ export default function PosCashierPage() {
                     </div>
                   )}
 
-                  {payMethod === "bank_transfer" && (
+                  {(payMethod === "bank_transfer" || (splitEnabled && splitMethod2 === "bank_transfer")) && (
                     <div className="mb-5 rounded-tile border border-pastel-lilac bg-white/85 p-3.5 text-xs text-ink-secondary">
                       <p className="font-bold text-ink-primary">Mode Transfer Bank / Mesin EDC</p>
                       <p className="mt-1">
                         Gesek kartu di mesin EDC toko atau cek mutasi m-Banking sebesar{" "}
                         <strong className="text-ink-primary tabular-nums">
-                          {formatIDR(totals.netAmount)}
+                          {formatIDR(bankPayAmount)}
                         </strong>
-                        , lalu klik Konfirmasi. Pembukuan otomatis masuk ke akun Bank/EDC.
+                        , lalu klik Konfirmasi. Pembukuan otomatis masuk ke akun{" "}
+                        <strong>{bankAccount?.name || "Bank/EDC"}</strong>.
                       </p>
+                      {bankMdrRate > 0 && (
+                        <div className="mt-2 flex items-center justify-between rounded-lg bg-pastel-lilac/35 px-2.5 py-1.5 text-[11px]">
+                          <span>
+                            MDR {bankMdrRate}%{" "}
+                            {bankMdrPreview.isFreeByThreshold
+                              ? `(Gratis <= ${formatIDR(bankMdrMin)})`
+                              : `(-${formatIDR(bankMdrPreview.fee)})`}
+                          </span>
+                          <strong className="text-accent-violet tabular-nums">
+                            Cair: {formatIDR(bankMdrPreview.netSettle)}
+                          </strong>
+                        </div>
+                      )}
                     </div>
                   )}
 

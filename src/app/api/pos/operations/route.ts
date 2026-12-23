@@ -209,7 +209,7 @@ export async function GET(request: Request) {
             [session.businessId]
           ),
           client.query(
-            `SELECT id, name, account_type, coa_code
+            `SELECT id, name, account_type, coa_code, mdr_rate_pct, mdr_min_amount
              FROM public.financial_accounts
              WHERE business_id = $1 AND is_active = TRUE
                AND ($2::uuid IS NULL OR outlet_id = $2::uuid OR outlet_id IS NULL)
