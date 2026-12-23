@@ -25,7 +25,7 @@ export async function GET() {
         "SELECT is_revoked FROM public.active_sessions WHERE id = $1 LIMIT 1",
         [session.sessionId]
       );
-      if (check.rows[0]?.is_revoked) {
+      if (check.rows.length === 0 || check.rows[0].is_revoked) {
         const res = NextResponse.json({ error: "SESSION_REVOKED" }, { status: 401 });
         res.cookies.delete(SESSION_COOKIE_NAME);
         res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
@@ -38,8 +38,18 @@ export async function GET() {
   }
 
   let licenseExpiresAt: string | null = null;
-  if (!demoMode && session.businessId && process.env.DATABASE_URL) {
+  if (!demoMode && session.businessId && process.env.DATABASE_URL && !session.isPlatformAdmin) {
     const access = await checkTenantAccessByBusinessId(session.businessId);
+    if (!access.ok) {
+      const res = NextResponse.json(
+        { error: "Akses usaha sedang ditangguhkan atau masa langganan berakhir." },
+        { status: 403 }
+      );
+      res.cookies.delete(SESSION_COOKIE_NAME);
+      res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
+      res.cookies.delete(PIN_LOCK_COOKIE_NAME);
+      return res;
+    }
     licenseExpiresAt = access.expiresAt ?? null;
   }
 
@@ -51,6 +61,7 @@ export async function GET() {
       role: session.role,
       businessId: session.businessId ?? null,
       outletId: session.outletId ?? null,
+      sessionId: session.sessionId ?? null,
       isPlatformAdmin: session.isPlatformAdmin === true,
       mustChangePassword: session.mustChangePassword === true,
       licenseExpiresAt,

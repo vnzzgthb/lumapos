@@ -121,6 +121,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     mode: "owner",
     businessId: me?.businessId ?? undefined,
     userId: me?.userId,
+    sessionId: me?.sessionId,
     onApprovalRequest: handleApprovalNotification,
     onLiveAlert: handleLiveAlert,
   });

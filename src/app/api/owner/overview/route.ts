@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import { requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
+const OWNER_ROLES = ["owner", "co_owner_finance"] as const;
+
 export async function GET(request: Request) {
-  const session = await getServerSession();
-  if (!session?.businessId || !["owner", "co_owner_finance"].includes(session.role)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
+  const auth = await requireRole(OWNER_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
   const { searchParams } = new URL(request.url);
   const outletId = searchParams.get("outletId") || null;
   const startDate = searchParams.get("startDate") || null;

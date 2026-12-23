@@ -1,7 +1,13 @@
 import crypto from "crypto";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
-import { getServerSession, type SessionPayload } from "@/lib/auth/session";
+import {
+  getServerSession,
+  LAST_ACTIVE_COOKIE_NAME,
+  PIN_LOCK_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  type SessionPayload,
+} from "@/lib/auth/session";
 import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
 import { dbQuery } from "@/lib/db/pool";
 
@@ -25,7 +31,7 @@ async function isSessionRevoked(sessionId: string): Promise<boolean> {
       "SELECT is_revoked FROM public.active_sessions WHERE id = $1 LIMIT 1",
       [sessionId]
     );
-    const isRevoked = res.rows[0]?.is_revoked === true;
+    const isRevoked = res.rows.length === 0 || res.rows[0].is_revoked === true;
     if (revokedSessionCache.size > 2000) revokedSessionCache.clear();
     revokedSessionCache.set(sessionId, { expiresAt: now + SESSION_CHECK_TTL_MS, isRevoked });
     return isRevoked;
@@ -78,12 +84,14 @@ export async function requireRole(
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
   if (!demoMode && process.env.DATABASE_URL) {
     if (session.sessionId && (await isSessionRevoked(session.sessionId))) {
-      return {
-        response: NextResponse.json(
-          { error: "Sesi perangkat telah dicabut oleh Admin Utama." },
-          { status: 401 }
-        ),
-      };
+      const res = NextResponse.json(
+        { error: "SESSION_REVOKED: Sesi Anda dihentikan karena login di perangkat lain atau dicabut Admin." },
+        { status: 401 }
+      );
+      res.cookies.delete(SESSION_COOKIE_NAME);
+      res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
+      res.cookies.delete(PIN_LOCK_COOKIE_NAME);
+      return { response: res };
     }
     const tenantAccess = await checkTenantAccessByBusinessId(session.businessId);
     if (!tenantAccess.ok) {

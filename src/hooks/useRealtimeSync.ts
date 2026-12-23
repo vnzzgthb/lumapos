@@ -17,6 +17,7 @@ export interface LiveOwnerAlert {
 interface RealtimeSyncOptions {
   businessId?: string;
   userId?: string;
+  sessionId?: string | null;
   mode: "owner" | "pos";
   onApprovalRequest?: (payload: Record<string, unknown>) => void;
   onLiveAlert?: (alert: LiveOwnerAlert) => void;
@@ -24,11 +25,12 @@ interface RealtimeSyncOptions {
 
 /**
  * Listener Real-Time berbasis Server-Sent Events (/api/events -> PostgreSQL LISTEN/NOTIFY).
- * Bebas Supabase Realtime dan langsung menangani update KPI, shift, petty cash, anti-fraud, katalog POS, serta Remote Kill Switch.
+ * Bebas Supabase Realtime dan langsung menangani update KPI, shift, petty cash, anti-fraud, katalog POS, serta Remote Kill Switch & Single-Session.
  */
 export function useRealtimeSync({
   businessId,
   userId,
+  sessionId,
   mode,
   onApprovalRequest,
   onLiveAlert,
@@ -151,8 +153,12 @@ export function useRealtimeSync({
           queryClient.invalidateQueries({ queryKey: ["pos-operations"] });
         }
 
-        if (mode === "pos" && data.event === "session_revoked" && data.user_id === userId) {
-          await fetch("/api/auth/logout", { method: "POST" });
+        if (
+          data.event === "session_revoked" &&
+          ((sessionId && data.session_id === sessionId) ||
+            (!sessionId && userId && data.user_id === userId))
+        ) {
+          await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
           router.replace("/login?reason=session_revoked");
         }
       } catch {
@@ -163,5 +169,5 @@ export function useRealtimeSync({
     return () => {
       evtSource.close();
     };
-  }, [businessId, userId, mode, queryClient, router, onApprovalRequest, onLiveAlert]);
+  }, [businessId, userId, sessionId, mode, queryClient, router, onApprovalRequest, onLiveAlert]);
 }

@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth/session";
+import { requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
+const CHECKOUT_ROLES = ["owner", "outlet_manager", "cashier"] as const;
+
 export async function POST(request: Request) {
-  const session = await getServerSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireRole(CHECKOUT_ROLES);
+  if ("response" in auth) return auth.response;
+  const { session } = auth;
   try {
     const payload = await request.json();
     const result = await withUserDbContext(session.userId, async (client) => {

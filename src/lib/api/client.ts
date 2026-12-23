@@ -11,6 +11,14 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
   });
   const json = await res.json();
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      typeof window !== "undefined" &&
+      !window.location.pathname.startsWith("/login") &&
+      String(json?.error ?? "").includes("SESSION_REVOKED")
+    ) {
+      window.location.assign("/login?reason=session_revoked");
+    }
     throw new Error(json?.error || "Permintaan ke server gagal.");
   }
   return json.data ?? json;
@@ -23,6 +31,7 @@ export interface ApiSessionUser {
   role: "owner" | "co_owner_finance" | "outlet_manager" | "cashier" | "warehouse_staff";
   businessId: string | null;
   outletId: string | null;
+  sessionId?: string | null;
   isPlatformAdmin?: boolean;
   mustChangePassword?: boolean;
   licenseExpiresAt?: string | null;

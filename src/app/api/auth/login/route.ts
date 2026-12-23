@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { dbQuery } from "@/lib/db/pool";
+import { markSessionRevoked } from "@/lib/api/routeHelpers";
 import {
   getSessionCookieOptions,
   LAST_ACTIVE_COOKIE_NAME,
@@ -304,6 +305,18 @@ export async function POST(request: Request) {
 
       let sessionId: string | null = null;
       if (acc.business_id) {
+        // Single-Session Enforcement (1 Akun = 1 Perangkat Aktif): cabut seluruh sesi lama user ini
+        const revokedOld = await dbQuery<{ id: string }>(
+          `UPDATE public.active_sessions
+           SET is_revoked = TRUE
+           WHERE user_id = $1 AND is_revoked = FALSE
+           RETURNING id`,
+          [acc.user_id]
+        );
+        for (const r of revokedOld.rows) {
+          markSessionRevoked(r.id);
+        }
+
         const sesRow = await dbQuery<{ id: string }>(
           `INSERT INTO public.active_sessions
              (business_id, user_id, outlet_id, device_fingerprint, device_name, ip_address, user_agent)
@@ -521,6 +534,18 @@ export async function POST(request: Request) {
     await dbQuery("UPDATE public.app_users SET last_login_at = NOW() WHERE id = $1", [
       acc.user_id,
     ]);
+
+    // Single-Session Enforcement (1 Akun Kasir = 1 Perangkat Aktif): cabut sesi lama akun ini
+    const revokedOldStaff = await dbQuery<{ id: string }>(
+      `UPDATE public.active_sessions
+       SET is_revoked = TRUE
+       WHERE user_id = $1 AND is_revoked = FALSE
+       RETURNING id`,
+      [acc.user_id]
+    );
+    for (const r of revokedOldStaff.rows) {
+      markSessionRevoked(r.id);
+    }
 
     const sesRow = await dbQuery<{ id: string }>(
       `INSERT INTO public.active_sessions

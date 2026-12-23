@@ -77,6 +77,7 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
     mode: "pos",
     businessId: me?.businessId ?? undefined,
     userId: me?.userId,
+    sessionId: me?.sessionId,
   });
 
   useEffect(() => {
