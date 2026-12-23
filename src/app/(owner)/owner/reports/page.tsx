@@ -102,14 +102,20 @@ export default function OwnerReportsPage() {
   const [selectedReport, setSelectedReport] = useState<ReportCatalogEntry>(REPORT_CATALOG_23[17]); // Default #18 Laba Rugi
 
   const accountingQuery = useQuery({
-    queryKey: ["owner-accounting", startDate, endDate],
-    queryFn: () => lumaposApi.getFinancialStatements(startDate, endDate) as Promise<LiveAccountingResponse>,
+    queryKey: ["owner-accounting", startDate, endDate, selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getFinancialStatements(
+        startDate,
+        endDate,
+        selectedOutletId || undefined
+      ) as Promise<LiveAccountingResponse>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
   const financeQuery = useQuery({
-    queryKey: ["owner-finance"],
-    queryFn: () => lumaposApi.getOwnerFinance() as Promise<LiveFinanceForReport>,
+    queryKey: ["owner-finance", selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getOwnerFinance(selectedOutletId || undefined) as Promise<LiveFinanceForReport>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 

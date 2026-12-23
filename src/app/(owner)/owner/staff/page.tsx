@@ -36,7 +36,7 @@ import {
   type StaffRole,
 } from "@/stores/useAdminStore";
 import { lumaposApi } from "@/lib/api/client";
-import { useOwnerSession, type LiveStaffPayload } from "@/hooks/useOwnerLiveData";
+import { useOwnerFilterStore, useOwnerSession, type LiveStaffPayload } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import {
   bentoCardVariants,
@@ -68,9 +68,14 @@ export default function OwnerStaffPage() {
   const [adjReason, setAdjReason] = useState("");
   const [selfiePreview, setSelfiePreview] = useState<{ name: string; url: string; subtitle: string } | null>(null);
 
+  const { selectedOutletId } = useOwnerFilterStore();
   const staffQuery = useQuery({
-    queryKey: ["owner-staff", payrollMonth],
-    queryFn: () => lumaposApi.getOwnerStaff(payrollMonth) as Promise<LiveStaffPayload>,
+    queryKey: ["owner-staff", payrollMonth, selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getOwnerStaff(
+        payrollMonth,
+        selectedOutletId || undefined
+      ) as Promise<LiveStaffPayload>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 

@@ -98,7 +98,8 @@ export const lumaposApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getOwnerFinance: () => apiFetch("/api/owner/finance"),
+  getOwnerFinance: (outletId?: string) =>
+    apiFetch(`/api/owner/finance${queryStr({ outletId })}`),
   mutateOwnerFinance: (payload: Record<string, unknown>) =>
     apiFetch("/api/owner/finance", {
       method: "POST",
@@ -115,8 +116,8 @@ export const lumaposApi = {
       method: "PATCH",
       body: JSON.stringify({ voucherId, isActive }),
     }),
-  getOwnerStaff: (month?: string) =>
-    apiFetch(month ? `/api/owner/staff?month=${encodeURIComponent(month)}` : "/api/owner/staff"),
+  getOwnerStaff: (month?: string, outletId?: string) =>
+    apiFetch(`/api/owner/staff${queryStr({ month, outletId })}`),
   mutateOwnerStaff: (payload: Record<string, unknown>) =>
     apiFetch("/api/owner/staff", {
       method: "POST",
@@ -255,8 +256,8 @@ export const lumaposApi = {
     return apiFetch<UploadResult>("/api/uploads", { method: "POST", body: form });
   },
   getUploadUrl: (filePath: string) => `/api/uploads?path=${encodeURIComponent(filePath)}`,
-  getFinancialStatements: (startDate: string, endDate: string) =>
-    apiFetch(`/api/owner/accounting?startDate=${startDate}&endDate=${endDate}`),
+  getFinancialStatements: (startDate: string, endDate: string, outletId?: string) =>
+    apiFetch(`/api/owner/accounting${queryStr({ startDate, endDate, outletId })}`),
   createManualJournal: (payload: {
     entryDate?: string;
     description: string;

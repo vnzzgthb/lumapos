@@ -188,7 +188,7 @@ export async function POST(request: Request) {
            (business_id, outlet_id, coa_code, name, account_type, current_balance, card_gradient_variant)
          VALUES
            ($1, $2, '1101', 'Kas Laci', 'cash_drawer', $3, 'lavender_orchid'),
-           ($1, NULL, '1103', 'Rekening Bank', 'bank', $4, 'periwinkle_lavender')`,
+           ($1, $2, '1103', 'Rekening Bank', 'bank', $4, 'periwinkle_lavender')`,
         [businessId, outletId, initialCashStr, initialBankStr]
       );
 

@@ -51,8 +51,13 @@ export default function OwnerAccountingPage() {
   const [livePriorYtdExtra, setLivePriorYtdExtra] = useState<number>(0);
 
   const accountingQuery = useQuery({
-    queryKey: ["owner-accounting", startDate, endDate],
-    queryFn: () => lumaposApi.getFinancialStatements(startDate, endDate) as Promise<LiveAccountingResponse>,
+    queryKey: ["owner-accounting", startDate, endDate, selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getFinancialStatements(
+        startDate,
+        endDate,
+        selectedOutletId || undefined
+      ) as Promise<LiveAccountingResponse>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 

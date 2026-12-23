@@ -27,6 +27,8 @@ export async function GET(request: Request) {
   const defaultEnd = new Date().toISOString().slice(0, 10);
   const startParam = searchParams.get("startDate");
   const endParam = searchParams.get("endDate");
+  const rawOutletId = searchParams.get("outletId");
+  const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
   const startDate = isDateStr(startParam) ? startParam : defaultStart;
   const endDate = isDateStr(endParam) ? endParam : defaultEnd;
 
@@ -34,8 +36,8 @@ export async function GET(request: Request) {
     const data = await withUserDbContext(session.userId, async (client) => {
       const [stmtRes, journalsRes] = await Promise.all([
         client.query<{ statements: Record<string, unknown> }>(
-          "SELECT public.get_financial_statements($1, $2::date, $3::date) AS statements",
-          [session.businessId, startDate, endDate]
+          "SELECT public.get_financial_statements($1, $2::date, $3::date, $4::uuid) AS statements",
+          [session.businessId, startDate, endDate, filterOutletId]
         ),
         client.query(
           `SELECT je.id,
@@ -56,9 +58,10 @@ export async function GET(request: Request) {
            FROM public.journal_entries je
            WHERE je.business_id = $1
              AND je.entry_date BETWEEN $2::date AND $3::date
+             AND ($4::uuid IS NULL OR je.outlet_id = $4::uuid)
            ORDER BY je.entry_date DESC, je.created_at DESC
            LIMIT 200`,
-          [session.businessId, startDate, endDate]
+          [session.businessId, startDate, endDate, filterOutletId]
         ),
       ]);
 

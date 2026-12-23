@@ -203,8 +203,8 @@ export async function GET(request: Request) {
             `SELECT id, name, account_type, coa_code
              FROM public.financial_accounts
              WHERE business_id = $1 AND is_active = TRUE
-               AND ($2::uuid IS NULL OR outlet_id IS NULL OR outlet_id = $2::uuid)
-             ORDER BY created_at ASC`,
+               AND ($2::uuid IS NULL OR outlet_id = $2::uuid OR outlet_id IS NULL)
+             ORDER BY (outlet_id = $2::uuid) DESC NULLS LAST, created_at ASC`,
             [session.businessId, outletId]
           ),
           client.query(

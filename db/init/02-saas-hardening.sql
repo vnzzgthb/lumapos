@@ -651,3 +651,47 @@ CREATE TRIGGER trg_notify_outlet_tables
 -- ============================================================================
 ALTER TABLE public.financial_accounts
   ADD COLUMN IF NOT EXISTS mdr_min_amount NUMERIC(18,2) NOT NULL DEFAULT 0.00;
+
+-- 6. Strict Multi-Branch Financial Isolation Backfill (Idempoten)
+-- Ikat akun keuangan, biaya, & jurnal lama yang outlet_id-nya masih NULL ke cabang utama pertama
+UPDATE public.financial_accounts fa
+SET outlet_id = (
+  SELECT o.id FROM public.outlets o
+  WHERE o.business_id = fa.business_id
+  ORDER BY o.created_at ASC
+  LIMIT 1
+)
+WHERE fa.outlet_id IS NULL;
+
+UPDATE public.expenses e
+SET outlet_id = COALESCE(
+  (SELECT fa.outlet_id FROM public.financial_accounts fa WHERE fa.id = e.financial_account_id),
+  (SELECT o.id FROM public.outlets o WHERE o.business_id = e.business_id ORDER BY o.created_at ASC LIMIT 1)
+)
+WHERE e.outlet_id IS NULL;
+
+UPDATE public.journal_entries je
+SET outlet_id = (
+  SELECT o.id FROM public.outlets o
+  WHERE o.business_id = je.business_id
+  ORDER BY o.created_at ASC
+  LIMIT 1
+)
+WHERE je.outlet_id IS NULL;
+
+-- Pastikan setiap cabang aktif minimal memiliki Kas Laci & Rekening Bank sendiri
+INSERT INTO public.financial_accounts (business_id, outlet_id, coa_code, name, account_type, current_balance, card_gradient_variant)
+SELECT o.business_id, o.id, '1101', 'Kas Laci - ' || o.name, 'cash_drawer', 0.00, 'lavender_orchid'
+FROM public.outlets o
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.financial_accounts fa
+  WHERE fa.business_id = o.business_id AND fa.outlet_id = o.id AND fa.account_type = 'cash_drawer'
+);
+
+INSERT INTO public.financial_accounts (business_id, outlet_id, coa_code, name, account_type, current_balance, card_gradient_variant)
+SELECT o.business_id, o.id, '1103', 'Rekening Bank - ' || o.name, 'bank', 0.00, 'periwinkle_lavender'
+FROM public.outlets o
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.financial_accounts fa
+  WHERE fa.business_id = o.business_id AND fa.outlet_id = o.id AND fa.account_type = 'bank'
+);

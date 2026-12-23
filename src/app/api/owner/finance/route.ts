@@ -31,28 +31,35 @@ const DEFAULT_COA_BY_KIND: Record<(typeof ENTRY_KINDS)[number], string> = {
 };
 const VALID_COA_CODE_RE = /^\d{4}$/;
 
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await requireRole(FINANCE_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
+  const rawOutletId = new URL(request.url).searchParams.get("outletId");
+  const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
       const [accounts, expenses, fixedAssets, apArLedgers] = await Promise.all([
         client.query(
-          `SELECT * FROM public.financial_accounts
-           WHERE business_id = $1
-           ORDER BY created_at ASC`,
-          [session.businessId]
+          `SELECT fa.*, o.name AS outlet_name
+           FROM public.financial_accounts fa
+           LEFT JOIN public.outlets o ON o.id = fa.outlet_id
+           WHERE fa.business_id = $1
+             AND ($2::uuid IS NULL OR fa.outlet_id = $2::uuid)
+           ORDER BY fa.created_at ASC`,
+          [session.businessId, filterOutletId]
         ),
         client.query(
-          `SELECT e.*, fa.name AS account_name
+          `SELECT e.*, fa.name AS account_name, o.name AS outlet_name
            FROM public.expenses e
            JOIN public.financial_accounts fa ON fa.id = e.financial_account_id
+           LEFT JOIN public.outlets o ON o.id = e.outlet_id
            WHERE e.business_id = $1
+             AND ($2::uuid IS NULL OR e.outlet_id = $2::uuid)
            ORDER BY e.expense_date DESC, e.created_at DESC
            LIMIT 100`,
-          [session.businessId]
+          [session.businessId, filterOutletId]
         ),
         client.query(
           `SELECT * FROM public.fixed_assets
@@ -119,9 +126,16 @@ export async function POST(request: Request) {
       ) {
         return NextResponse.json({ error: "Data akun keuangan tidak valid." }, { status: 400 });
       }
-      const outletId = isUuid(body.outletId) ? body.outletId : null;
+      let outletId = isUuid(body.outletId) ? body.outletId : null;
 
       const data = await withUserDbContext(session.userId, async (client) => {
+        if (!outletId) {
+          const outRes = await client.query<{ id: string }>(
+            "SELECT id FROM public.outlets WHERE business_id = $1 ORDER BY created_at ASC LIMIT 1",
+            [session.businessId]
+          );
+          outletId = outRes.rows[0]?.id ?? null;
+        }
         const res = await client.query<{ id: string }>(
           `INSERT INTO public.financial_accounts
              (business_id, outlet_id, coa_code, name, account_type, account_number, bank_or_provider, mdr_rate_pct, mdr_min_amount, current_balance, card_gradient_variant)
@@ -196,8 +210,8 @@ export async function POST(request: Request) {
       const description = strField(body.description, 240) || "Transfer Antar Akun Kas/Bank";
 
       const data = await withUserDbContext(session.userId, async (client) => {
-        const res = await client.query<{ id: string; coa_code: string; name: string }>(
-          "SELECT id, coa_code, name FROM public.financial_accounts WHERE business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
+        const res = await client.query<{ id: string; coa_code: string; name: string; outlet_id: string | null }>(
+          "SELECT id, coa_code, name, outlet_id FROM public.financial_accounts WHERE business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
           [session.businessId, [body.fromAccountId, body.toAccountId]]
         );
         const fromAcc = res.rows.find((r) => r.id === body.fromAccountId);
@@ -216,10 +230,10 @@ export async function POST(request: Request) {
 
         const jRes = await client.query<{ id: string }>(
           `INSERT INTO public.journal_entries
-             (business_id, entry_number, reference_type, reference_id, description, created_by)
-           VALUES ($1, $2, 'transfer', $3, $4, $5)
+             (business_id, outlet_id, entry_number, reference_type, reference_id, description, created_by)
+           VALUES ($1, $2, $3, 'transfer', $4, $5, $6)
            RETURNING id`,
-          [session.businessId, docCode("JRN-TRF"), toAcc.id, `${description} (${fromAcc.name} -> ${toAcc.name})`, session.userId]
+          [session.businessId, fromAcc.outlet_id ?? toAcc.outlet_id, docCode("JRN-TRF"), toAcc.id, `${description} (${fromAcc.name} -> ${toAcc.name})`, session.userId]
         );
         await client.query(
           `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
@@ -254,13 +268,14 @@ export async function POST(request: Request) {
       const outletId = isUuid(body.outletId) ? body.outletId : null;
 
       const data = await withUserDbContext(session.userId, async (client) => {
-        const accRes = await client.query<{ id: string; coa_code: string }>(
-          "SELECT id, coa_code FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+        const accRes = await client.query<{ id: string; coa_code: string; outlet_id: string | null }>(
+          "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
           [body.financialAccountId, session.businessId]
         );
         const acc = accRes.rows[0];
         if (!acc) throw { code: "P0001", message: "Akun keuangan tidak ditemukan." };
 
+        const resolvedOutletId = outletId ?? acc.outlet_id;
         const amtStr = amount.toFixed(2);
         const isInflow = entryKind === "capital_injection" || entryKind === "other_income";
 
@@ -271,7 +286,7 @@ export async function POST(request: Request) {
            RETURNING id`,
           [
             session.businessId,
-            outletId,
+            resolvedOutletId,
             acc.id,
             coaCode,
             entryKind,
@@ -299,7 +314,7 @@ export async function POST(request: Request) {
              (business_id, outlet_id, entry_number, entry_date, reference_type, reference_id, description, created_by)
            VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8)
            RETURNING id`,
-          [session.businessId, outletId, docCode("JRN-FIN"), expenseDate, refType, expenseId, description, session.userId]
+          [session.businessId, resolvedOutletId, docCode("JRN-FIN"), expenseDate, refType, expenseId, description, session.userId]
         );
 
         const debitCode = isInflow ? acc.coa_code : coaCode;

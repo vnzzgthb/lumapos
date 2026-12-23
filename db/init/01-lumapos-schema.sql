@@ -2627,7 +2627,7 @@ BEGIN
   SELECT COALESCE(SUM(current_balance), 0.00) INTO v_total_balance
   FROM public.financial_accounts
   WHERE business_id = p_business_id AND is_active = TRUE
-    AND (p_outlet_id IS NULL OR outlet_id IS NULL OR outlet_id = p_outlet_id);
+    AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id);
 
   SELECT COALESCE(SUM(net_amount), 0.00) INTO v_net_sales
   FROM public.orders
@@ -2650,13 +2650,13 @@ BEGIN
   SELECT COALESCE(SUM(amount), 0.00) INTO v_total_opex
   FROM public.expenses
   WHERE business_id = p_business_id AND entry_kind = 'opex'
-    AND (p_outlet_id IS NULL OR outlet_id IS NULL OR outlet_id = p_outlet_id)
+    AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
     AND expense_date BETWEEN p_start_date AND p_end_date;
 
   SELECT COALESCE(SUM(amount), 0.00) INTO v_prev_opex
   FROM public.expenses
   WHERE business_id = p_business_id AND entry_kind = 'opex'
-    AND (p_outlet_id IS NULL OR outlet_id IS NULL OR outlet_id = p_outlet_id)
+    AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
     AND expense_date BETWEEN v_prev_start AND v_prev_end;
 
   v_net_profit := v_net_sales - v_total_cogs - v_total_opex;
@@ -2723,6 +2723,7 @@ BEGIN
       ) ORDER BY created_at ASC)
       FROM public.financial_accounts
       WHERE business_id = p_business_id AND is_active = TRUE
+        AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
     ), '[]'::JSONB),
     'watchlist_products', jsonb_build_object(
       'top_selling', COALESCE((
@@ -2769,7 +2770,7 @@ BEGIN
         SELECT expense_date AS dt, SUM(amount) AS amt
         FROM public.expenses
         WHERE business_id = p_business_id AND entry_kind IN ('opex', 'prive')
-          AND (p_outlet_id IS NULL OR outlet_id IS NULL OR outlet_id = p_outlet_id)
+          AND (p_outlet_id IS NULL OR outlet_id = p_outlet_id)
           AND expense_date BETWEEN p_start_date AND p_end_date
         GROUP BY expense_date
       ) outf ON outf.dt = d::DATE
@@ -2788,7 +2789,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
 CREATE OR REPLACE FUNCTION public.get_financial_statements(
   p_business_id UUID,
   p_start_date DATE,
-  p_end_date DATE
+  p_end_date DATE,
+  p_outlet_id UUID DEFAULT NULL
 )
 RETURNS JSONB AS $$
 DECLARE
@@ -2809,12 +2811,14 @@ BEGIN
   FROM public.journal_lines jl
   JOIN public.journal_entries je ON je.id = jl.journal_entry_id
   WHERE je.business_id = p_business_id AND jl.account_code = '4101'
+    AND (p_outlet_id IS NULL OR je.outlet_id = p_outlet_id)
     AND je.entry_date BETWEEN DATE_TRUNC('year', p_end_date)::DATE AND p_end_date;
 
   SELECT COALESCE(SUM(jl.credit - jl.debit), 0.00) INTO v_period_revenue
   FROM public.journal_lines jl
   JOIN public.journal_entries je ON je.id = jl.journal_entry_id
   WHERE je.business_id = p_business_id AND jl.account_code = '4101'
+    AND (p_outlet_id IS NULL OR je.outlet_id = p_outlet_id)
     AND je.entry_date BETWEEN p_start_date AND p_end_date;
 
   IF v_biz.tax_entity_type = 'individual' THEN
@@ -2844,6 +2848,7 @@ BEGIN
           FROM public.journal_lines jl
           JOIN public.journal_entries je ON je.id = jl.journal_entry_id
           WHERE je.business_id = p_business_id
+            AND (p_outlet_id IS NULL OR je.outlet_id = p_outlet_id)
             AND je.entry_date BETWEEN p_start_date AND p_end_date
         ) j ON j.account_code = coa.code
         WHERE coa.business_id = p_business_id

@@ -97,8 +97,9 @@ export default function OwnerFinancePage() {
   const queryClient = useQueryClient();
 
   const financeQuery = useQuery({
-    queryKey: ["owner-finance"],
-    queryFn: () => lumaposApi.getOwnerFinance() as Promise<LiveFinanceResponse>,
+    queryKey: ["owner-finance", selectedOutletId],
+    queryFn: () =>
+      lumaposApi.getOwnerFinance(selectedOutletId || undefined) as Promise<LiveFinanceResponse>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 

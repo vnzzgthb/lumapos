@@ -28,7 +28,10 @@ export async function GET(request: Request) {
   if ("response" in auth) return auth.response;
   const { session } = auth;
 
-  const rawMonth = new URL(request.url).searchParams.get("month") ?? "";
+  const searchParams = new URL(request.url).searchParams;
+  const rawMonth = searchParams.get("month") ?? "";
+  const rawOutletId = searchParams.get("outletId");
+  const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
   const now = new Date();
   const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const periodMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth;
@@ -142,8 +145,9 @@ export async function GET(request: Request) {
                LEFT JOIN public.users_profile up ON up.id = sm.user_id
                LEFT JOIN public.outlets o ON o.id = sm.outlet_id
                WHERE sm.business_id = $1
+                 AND ($4::uuid IS NULL OR sm.outlet_id = $4::uuid OR sm.role = 'owner')
                ORDER BY sm.created_at ASC`,
-              [session.businessId, monthStart, periodMonth]
+              [session.businessId, monthStart, periodMonth, filterOutletId]
             ),
             client.query(
               `SELECT si.id, si.outlet_id, o.name AS outlet_name, si.email, si.role,
@@ -151,8 +155,9 @@ export async function GET(request: Request) {
                FROM public.staff_invitations si
                LEFT JOIN public.outlets o ON o.id = si.outlet_id
                WHERE si.business_id = $1
+                 AND ($2::uuid IS NULL OR si.outlet_id = $2::uuid)
                ORDER BY si.created_at DESC`,
-              [session.businessId]
+              [session.businessId, filterOutletId]
             ),
             client.query(
               `SELECT cs.id, cs.outlet_id, o.name AS outlet_name, cs.cashier_id,
@@ -166,9 +171,10 @@ export async function GET(request: Request) {
                LEFT JOIN public.app_users au ON au.id = cs.cashier_id
                LEFT JOIN public.users_profile up ON up.id = cs.cashier_id
                WHERE cs.business_id = $1
+                 AND ($2::uuid IS NULL OR cs.outlet_id = $2::uuid)
                ORDER BY cs.opened_at DESC
                LIMIT 50`,
-              [session.businessId]
+              [session.businessId, filterOutletId]
             ),
             client.query(
               `SELECT pa.id, pa.staff_membership_id, pa.user_id, pa.period_month,
@@ -393,7 +399,24 @@ export async function POST(request: Request) {
             enabledModes.length > 0 ? enabledModes : ["retail"],
           ]
         );
-        return res.rows[0];
+        const newOutlet = res.rows[0] as { id: string; name: string };
+        // Otomatis buatkan buku kas, bank, & QRIS khusus cabang baru agar keuangan terpisah total
+        await client.query(
+          `INSERT INTO public.financial_accounts
+             (business_id, outlet_id, coa_code, name, account_type, mdr_rate_pct, mdr_min_amount, current_balance, card_gradient_variant)
+           VALUES
+             ($1, $2, '1101', $3, 'cash_drawer', 0.00, 0.00, 0.00, 'lavender_orchid'),
+             ($1, $2, '1103', $4, 'bank', 0.00, 0.00, 0.00, 'periwinkle_lavender'),
+             ($1, $2, '1104', $5, 'qris_settlement', 0.30, 500000.00, 0.00, 'lilac_pink')`,
+          [
+            session.businessId,
+            newOutlet.id,
+            `Kas Laci - ${newOutlet.name}`,
+            `Rekening Bank - ${newOutlet.name}`,
+            `QRIS - ${newOutlet.name}`,
+          ]
+        );
+        return newOutlet;
       });
       return NextResponse.json({ data }, { status: 201 });
     }
