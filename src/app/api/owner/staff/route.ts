@@ -469,36 +469,47 @@ export async function POST(request: Request) {
            WHERE business_id = $1 AND is_active = TRUE AND role <> 'owner'`,
           [session.businessId]
         );
-        const existingUser = await client.query<{ id: string }>(
-          "SELECT id FROM public.app_users WHERE LOWER(email) = $1 LIMIT 1",
-          [loginEmail]
-        );
-        if (existingUser.rows[0]) {
-          const foreignCheck = await client.query(
-            `SELECT 1 FROM public.staff_memberships
-             WHERE user_id = $1 AND business_id <> $2
-             LIMIT 1`,
-            [existingUser.rows[0].id, session.businessId]
-          );
-          if ((foreignCheck.rowCount ?? 0) > 0) {
-            throw {
-              code: "P0001",
-              message: "Username/Email tersebut sudah terdaftar pada usaha lain. Gunakan username berbeda.",
-            };
-          }
-        } else if ((staffCountRes.rows[0]?.cnt ?? 0) >= tenantQuota.maxStaff) {
+        if ((staffCountRes.rows[0]?.cnt ?? 0) >= tenantQuota.maxStaff) {
           throw {
             code: "P0001",
             message: `Kuota akun pegawai paket Anda (${tenantQuota.maxStaff} akun) telah tercapai. Hubungi Admin untuk upgrade.`,
           };
         }
 
+        // Cek ketat: tolak jika username/email sudah dipakai akun mana pun (usaha lain, cabang lain, cabang ini, maupun Owner)
+        const existingUser = await client.query<{
+          id: string;
+          full_name: string | null;
+          business_id: string | null;
+          outlet_name: string | null;
+          role: string | null;
+        }>(
+          `SELECT u.id, u.full_name, sm.business_id, o.name AS outlet_name, sm.role
+           FROM public.app_users u
+           LEFT JOIN public.staff_memberships sm ON sm.user_id = u.id
+           LEFT JOIN public.outlets o ON o.id = sm.outlet_id
+           WHERE LOWER(u.email) = $1
+           LIMIT 1`,
+          [loginEmail]
+        );
+        if (existingUser.rows[0]) {
+          const ex = existingUser.rows[0];
+          if (ex.business_id === session.businessId) {
+            const loc = ex.outlet_name ? `Cabang ${ex.outlet_name}` : ex.role === "owner" ? "Admin Utama" : "usaha ini";
+            throw {
+              code: "P0001",
+              message: `Username "${rawLogin}" sudah digunakan oleh ${ex.full_name || "akun lain"} (${loc}). Gunakan username yang berbeda.`,
+            };
+          }
+          throw {
+            code: "P0001",
+            message: `Username/Email "${rawLogin}" sudah terdaftar pada akun/usaha lain. Gunakan username yang berbeda.`,
+          };
+        }
+
         const uRes = await client.query<{ id: string; email: string; full_name: string }>(
           `INSERT INTO public.app_users (email, full_name, is_email_verified)
            VALUES ($1, $2, TRUE)
-           ON CONFLICT (email) DO UPDATE
-           SET full_name = EXCLUDED.full_name,
-               updated_at = NOW()
            RETURNING id, email, full_name`,
           [loginEmail, fullName]
         );

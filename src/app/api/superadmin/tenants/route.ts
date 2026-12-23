@@ -137,17 +137,34 @@ export async function POST(request: Request) {
       : null;
 
   try {
+    const reservedSuperUser = (process.env.SUPER_ADMIN_USERNAME ?? "superadmin").trim().toLowerCase();
+    if (rawUsername === reservedSuperUser || rawUsername === `${reservedSuperUser}@platform.lumapos.local`) {
+      return NextResponse.json(
+        { error: `Username "${rawUsername}" dicadangkan untuk Super Admin. Gunakan username lain.` },
+        { status: 409 }
+      );
+    }
+
+    const dupCheck = await dbQuery<{ id: string; full_name: string | null }>(
+      `SELECT id, full_name FROM public.app_users WHERE LOWER(email) = $1
+       UNION ALL
+       SELECT id, business_label AS full_name FROM public.platform_owner_whitelist WHERE LOWER(email) = $1
+       LIMIT 1`,
+      [normalizedEmail]
+    );
+    if (dupCheck.rows[0]) {
+      return NextResponse.json(
+        {
+          error: `Username "${rawUsername}" sudah digunakan oleh akun lain (${dupCheck.rows[0].full_name || "terdaftar"}). Gunakan username berbeda, atau edit/reset password pada daftar tenant.`,
+        },
+        { status: 409 }
+      );
+    }
+
     const userRes = await dbQuery<{ id: string; email: string }>(
       `INSERT INTO public.app_users
          (email, full_name, password_hash, must_change_password, failed_login_attempts, locked_until, is_email_verified)
        VALUES ($1, $2, crypt($3, gen_salt('bf', 10)), TRUE, 0, NULL, TRUE)
-       ON CONFLICT (email) DO UPDATE
-       SET full_name = EXCLUDED.full_name,
-           password_hash = EXCLUDED.password_hash,
-           must_change_password = TRUE,
-           failed_login_attempts = 0,
-           locked_until = NULL,
-           updated_at = NOW()
        RETURNING id, email`,
       [normalizedEmail, fullName, password]
     );
@@ -157,15 +174,6 @@ export async function POST(request: Request) {
       `INSERT INTO public.platform_owner_whitelist
          (user_id, email, business_label, status, max_outlets, max_staff, expires_at, notes, created_by_email)
        VALUES ($1, $2, $3, 'active', $4, $5, $6, $7, $8)
-       ON CONFLICT (email) DO UPDATE
-       SET user_id = EXCLUDED.user_id,
-           business_label = COALESCE(EXCLUDED.business_label, public.platform_owner_whitelist.business_label),
-           status = 'active',
-           max_outlets = EXCLUDED.max_outlets,
-           max_staff = EXCLUDED.max_staff,
-           expires_at = EXCLUDED.expires_at,
-           notes = COALESCE(EXCLUDED.notes, public.platform_owner_whitelist.notes),
-           updated_at = NOW()
        RETURNING *`,
       [
         userId,
