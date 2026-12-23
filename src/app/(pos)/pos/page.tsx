@@ -129,6 +129,7 @@ export default function PosCashierPage() {
   const [submittingPay, setSubmittingPay] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const [memberModalOpen, setMemberModalOpen] = useState(false);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [memberSearch, setMemberSearch] = useState("");
   const [quickMemberOpen, setQuickMemberOpen] = useState(false);
   const [newMemberName, setNewMemberName] = useState("");
@@ -1025,7 +1026,7 @@ export default function PosCashierPage() {
             </p>
           </div>
         ) : (
-          <div className="grid max-h-[52vh] flex-1 grid-cols-2 content-start gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3 md:max-h-none md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+          <div className="grid flex-1 grid-cols-2 content-start gap-2.5 overflow-y-auto pb-20 pr-1 sm:grid-cols-3 md:grid-cols-2 md:pb-0 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
             {filteredProducts.map((p) => {
               const isOut = p.trackInventory && p.qtyOnHand <= 0;
               const isLow = p.trackInventory && p.qtyOnHand > 0 && p.qtyOnHand <= p.reorderPoint;
@@ -1137,9 +1138,49 @@ export default function PosCashierPage() {
         )}
       </section>
 
-      {/* RIGHT PANE (35%): Frosted Cart Panel */}
-      <aside className="flex w-full flex-col justify-between bg-white/55 p-3.5 sm:p-4 md:w-[320px] lg:w-[375px] md:shrink-0 min-h-0">
+      {/* Mobile Sticky Bottom Checkout Bar (< md) */}
+      <div className="fixed inset-x-3 bottom-3 z-30 md:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileCartOpen(true)}
+          className="cta-pastel-gradient flex h-12 w-full items-center justify-between rounded-2xl px-4 text-xs font-bold shadow-shell"
+        >
+          <span className="inline-flex items-center gap-2">
+            <span className="flex h-6 min-w-[24px] items-center justify-center rounded-full bg-white/25 px-1.5 text-[11px] font-bold tabular-nums">
+              {items.reduce((sum, i) => sum + i.qty, 0)}
+            </span>
+            <span>Lihat Keranjang &amp; Bayar</span>
+          </span>
+          <span className="text-sm font-bold tabular-nums">{formatIDR(totals.netAmount)}</span>
+        </button>
+      </div>
+
+      {/* RIGHT PANE (35%): Frosted Cart Panel (Slide-up Sheet on Mobile < md) */}
+      <aside
+        className={`${
+          mobileCartOpen
+            ? "fixed inset-0 z-40 flex bg-white/95 backdrop-blur-md"
+            : "hidden md:flex"
+        } w-full flex-col justify-between p-3.5 sm:p-4 md:static md:z-auto md:w-[305px] md:shrink-0 md:bg-white/55 lg:w-[355px] xl:w-[380px] min-h-0`}
+      >
         <div className="flex flex-col min-h-0 flex-1">
+          {/* Mobile Cart Sheet Header */}
+          <div className="mb-3 flex items-center justify-between border-b border-pastel-lilac pb-2.5 md:hidden">
+            <div>
+              <p className="text-sm font-bold text-ink-primary">Keranjang Kasir</p>
+              <p className="text-[11px] text-ink-secondary tabular-nums">
+                {items.reduce((sum, i) => sum + i.qty, 0)} item • {formatIDR(totals.netAmount)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileCartOpen(false)}
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-pastel-lilac bg-white text-ink-secondary"
+              aria-label="Tutup keranjang"
+            >
+              <X className="h-4 w-4" strokeWidth={2} />
+            </button>
+          </div>
           {/* Segmented Order Type Control */}
           <div
             className="mb-3 grid rounded-control border border-pastel-lilac bg-white/75 p-1"

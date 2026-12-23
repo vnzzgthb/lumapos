@@ -113,12 +113,12 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
   return (
     <div
       data-performance-mode={performanceMode}
-      className="min-h-screen p-2.5 sm:p-4 lg:px-10 lg:py-5"
+      className="min-h-screen p-1.5 sm:p-3 lg:px-8 lg:py-4"
     >
       <SessionIdleGuard />
-      <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-1.5rem)] max-w-[1360px] flex-col overflow-hidden md:h-[calc(100vh-2rem)] md:flex-row lg:h-[calc(100vh-2.5rem)]">
-        <aside className="flex items-center justify-between gap-2 border-b border-white/70 bg-white/45 px-2.5 py-2 md:w-[64px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-b-0 md:border-r md:py-3">
-          <div className="flex items-center gap-2 overflow-x-auto md:flex-col md:gap-2 md:overflow-visible">
+      <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-0.75rem)] max-w-[1360px] flex-col overflow-hidden md:h-[calc(100vh-1.5rem)] md:flex-row lg:h-[calc(100vh-2rem)]">
+        <aside className="flex items-center justify-between gap-2 border-b border-white/70 bg-white/45 px-2 py-2 md:w-[64px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-b-0 md:border-r md:py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto md:flex-initial md:flex-col md:gap-2 md:overflow-visible">
             <Link
               href="/pos"
               title="LumaPOS Terminal Kasir"

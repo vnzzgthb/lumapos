@@ -241,14 +241,23 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
       </AnimatePresence>
 
       <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-3rem)] max-w-[1320px] flex-col overflow-hidden md:flex-row">
-        <aside className="flex w-full flex-col justify-between border-b border-white/70 bg-white/45 p-3.5 md:w-[198px] lg:w-[210px] md:shrink-0 md:border-b-0 md:border-r">
+        <aside className="flex w-full flex-col justify-between border-b border-white/70 bg-white/45 p-3 md:w-[196px] lg:w-[210px] md:shrink-0 md:border-b-0 md:border-r md:p-3.5">
           <div>
-            <Link href="/owner" className="mb-4 flex items-center gap-2 px-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-lilac text-accent-violet">
-                <Sparkles className="h-4 w-4" strokeWidth={1.75} />
-              </div>
-              <span className="text-base font-bold tracking-tight text-ink-primary">LumaPOS</span>
-            </Link>
+            <div className="mb-3 flex items-center justify-between gap-2 px-1 md:mb-4 md:px-2">
+              <Link href="/owner" className="flex items-center gap-2">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-lilac text-accent-violet">
+                  <Sparkles className="h-4 w-4" strokeWidth={1.75} />
+                </div>
+                <span className="text-base font-bold tracking-tight text-ink-primary">LumaPOS</span>
+              </Link>
+              <Link
+                href="/pos"
+                className="cta-pastel-gradient inline-flex h-8 items-center gap-1 rounded-full px-3 text-[11px] font-bold md:hidden"
+              >
+                <span>Kasir POS</span>
+                <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+              </Link>
+            </div>
 
             <nav className="flex gap-1 overflow-x-auto pb-1.5 md:flex-col md:overflow-visible md:pb-0">
               {OWNER_NAV_ITEMS.map((item) => {
