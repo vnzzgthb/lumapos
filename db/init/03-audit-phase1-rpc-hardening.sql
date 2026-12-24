@@ -548,7 +548,7 @@ BEGIN
     v_rounding_amt := 0.00;
   END IF;
 
-  -- 7b. Hitung Biaya Admin / MDR QRIS Manual yang Dibebankan ke Pelanggan (Opsi Surcharge)
+  -- 7b. Hitung Biaya Admin / MDR QRIS & EDC Manual yang Dibebankan ke Pelanggan (Opsi Surcharge)
   v_base_net_total := v_net_total;
   v_remaining_base := v_base_net_total;
   FOR v_pay IN SELECT * FROM jsonb_array_elements(p_payload->'payments') LOOP
@@ -710,7 +710,7 @@ BEGIN
   END IF;
   IF v_surcharge_amt > 0 THEN
     INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
-    VALUES (v_journal_id, v_biz_id, '4201', 0.00, v_surcharge_amt, 'Biaya Admin / MDR QRIS Pelanggan');
+    VALUES (v_journal_id, v_biz_id, '4201', 0.00, v_surcharge_amt, 'Biaya Admin / MDR QRIS / EDC Pelanggan');
   END IF;
 
   -- Jurnal Otomatis HPP & Persediaan
@@ -1149,7 +1149,13 @@ BEGIN
   RETURNING id INTO v_journal_id;
 
   -- Debit Retur Penjualan (4103), Pajak Keluaran (2102), & Service Charge (2103)
-  v_rev_void := GREATEST(0.00, v_order.net_amount - COALESCE(v_order.tax_amount, 0.00) - COALESCE(v_order.service_charge_amount, 0.00));
+  v_rev_void := GREATEST(
+    0.00,
+    v_order.net_amount
+      - COALESCE(v_order.tax_amount, 0.00)
+      - COALESCE(v_order.service_charge_amount, 0.00)
+      - COALESCE(v_order.payment_surcharge_amount, 0.00)
+  );
   IF v_rev_void > 0 THEN
     INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
     VALUES (v_journal_id, v_order.business_id, '4103', v_rev_void, 0.00);
@@ -1163,6 +1169,10 @@ BEGIN
   IF COALESCE(v_order.service_charge_amount, 0.00) > 0 THEN
     INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
     VALUES (v_journal_id, v_order.business_id, '2103', v_order.service_charge_amount, 0.00);
+  END IF;
+  IF COALESCE(v_order.payment_surcharge_amount, 0.00) > 0 THEN
+    INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+    VALUES (v_journal_id, v_order.business_id, '4201', v_order.payment_surcharge_amount, 0.00, 'Pembalikan Biaya Admin / MDR QRIS / EDC Void');
   END IF;
 
   -- Kredit sesuai metode pembayaran asli + kurangi saldo financial_accounts / batalkan kasbon

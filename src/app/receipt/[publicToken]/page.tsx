@@ -204,7 +204,7 @@ export default function PublicReceiptPage({
             )}
             {receipt.paymentSurcharge > 0 && (
               <div className="flex justify-between text-ink-secondary">
-                <span>Biaya Admin QRIS</span>
+                <span>Biaya Admin QRIS / EDC</span>
                 <span className="tabular-nums">{formatIDR(receipt.paymentSurcharge)}</span>
               </div>
             )}

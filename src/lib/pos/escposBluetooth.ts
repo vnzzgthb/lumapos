@@ -95,7 +95,7 @@ export function buildThermalTextLines(p: ThermalReceiptPayload): string[] {
   if (p.taxAmount > 0) lines.push(padRow("Pajak", formatAsciiIDR(p.taxAmount)));
   if (p.roundingAmount !== 0) lines.push(padRow("Pembulatan", formatAsciiIDR(p.roundingAmount)));
   if ((p.paymentSurchargeAmount ?? 0) > 0) {
-    lines.push(padRow("Admin QRIS", formatAsciiIDR(p.paymentSurchargeAmount ?? 0)));
+    lines.push(padRow("Admin QRIS/EDC", formatAsciiIDR(p.paymentSurchargeAmount ?? 0)));
   }
   lines.push(padRow("TOTAL", formatAsciiIDR(p.netAmount)));
   lines.push(padRow(`Bayar (${p.payLabel})`, formatAsciiIDR(p.paidAmount)));
@@ -134,7 +134,7 @@ export function buildWhatsappReceiptMessage(
     ...(p.taxAmount > 0 ? [`Pajak: ${formatIDR(p.taxAmount)}`] : []),
     ...(p.roundingAmount !== 0 ? [`Pembulatan: ${formatIDR(p.roundingAmount)}`] : []),
     ...((p.paymentSurchargeAmount ?? 0) > 0
-      ? [`Biaya Admin QRIS: ${formatIDR(p.paymentSurchargeAmount ?? 0)}`]
+      ? [`Biaya Admin QRIS / EDC: ${formatIDR(p.paymentSurchargeAmount ?? 0)}`]
       : []),
     `*TOTAL: ${formatIDR(p.netAmount)}*`,
     `Bayar (${p.payLabel}): ${formatIDR(p.paidAmount)}`,

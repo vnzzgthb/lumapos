@@ -308,8 +308,64 @@ test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PD
 
   assert.equal(sql01.includes("payment_surcharge_amount"), true, "01-schema wajib menyimpan payment_surcharge_amount");
   assert.equal(sql03.includes("payment_surcharge_amount"), true, "03-migration wajib menambah payment_surcharge_amount");
-  assert.equal(sql03.includes("Biaya Admin / MDR QRIS Pelanggan"), true, "Jurnal CoA 4201 biaya admin QRIS wajib tercatat seimbang");
+  assert.equal(sql03.includes("Biaya Admin / MDR QRIS / EDC Pelanggan"), true, "Jurnal CoA 4201 biaya admin QRIS/EDC wajib tercatat seimbang");
   assert.equal(posPage.includes("manualQrisMdrPct"), true, "Modal bayar POS wajib memiliki input manual persentase MDR QRIS");
   assert.equal(btEscPos.includes("Biaya Admin QRIS"), true, "Struk WA/Bluetooth wajib mencetak Biaya Admin QRIS");
   assert.equal(receiptPage.includes("Biaya Admin QRIS"), true, "Struk digital publik wajib menampilkan Biaya Admin QRIS");
+
+  // Custom MDR EDC memakai jalur surcharge yang sama dengan QRIS
+  assert.equal(posPage.includes("manualEdcMdrPct"), true, "Modal bayar POS wajib memiliki input manual persentase MDR EDC");
+  assert.equal(posPage.includes("activeEdcSurchargePct"), true, "Biaya admin EDC wajib dihitung dari persentase aktif");
+  assert.equal(posPage.includes("leg.surcharge_pct = surchargePct"), true, "Leg EDC wajib mengirim surcharge_pct ke RPC checkout");
+  assert.equal(sql03.includes("Biaya Admin / MDR QRIS / EDC Pelanggan"), true, "Jurnal 4201 wajib mencakup biaya admin EDC");
+  assert.equal(sql03.includes("v_pay_m NOT IN ('cash', 'kasbon')"), true, "Surcharge harus mengikuti aturan metode non-tunai termasuk bank_transfer/EDC");
+  assert.equal(sql03.includes("'4201', v_order.payment_surcharge_amount, 0.00"), true, "Void wajib membalik pendapatan biaya admin QRIS/EDC");
+});
+
+test("Custom MDR QRIS + EDC: pembulatan, batas persentase, split payment, dan jurnal seimbang", () => {
+  const normalizePct = (value) => {
+    if (!Number.isFinite(value)) return 0;
+    return new Decimal(Math.min(25, Math.max(0, value)))
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      .toNumber();
+  };
+  const surcharge = (base, pct) => {
+    if (base <= 0 || pct <= 0) return 0;
+    return new Decimal(base)
+      .times(new Decimal(pct).div(100))
+      .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+      .toNumber();
+  };
+
+  assert.equal(normalizePct(30), 25);
+  assert.equal(normalizePct(-2), 0);
+  assert.equal(normalizePct(0.129), 0.13);
+
+  const qrisBase = 40000;
+  const edcBase = 60000;
+  const qrisSurcharge = surcharge(qrisBase, normalizePct(1));
+  const edcSurcharge = surcharge(edcBase, normalizePct(2.5));
+  assert.equal(qrisSurcharge, 400);
+  assert.equal(edcSurcharge, 1500);
+
+  const totalSurcharge = new Decimal(qrisSurcharge).plus(edcSurcharge).toNumber();
+  const totalDue = new Decimal(qrisBase + edcBase).plus(totalSurcharge).toNumber();
+  assert.equal(totalSurcharge, 1900);
+  assert.equal(totalDue, 101900);
+  assert.equal(qrisBase + qrisSurcharge + edcBase + edcSurcharge, totalDue);
+
+  // Provider MDR dihitung dari nominal yang benar-benar dibayar pelanggan (termasuk surcharge).
+  const qrisFee = calculateMdrFee(qrisBase + qrisSurcharge, 0.7, 0);
+  const edcFee = calculateMdrFee(edcBase + edcSurcharge, 2, 0);
+  const cashIn = new Decimal(totalDue).minus(qrisFee).minus(edcFee).toNumber();
+  const debits = new Decimal(cashIn).plus(qrisFee).plus(edcFee).toNumber();
+  assert.equal(debits, totalDue, "Debit kas/settlement + beban MDR = total dibayar");
+  assert.equal(qrisBase + edcBase + totalSurcharge, totalDue, "Kredit penjualan + biaya admin = total dibayar");
+  assert.equal(surcharge(33333, 0.7), 233);
+  assert.equal(calculateMdrFee(33333, 0.7, 0), 233.33, "Beban MDR penyedia tetap 2 desimal dan terpisah dari surcharge pelanggan");
+
+  const root = process.cwd();
+  const sql01 = fs.readFileSync(path.join(root, "db/init/01-lumapos-schema.sql"), "utf8");
+  assert.equal(sql01.includes("Biaya Admin / MDR QRIS / EDC Pelanggan"), true);
+  assert.equal(sql01.includes("'4201', v_order.payment_surcharge_amount, 0.00"), true);
 });
