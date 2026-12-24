@@ -187,6 +187,16 @@ test("Keamanan Tahap 2 (middleware, PIN lock, change-password, superadmin DELETE
   );
   assert.equal(sa.includes("has_business"), true, "DELETE /api/superadmin/tenants wajib tolak tenant yang sudah punya usaha");
   assert.equal(rl.includes("net.isIP"), true, "extractClientIp wajib validasi format IP agar PG INET tidak crash");
+  assert.equal(
+    rl.includes('return "127.0.0.1";'),
+    false,
+    "extractClientIp dilarang pakai fallback bucket bersama 127.0.0.1 (anti-DoS lintas klien)"
+  );
+  assert.equal(
+    rl.includes("checkLoginRateLimit(ip: string | null)"),
+    true,
+    "Rate limiter wajib melewatkan IP null dan mengandalkan lockout per-akun DB"
+  );
 });
 
 test("Tahap 3 POS (anti bayar tunai kurang, pay_ar_installment, ESC/POS ASCII & drawer kick, cetak shift, KDS & struk)", () => {
@@ -305,6 +315,7 @@ test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PD
   const assistantUi = fs.readFileSync(path.join(root, "src/components/owner/OwnerAiAssistant.tsx"), "utf8");
   const geminiHelper = fs.readFileSync(path.join(root, "src/lib/ai/geminiHistory.ts"), "utf8");
   const superadminPage = fs.readFileSync(path.join(root, "src/app/(superadmin)/superadmin/page.tsx"), "utf8");
+  const financePage = fs.readFileSync(path.join(root, "src/app/(owner)/owner/finance/page.tsx"), "utf8");
 
   // C1: Backup skip GENERATED ALWAYS columns & per-row savepoint
   assert.equal(backupRoute.includes("is_generated = 'NEVER'"), true, "Backup restore wajib skip kolom GENERATED ALWAYS");
@@ -360,6 +371,18 @@ test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PD
   assert.equal(assistantUi.includes('m.id !== "welcome"'), true, "OwnerAiAssistant wajib tidak mengirim pesan welcome ke history Gemini");
   assert.equal(geminiHelper.includes('rawTurns[0].role !== "user"'), true, "buildGeminiContents wajib membuang turn model di awal");
   assert.equal(assistantRoute.includes("COUNT(*) OVER()::int AS total_count"), true, "Assistant audit wajib menghitung total asli via window function sebelum LIMIT 10");
+  assert.equal(
+    assistantRoute.includes("(err as Error).message.slice(0, 100)"),
+    false,
+    "Assistant wajib tidak mengembalikan raw error fetch ke klien (anti bocor URL/key)"
+  );
+  assert.equal(
+    financePage.includes('value="edc_settlement"') &&
+      financePage.includes('value="ojol_settlement"') &&
+      financePage.includes('value="ewallet"'),
+    true,
+    "Dropdown akun wajib menawarkan tipe EDC, Ojol, dan E-Wallet"
+  );
 
   // D12: Superadmin modal error visibility
   assert.equal(superadminPage.includes("tenantsQuery.isError"), true, "Superadmin wajib tampilkan banner error bila query gagal");

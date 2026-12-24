@@ -212,7 +212,9 @@ export default function OwnerFinancePage() {
   // Modal Tambah Akun & Aset Tetap (Live Mode)
   const [accModalOpen, setAccModalOpen] = useState(false);
   const [newAccName, setNewAccName] = useState("");
-  const [newAccType, setNewAccType] = useState<"bank" | "cash_drawer" | "cash_vault" | "qris_settlement">("bank");
+  const [newAccType, setNewAccType] = useState<
+    "bank" | "cash_drawer" | "cash_vault" | "qris_settlement" | "edc_settlement" | "ojol_settlement" | "ewallet"
+  >("bank");
   const [newAccNumber, setNewAccNumber] = useState("");
   const [newAccOpening, setNewAccOpening] = useState(0);
   const [newAccMdrPct, setNewAccMdrPct] = useState(0);
@@ -1203,6 +1205,9 @@ export default function OwnerFinancePage() {
                 <option value="cash_drawer">Kas Laci Cabang (CoA 1101)</option>
                 <option value="cash_vault">Kas Brankas Pusat (CoA 1102)</option>
                 <option value="qris_settlement">Settlement QRIS / Ojol (CoA 1104)</option>
+                <option value="edc_settlement">Settlement EDC / Kartu Debit-Kredit (CoA 1104)</option>
+                <option value="ojol_settlement">Settlement Ojol / Delivery (CoA 1104)</option>
+                <option value="ewallet">Dompet Digital / E-Wallet (CoA 1104)</option>
               </select>
               {newAccType !== "cash_drawer" && newAccType !== "cash_vault" && (
                 <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-pastel-lilac bg-pastel-lilac/25 p-2.5">

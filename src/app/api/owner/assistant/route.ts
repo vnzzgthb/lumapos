@@ -242,8 +242,9 @@ async function askGeminiWithAudit(
         .trim();
       if (text) return { text, status: 200 };
       return { text: null, status: 200, reason: `Gemini (${model}) mengembalikan respons kosong` };
-    } catch (err) {
-      return { text: null, status: 0, reason: `Gemini (${model}): ${(err as Error).message.slice(0, 100)}` };
+    } catch {
+      // Jangan kembalikan raw error ke klien: pesan fetch bisa memuat URL/konteks internal.
+      return { text: null, status: 0, reason: `Gemini (${model}): koneksi ke penyedia AI gagal` };
     } finally {
       clearTimeout(timer);
     }

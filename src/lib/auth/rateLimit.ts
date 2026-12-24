@@ -29,7 +29,7 @@ function normalizeValidIp(raw: string | null | undefined): string | null {
   return net.isIP(candidate) ? candidate : null;
 }
 
-export function extractClientIp(request: Request): string {
+export function extractClientIp(request: Request): string | null {
   // Prioritaskan header proxy tepercaya (Cloudflare / Traefik X-Real-Ip),
   // lalu ambil entri paling kanan yang valid di X-Forwarded-For (anti spoofing kiri & anti crash INET)
   const cfIp = normalizeValidIp(request.headers.get("cf-connecting-ip"));
@@ -46,13 +46,18 @@ export function extractClientIp(request: Request): string {
       if (valid) return valid;
     }
   }
-  return "127.0.0.1";
+  // Tanpa header proxy valid, jangan memakai bucket bersama "127.0.0.1" (anti-DoS lintas klien).
+  // Rate limiter melewatkan IP null; perlindungan brute-force tetap oleh lockout per-akun di DB.
+  return null;
 }
 
-export function checkLoginRateLimit(ip: string): {
+export function checkLoginRateLimit(ip: string | null): {
   allowed: boolean;
   retryAfterSec: number;
 } {
+  if (!ip) {
+    return { allowed: true, retryAfterSec: 0 };
+  }
   const now = Date.now();
   if (ipBuckets.size > 5000) {
     for (const [key, b] of ipBuckets.entries()) {
