@@ -309,6 +309,31 @@ test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PD
   // C1: Backup skip GENERATED ALWAYS columns & per-row savepoint
   assert.equal(backupRoute.includes("is_generated = 'NEVER'"), true, "Backup restore wajib skip kolom GENERATED ALWAYS");
   assert.equal(backupRoute.includes("SAVEPOINT sp_backup_row"), true, "Backup restore wajib punya SAVEPOINT per-row anti-23503");
+  assert.equal(
+    backupRoute.includes('"order_financial_metrics"'),
+    true,
+    "Backup wajib menyertakan order_financial_metrics agar COGS/MDR/laba tidak hilang saat restore"
+  );
+  assert.equal(
+    backupRoute.includes('"ap_ar_ledgers"'),
+    true,
+    "Backup wajib menyertakan ap_ar_ledgers agar kasbon/hutang-piutang tidak desync saat restore"
+  );
+  assert.equal(
+    backupRoute.includes('"inventory_batches"'),
+    true,
+    "Backup wajib menyertakan inventory_batches agar lapisan FIFO tetap utuh saat restore"
+  );
+  assert.equal(
+    backupRoute.includes('"refunds_voids"') && backupRoute.includes('"approval_requests"'),
+    true,
+    "Backup wajib menyertakan riwayat void & antrean approval"
+  );
+  assert.equal(
+    backupRoute.includes('"shift_cash_logs"'),
+    true,
+    "Backup wajib menyertakan log kas masuk/keluar shift"
+  );
 
   // C5: Ekspor CSV formula injection, XML valid pada sel kosong, skipAutoTotal
   assert.equal(exporter.includes("sanitizeCsvCell"), true, "CSV exporter wajib menetralisasi formula injection");
