@@ -938,12 +938,7 @@ export default function PosCashierPage() {
   );
   const qrisMdrRate = Number(qrisAccount?.mdr_rate_pct ?? 0);
   const qrisMdrMin = Number(qrisAccount?.mdr_min_amount ?? 0);
-  const qrisButtonLabel =
-    qrisMdrRate > 0
-      ? qrisMdrMin > 0
-        ? `QRIS (MDR ${qrisMdrRate}% >${Math.round(qrisMdrMin / 1000)}rb)`
-        : `QRIS (MDR ${qrisMdrRate}%)`
-      : "QRIS (MDR 0%)";
+  const qrisButtonLabel = "QRIS";
 
   const computeMdrPreview = (amount: number, ratePct: number, minAmount: number) => {
     const amt = new Decimal(Math.max(0, amount));
@@ -2893,7 +2888,7 @@ export default function PosCashierPage() {
                                     : "border-pastel-lilac bg-white text-ink-secondary hover:bg-pastel-lilac/40"
                                 }`}
                               >
-                                {rate === 0 ? "0% (Gratis)" : `${rate}%`}
+                                {rate === 0 ? "0%" : `${rate}%`}
                               </button>
                             );
                           })}
@@ -2915,12 +2910,10 @@ export default function PosCashierPage() {
                           </span>
                           <strong
                             className={`tabular-nums ${
-                              qrisSurchargeAmount > 0 ? "text-accent-violet" : "text-semantic-up"
+                              qrisSurchargeAmount > 0 ? "text-accent-violet" : "text-ink-secondary"
                             }`}
                           >
-                            {qrisSurchargeAmount > 0
-                              ? `+ ${formatIDR(qrisSurchargeAmount)}`
-                              : "Rp 0 (Gratis)"}
+                            {qrisSurchargeAmount > 0 ? `+ ${formatIDR(qrisSurchargeAmount)}` : "Rp 0"}
                           </strong>
                         </div>
                         <div className="mt-1 flex items-center justify-between border-t border-pastel-lavender/50 pt-1">
