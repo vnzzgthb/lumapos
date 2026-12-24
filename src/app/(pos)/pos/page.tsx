@@ -2513,10 +2513,10 @@ export default function PosCashierPage() {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="glass-app-shell w-full max-w-md p-6 sm:p-7"
+              className="glass-app-shell flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden"
             >
               {checkoutSuccess ? (
-                <div className="py-3 text-center">
+                <div className="overflow-y-auto p-6 text-center sm:p-7">
                   <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-semantic-upBg text-semantic-up">
                     <motion.div
                       initial={{ scale: 0.6, opacity: 0 }}
@@ -2594,7 +2594,7 @@ export default function PosCashierPage() {
                 </div>
               ) : (
                 <>
-                  <div className="mb-5 flex items-center justify-between">
+                  <div className="flex shrink-0 items-center justify-between border-b border-pastel-lilac/70 px-5 pt-5 pb-3.5 sm:px-6 sm:pt-6">
                     <div>
                       <h2 className="text-lg font-bold text-ink-primary">Pembayaran</h2>
                       <p className="text-xs text-ink-secondary">
@@ -2617,6 +2617,7 @@ export default function PosCashierPage() {
                     </button>
                   </div>
 
+                  <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 sm:px-6">
                   {/* Pilihan Meja Kosong & Info Tamu Dine-In langsung di Menu Bayar */}
                   {orderType === "dine_in" && (
                     <div className="mb-4 space-y-2 rounded-2xl border border-pastel-lavender/70 bg-pastel-lilac/35 p-3">
@@ -2950,7 +2951,7 @@ export default function PosCashierPage() {
                           <img
                             src={lumaposApi.getUploadUrl(ops.outlet.qris_image_path)}
                             alt="QRIS Statis Toko"
-                            className="mx-auto mt-3 max-h-56 rounded-xl border border-pastel-lilac bg-white object-contain p-1.5"
+                            className="mx-auto mt-2.5 max-h-44 rounded-xl border border-pastel-lilac bg-white object-contain p-1.5"
                           />
                           <p className="mt-2 text-[11px] text-ink-muted">
                             Pastikan notifikasi masuk sesuai nominal sebelum menekan konfirmasi.
@@ -2967,7 +2968,7 @@ export default function PosCashierPage() {
                   )}
 
                   {(payMethod === "bank_transfer" || (splitEnabled && splitMethod2 === "bank_transfer")) && (
-                    <div className="mb-5 rounded-tile border border-pastel-lilac bg-white/85 p-3.5 text-xs text-ink-secondary">
+                    <div className="mb-2 rounded-tile border border-pastel-lilac bg-white/85 p-3.5 text-xs text-ink-secondary">
                       <p className="font-bold text-ink-primary">Mode Transfer Bank / Mesin EDC</p>
                       <p className="mt-1">
                         Gesek kartu di mesin EDC toko atau cek mutasi m-Banking sebesar{" "}
@@ -2992,11 +2993,13 @@ export default function PosCashierPage() {
                       )}
                     </div>
                   )}
+                  </div>
 
+                  <div className="shrink-0 border-t border-pastel-lilac/70 bg-white/80 px-5 py-3.5 sm:px-6">
                   {payError && (
                     <div
                       role="alert"
-                      className="mb-4 flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
+                      className="mb-3 flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-xs font-medium text-semantic-down"
                     >
                       <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
                       <span>{payError}</span>
@@ -3018,6 +3021,7 @@ export default function PosCashierPage() {
                     </span>
                     <ArrowRight className="h-4 w-4" strokeWidth={2} />
                   </motion.button>
+                  </div>
                 </>
               )}
             </motion.div>
