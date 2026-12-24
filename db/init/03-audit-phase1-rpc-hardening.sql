@@ -82,6 +82,10 @@ BEGIN
     WHERE p.business_id = p_business_id
       AND p.is_active = TRUE
       AND p.is_sellable = TRUE
+      AND (
+        COALESCE(jsonb_array_length(p.outlet_overrides->'allowed_outlet_ids'), 0) = 0
+        OR (p.outlet_overrides->'allowed_outlet_ids') ? (p_outlet_id::text)
+      )
       AND COALESCE((p.outlet_overrides->p_outlet_id::TEXT->>'is_available')::BOOLEAN, TRUE) = TRUE
   );
 END;

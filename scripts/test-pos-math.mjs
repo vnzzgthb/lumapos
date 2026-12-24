@@ -162,6 +162,15 @@ test("SQL Tahap 1 (01, 02, 03) bebas regresi bypass diskon, overload ambigu, dan
   assert.equal(s3.includes("v_credit_coa := v_fin_acc.coa_code;"), true);
   assert.equal(s3.includes("'ojol_price', COALESCE(pv.ojol_price, pv.sell_price)"), true);
   assert.equal(s3.includes("trg_notify_customers"), true);
+  // get_pos_catalog wajib menghormati allowed_outlet_ids agar ketersediaan cabang konsisten dengan checkout
+  for (const [name, content] of [["01", s1], ["03", s3]]) {
+    assert.equal(
+      content.includes("COALESCE(jsonb_array_length(p.outlet_overrides->'allowed_outlet_ids'), 0) = 0") &&
+        content.includes("(p.outlet_overrides->'allowed_outlet_ids') ? (p_outlet_id::text)"),
+      true,
+      `${name} get_pos_catalog wajib filter produk by allowed_outlet_ids`
+    );
+  }
 });
 
 test("Keamanan Tahap 2 (middleware, PIN lock, change-password, superadmin DELETE, rateLimit)", () => {
