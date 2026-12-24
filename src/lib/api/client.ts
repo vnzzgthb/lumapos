@@ -269,6 +269,7 @@ export const lumaposApi = {
       tax_amount: number | string;
       service_charge_amount: number | string;
       rounding_amount: number | string;
+      payment_surcharge_amount?: number | string;
       net_amount: number | string;
       paid_amount: number | string;
       change_amount: number | string;

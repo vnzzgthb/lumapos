@@ -7,6 +7,9 @@
 
 BEGIN;
 
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS payment_surcharge_amount NUMERIC(18,2) NOT NULL DEFAULT 0.00;
+
 -- 1. Hapus overload 3-argumen get_financial_statements agar tidak ambigu
 DROP FUNCTION IF EXISTS public.get_financial_statements(UUID, DATE, DATE);
 
@@ -138,6 +141,9 @@ DECLARE
   v_pre_round NUMERIC(18,2) := 0.00;
   v_rounding_amt NUMERIC(18,2) := 0.00;
   v_net_total NUMERIC(18,2) := 0.00;
+  v_base_net_total NUMERIC(18,2) := 0.00;
+  v_surcharge_amt NUMERIC(18,2) := 0.00;
+  v_remaining_base NUMERIC(18,2) := 0.00;
   v_total_cogs NUMERIC(18,2) := 0.00;
   v_total_mdr NUMERIC(18,2) := 0.00;
   v_total_paid NUMERIC(18,2) := 0.00;
@@ -174,6 +180,7 @@ BEGIN
       'tax_amount', v_existing.tax_amount,
       'service_charge_amount', v_existing.service_charge_amount,
       'rounding_amount', v_existing.rounding_amount,
+      'payment_surcharge_amount', COALESCE(v_existing.payment_surcharge_amount, 0.00),
       'net_amount', v_existing.net_amount,
       'paid_amount', v_existing.paid_amount,
       'change_amount', v_existing.change_amount,
@@ -541,6 +548,30 @@ BEGIN
     v_rounding_amt := 0.00;
   END IF;
 
+  -- 7b. Hitung Biaya Admin / MDR QRIS Manual yang Dibebankan ke Pelanggan (Opsi Surcharge)
+  v_base_net_total := v_net_total;
+  v_remaining_base := v_base_net_total;
+  FOR v_pay IN SELECT * FROM jsonb_array_elements(p_payload->'payments') LOOP
+    DECLARE
+      v_pay_m TEXT := COALESCE(v_pay->>'method', '');
+      v_sur_pct NUMERIC(6,2) := COALESCE(NULLIF(v_pay->>'surcharge_pct', '')::NUMERIC(6,2), 0.00);
+      v_leg_base NUMERIC(18,2);
+    BEGIN
+      IF v_sur_pct < 0.00 OR v_sur_pct > 25.00 THEN
+        RAISE EXCEPTION 'Persentase biaya admin/MDR harus antara 0%% hingga 25%%.';
+      END IF;
+      IF v_sur_pct > 0.00 AND v_pay_m NOT IN ('cash', 'kasbon') AND v_remaining_base > 0.00 THEN
+        v_leg_base := LEAST(
+          v_remaining_base,
+          GREATEST(0.00, COALESCE(NULLIF(v_pay->>'base_amount', '')::NUMERIC(18,2), v_remaining_base))
+        );
+        v_surcharge_amt := v_surcharge_amt + ROUND(v_leg_base * (v_sur_pct / 100.0), 0);
+        v_remaining_base := GREATEST(0.00, v_remaining_base - v_leg_base);
+      END IF;
+    END;
+  END LOOP;
+  v_net_total := v_base_net_total + v_surcharge_amt;
+
   -- 8. Proses Split Payments, MDR, Kasbon AR & Jurnal Akuntansi Otomatis
   INSERT INTO public.journal_entries (business_id, outlet_id, reference_type, reference_id, description, created_by)
   VALUES (v_biz_id, v_outlet_id, 'pos_order', v_order_id, format('Penjualan POS %s', v_invoice_no), public.current_app_user_id())
@@ -677,6 +708,10 @@ BEGIN
     INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit)
     VALUES (v_journal_id, v_biz_id, '2102', 0.00, v_tax_amt);
   END IF;
+  IF v_surcharge_amt > 0 THEN
+    INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+    VALUES (v_journal_id, v_biz_id, '4201', 0.00, v_surcharge_amt, 'Biaya Admin / MDR QRIS Pelanggan');
+  END IF;
 
   -- Jurnal Otomatis HPP & Persediaan
   IF v_total_cogs > 0 THEN
@@ -697,6 +732,7 @@ BEGIN
       tax_amount = v_tax_amt,
       service_charge_amount = v_service_amt,
       rounding_amount = v_rounding_amt,
+      payment_surcharge_amount = v_surcharge_amt,
       net_amount = v_net_total,
       paid_amount = v_total_paid,
       change_amount = v_change_amt
@@ -741,6 +777,7 @@ BEGIN
     'tax_amount', v_tax_amt,
     'service_charge_amount', v_service_amt,
     'rounding_amount', v_rounding_amt,
+    'payment_surcharge_amount', v_surcharge_amt,
     'net_amount', v_net_total,
     'paid_amount', v_total_paid,
     'change_amount', v_change_amt,
@@ -2210,5 +2247,36 @@ BEGIN
   );
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+CREATE OR REPLACE FUNCTION public.get_public_receipt(p_token TEXT)
+RETURNS JSONB AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+BEGIN
+  SELECT * INTO v_order FROM public.orders WHERE public_receipt_token = p_token;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'invoice_number', v_order.invoice_number,
+    'created_at', v_order.created_at,
+    'order_type', v_order.order_type,
+    'gross_amount', v_order.gross_amount,
+    'discount_amount', v_order.discount_amount,
+    'tax_amount', v_order.tax_amount,
+    'service_charge_amount', v_order.service_charge_amount,
+    'rounding_amount', v_order.rounding_amount,
+    'payment_surcharge_amount', COALESCE(v_order.payment_surcharge_amount, 0.00),
+    'net_amount', v_order.net_amount,
+    'paid_amount', v_order.paid_amount,
+    'change_amount', v_order.change_amount,
+    'status', v_order.status,
+    'outlet', (SELECT jsonb_build_object('name', name, 'address', address, 'phone', phone, 'footer', receipt_footer, 'google_review_url', google_review_url) FROM public.outlets WHERE id = v_order.outlet_id),
+    'items', (SELECT jsonb_agg(jsonb_build_object('name', product_name_snapshot, 'variant', variant_name_snapshot, 'qty', qty, 'unit_price', unit_price, 'line_total', line_total)) FROM public.order_items WHERE order_id = v_order.id),
+    'payments', (SELECT jsonb_agg(jsonb_build_object('method', method, 'amount', amount)) FROM public.order_payments WHERE order_id = v_order.id)
+  );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
 
 COMMIT;

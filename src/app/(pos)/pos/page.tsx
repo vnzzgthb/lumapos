@@ -172,6 +172,8 @@ export default function PosCashierPage() {
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [splitMethod2, setSplitMethod2] = useState<"cash" | "qris" | "bank_transfer">("qris");
   const [splitAmount1, setSplitAmount1] = useState<number>(0);
+  const [manualQrisMdrPct, setManualQrisMdrPct] = useState<number>(0);
+  const [qrisMdrTouched, setQrisMdrTouched] = useState<boolean>(false);
   const [cashTendered, setCashTendered] = useState<number>(0);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [btPrinting, setBtPrinting] = useState(false);
@@ -204,6 +206,7 @@ export default function PosCashierPage() {
     serviceChargeAmount: number;
     taxAmount: number;
     roundingAmount: number;
+    paymentSurchargeAmount: number;
     payMethod: string;
     payLabel: string;
     orderType: string;
@@ -951,7 +954,7 @@ export default function PosCashierPage() {
     return { fee: fee.toNumber(), netSettle: amt.minus(fee).toNumber(), isFreeByThreshold: false };
   };
 
-  const qrisPayAmount = splitEnabled
+  const qrisBaseAmount = splitEnabled
     ? payMethod === "qris"
       ? splitAmount1
       : splitMethod2 === "qris"
@@ -960,7 +963,30 @@ export default function PosCashierPage() {
     : payMethod === "qris"
     ? totals.netAmount
     : 0;
+
+  // Opsi 2: Biaya Admin / MDR QRIS manual dibebankan ke pelanggan (default mengikuti aturan rekening QRIS)
+  const defaultQrisSurchargePct =
+    qrisMdrRate > 0 && qrisBaseAmount > qrisMdrMin ? qrisMdrRate : 0;
+  const activeQrisSurchargePct = qrisMdrTouched
+    ? Math.min(25, Math.max(0, Number.isFinite(manualQrisMdrPct) ? manualQrisMdrPct : 0))
+    : defaultQrisSurchargePct;
+  const qrisSurchargeAmount =
+    qrisBaseAmount > 0 && activeQrisSurchargePct > 0
+      ? new Decimal(qrisBaseAmount)
+          .times(new Decimal(activeQrisSurchargePct).div(100))
+          .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+          .toNumber()
+      : 0;
+  const qrisPayAmount = new Decimal(qrisBaseAmount).plus(qrisSurchargeAmount).toNumber();
+  const grandTotalDue = new Decimal(totals.netAmount).plus(qrisSurchargeAmount).toNumber();
   const qrisMdrPreview = computeMdrPreview(qrisPayAmount, qrisMdrRate, qrisMdrMin);
+  const qrisPresetRates = useMemo(() => {
+    const base = [0, 0.3, 0.7, 1];
+    if (qrisMdrRate > 0 && !base.includes(qrisMdrRate)) {
+      base.push(qrisMdrRate);
+    }
+    return base.sort((a, b) => a - b);
+  }, [qrisMdrRate]);
 
   const bankMdrRate = Number(bankAccount?.mdr_rate_pct ?? 0);
   const bankMdrMin = Number(bankAccount?.mdr_min_amount ?? 0);
@@ -1040,13 +1066,13 @@ export default function PosCashierPage() {
       ? Decimal.max(0, new Decimal(totals.netAmount).minus(splitAmount1)).toNumber()
       : 0;
     const paid = splitEnabled
-      ? totals.netAmount
+      ? grandTotalDue
       : payMethod === "cash"
       ? cashTendered
-      : totals.netAmount;
+      : grandTotalDue;
     const change = splitEnabled
       ? 0
-      : Math.max(0, new Decimal(paid).minus(totals.netAmount).toNumber());
+      : Math.max(0, new Decimal(paid).minus(grandTotalDue).toNumber());
     const activePayLabel = splitEnabled
       ? `${methodLabel(payMethod)} + ${methodLabel(splitMethod2)}`
       : methodLabel(payMethod);
@@ -1101,12 +1127,13 @@ export default function PosCashierPage() {
         invoice: invoiceNo,
         change,
         paid,
-        netAmount: totals.netAmount,
+        netAmount: grandTotalDue,
         grossAmount: totals.grossAmount,
         discountAmount: totals.discountAmount,
         serviceChargeAmount: totals.serviceChargeAmount,
         taxAmount: totals.taxAmount,
         roundingAmount: totals.roundingAmount,
+        paymentSurchargeAmount: qrisSurchargeAmount,
         payMethod,
         payLabel: activePayLabel,
         orderType,
@@ -1120,6 +1147,8 @@ export default function PosCashierPage() {
       setCashTendered(0);
       setSplitEnabled(false);
       setSplitAmount1(0);
+      setQrisMdrTouched(false);
+      setManualQrisMdrPct(0);
       return;
     }
 
@@ -1143,26 +1172,37 @@ export default function PosCashierPage() {
           : false
       )?.id ?? null;
 
+    const buildLeg = (method: "cash" | "qris" | "bank_transfer" | "kasbon", baseAmt: number, actualAmt: number) => {
+      const leg: Record<string, unknown> = {
+        method,
+        amount: actualAmt,
+        financial_account_id: resolveAccountId(method),
+      };
+      if (method === "qris" && activeQrisSurchargePct > 0 && baseAmt > 0) {
+        leg.base_amount = baseAmt;
+        leg.surcharge_pct = activeQrisSurchargePct;
+      }
+      return leg;
+    };
+
     const paymentLegs = splitEnabled
       ? [
-          {
-            method: payMethod,
-            amount: splitAmount1,
-            financial_account_id: resolveAccountId(payMethod),
-          },
-          {
-            method: splitMethod2,
-            amount: splitAmount2,
-            financial_account_id: resolveAccountId(splitMethod2),
-          },
+          buildLeg(
+            payMethod,
+            splitAmount1,
+            payMethod === "qris"
+              ? new Decimal(splitAmount1).plus(qrisSurchargeAmount).toNumber()
+              : splitAmount1
+          ),
+          buildLeg(
+            splitMethod2,
+            splitAmount2,
+            splitMethod2 === "qris"
+              ? new Decimal(splitAmount2).plus(qrisSurchargeAmount).toNumber()
+              : splitAmount2
+          ),
         ]
-      : [
-          {
-            method: payMethod,
-            amount: paid,
-            financial_account_id: resolveAccountId(payMethod),
-          },
-        ];
+      : [buildLeg(payMethod, totals.netAmount, paid)];
 
     const localCreatedAt = new Date().toISOString();
     const rpcPayload: Record<string, unknown> = {
@@ -1203,7 +1243,7 @@ export default function PosCashierPage() {
         shift_id: liveShift.id,
         payload: rpcPayload,
         local_invoice_ref: localRef,
-        net_amount: totals.netAmount,
+        net_amount: grandTotalDue,
         sync_status: "pending",
         retry_count: 0,
         local_created_at: localCreatedAt,
@@ -1213,12 +1253,13 @@ export default function PosCashierPage() {
         invoice: localRef,
         change,
         paid,
-        netAmount: totals.netAmount,
+        netAmount: grandTotalDue,
         grossAmount: totals.grossAmount,
         discountAmount: totals.discountAmount,
         serviceChargeAmount: totals.serviceChargeAmount,
         taxAmount: totals.taxAmount,
         roundingAmount: totals.roundingAmount,
+        paymentSurchargeAmount: qrisSurchargeAmount,
         payMethod,
         payLabel: activePayLabel,
         orderType,
@@ -1232,6 +1273,8 @@ export default function PosCashierPage() {
       setCashTendered(0);
       setSplitEnabled(false);
       setSplitAmount1(0);
+      setQrisMdrTouched(false);
+      setManualQrisMdrPct(0);
     };
 
     setSubmittingPay(true);
@@ -1249,6 +1292,7 @@ export default function PosCashierPage() {
         service_charge_amount?: number | string;
         tax_amount?: number | string;
         rounding_amount?: number | string;
+        payment_surcharge_amount?: number | string;
         net_amount?: number | string;
         paid_amount?: number | string;
         change_amount?: number | string;
@@ -1259,12 +1303,13 @@ export default function PosCashierPage() {
         publicToken: res.public_receipt_token,
         change: Number(res.change_amount ?? change),
         paid: Number(res.paid_amount ?? paid),
-        netAmount: Number(res.net_amount ?? totals.netAmount),
+        netAmount: Number(res.net_amount ?? grandTotalDue),
         grossAmount: Number(res.gross_amount ?? totals.grossAmount),
         discountAmount: Number(res.discount_amount ?? totals.discountAmount),
         serviceChargeAmount: Number(res.service_charge_amount ?? totals.serviceChargeAmount),
         taxAmount: Number(res.tax_amount ?? totals.taxAmount),
         roundingAmount: Number(res.rounding_amount ?? totals.roundingAmount),
+        paymentSurchargeAmount: Number(res.payment_surcharge_amount ?? qrisSurchargeAmount),
         payMethod,
         payLabel: activePayLabel,
         orderType,
@@ -1278,6 +1323,8 @@ export default function PosCashierPage() {
       setCashTendered(0);
       setSplitEnabled(false);
       setSplitAmount1(0);
+      setQrisMdrTouched(false);
+      setManualQrisMdrPct(0);
       invalidatePos();
     } catch (err) {
       if (!navigator.onLine || err instanceof TypeError) {
@@ -1306,6 +1353,7 @@ export default function PosCashierPage() {
       serviceChargeAmount: checkoutSuccess.serviceChargeAmount,
       taxAmount: checkoutSuccess.taxAmount,
       roundingAmount: checkoutSuccess.roundingAmount,
+      paymentSurchargeAmount: checkoutSuccess.paymentSurchargeAmount,
       netAmount: checkoutSuccess.netAmount,
       paidAmount: checkoutSuccess.paid,
       changeAmount: checkoutSuccess.change,
@@ -1389,6 +1437,7 @@ export default function PosCashierPage() {
         ${checkoutSuccess.serviceChargeAmount > 0 ? `<tr><td>Service</td><td style="text-align:right;">${formatIDR(checkoutSuccess.serviceChargeAmount)}</td></tr>` : ""}
         ${checkoutSuccess.taxAmount > 0 ? `<tr><td>Pajak</td><td style="text-align:right;">${formatIDR(checkoutSuccess.taxAmount)}</td></tr>` : ""}
         ${checkoutSuccess.roundingAmount !== 0 ? `<tr><td>Pembulatan</td><td style="text-align:right;">${formatIDR(checkoutSuccess.roundingAmount)}</td></tr>` : ""}
+        ${checkoutSuccess.paymentSurchargeAmount > 0 ? `<tr><td>Biaya Admin QRIS</td><td style="text-align:right;">${formatIDR(checkoutSuccess.paymentSurchargeAmount)}</td></tr>` : ""}
         <tr style="font-weight:bold;font-size:12px;"><td style="padding-top:4px;">TOTAL</td><td style="text-align:right;padding-top:4px;">${formatIDR(checkoutSuccess.netAmount)}</td></tr>
         <tr><td>Bayar (${esc(payLabel)})</td><td style="text-align:right;">${formatIDR(checkoutSuccess.paid)}</td></tr>
         <tr><td>Kembalian</td><td style="text-align:right;">${formatIDR(checkoutSuccess.change)}</td></tr>
@@ -2556,8 +2605,13 @@ export default function PosCashierPage() {
                       <p className="text-xs text-ink-secondary">
                         Total tagihan:{" "}
                         <strong className="text-ink-primary tabular-nums">
-                          {formatIDR(totals.netAmount)}
+                          {formatIDR(grandTotalDue)}
                         </strong>
+                        {qrisSurchargeAmount > 0 && (
+                          <span className="ml-1.5 rounded-full bg-pastel-lilac px-2 py-0.5 text-[10px] font-bold text-accent-violet tabular-nums">
+                            +Admin QRIS {formatIDR(qrisSurchargeAmount)}
+                          </span>
+                        )}
                       </p>
                     </div>
                     <button
@@ -2802,38 +2856,94 @@ export default function PosCashierPage() {
 
                   {(payMethod === "qris" || (splitEnabled && splitMethod2 === "qris")) && (
                     <div className="mb-5 rounded-tile border border-pastel-lilac bg-white/85 p-4 text-center">
+                      {/* Input Manual Persentase MDR / Biaya Admin QRIS (Dibebankan ke Pelanggan) */}
+                      <div className="mb-3 rounded-xl border border-pastel-lavender/70 bg-white px-3 py-2.5 text-left">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] font-bold text-ink-primary">
+                            Biaya Admin / MDR QRIS (%)
+                          </label>
+                          <div className="flex items-center gap-1">
+                            <NumericInput
+                              allowDecimal
+                              value={activeQrisSurchargePct}
+                              onChange={(v) => {
+                                setQrisMdrTouched(true);
+                                setManualQrisMdrPct(Math.min(25, Math.max(0, v)));
+                              }}
+                              placeholder="0"
+                              className="h-8 w-20 rounded-lg border border-pastel-lavender bg-white px-2 text-right text-xs font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
+                            />
+                            <span className="text-xs font-bold text-ink-secondary">%</span>
+                          </div>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {qrisPresetRates.map((rate) => {
+                            const selected = Math.abs(activeQrisSurchargePct - rate) < 0.001;
+                            return (
+                              <button
+                                key={`mdr-preset-${rate}`}
+                                type="button"
+                                onClick={() => {
+                                  setQrisMdrTouched(true);
+                                  setManualQrisMdrPct(rate);
+                                }}
+                                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold tabular-nums transition ${
+                                  selected
+                                    ? "border-accent-violet bg-pastel-lilac text-accent-violet"
+                                    : "border-pastel-lilac bg-white text-ink-secondary hover:bg-pastel-lilac/40"
+                                }`}
+                              >
+                                {rate === 0 ? "0% (Gratis)" : `${rate}%`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
                       <div className="mb-3 rounded-xl border border-pastel-lavender/60 bg-pastel-lilac/35 px-3 py-2 text-left text-[11px]">
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-ink-secondary">
-                            Nominal QRIS ({qrisAccount?.name || "QRIS"})
+                            Tagihan Belanja ({qrisAccount?.name || "QRIS"})
                           </span>
                           <strong className="text-ink-primary tabular-nums">
-                            {formatIDR(qrisPayAmount)}
+                            {formatIDR(qrisBaseAmount)}
                           </strong>
                         </div>
                         <div className="mt-1 flex items-center justify-between">
                           <span className="text-ink-secondary">
-                            Biaya MDR{" "}
-                            {qrisMdrPreview.isFreeByThreshold
-                              ? `(Gratis <= ${formatIDR(qrisMdrMin)})`
-                              : `(${qrisMdrRate}%)`}
+                            Biaya Admin QRIS ({activeQrisSurchargePct}%)
                           </span>
                           <strong
                             className={`tabular-nums ${
-                              qrisMdrPreview.fee > 0 ? "text-semantic-warn" : "text-semantic-up"
+                              qrisSurchargeAmount > 0 ? "text-accent-violet" : "text-semantic-up"
                             }`}
                           >
-                            {qrisMdrPreview.fee > 0
-                              ? `- ${formatIDR(qrisMdrPreview.fee)}`
+                            {qrisSurchargeAmount > 0
+                              ? `+ ${formatIDR(qrisSurchargeAmount)}`
                               : "Rp 0 (Gratis)"}
                           </strong>
                         </div>
                         <div className="mt-1 flex items-center justify-between border-t border-pastel-lavender/50 pt-1">
-                          <span className="font-bold text-ink-primary">Dana Cair ke Toko</span>
-                          <strong className="font-bold text-accent-violet tabular-nums">
-                            {formatIDR(qrisMdrPreview.netSettle)}
+                          <span className="font-bold text-ink-primary">
+                            Total Dibayar Pelanggan (Scan QRIS)
+                          </span>
+                          <strong className="text-sm font-bold text-accent-violet tabular-nums">
+                            {formatIDR(qrisPayAmount)}
                           </strong>
                         </div>
+                        {qrisMdrRate > 0 && (
+                          <div className="mt-1 flex items-center justify-between border-t border-dashed border-pastel-lavender/50 pt-1 text-[10px] text-ink-muted">
+                            <span>
+                              Est. potongan penyedia QRIS{" "}
+                              {qrisMdrPreview.isFreeByThreshold
+                                ? `(<= ${formatIDR(qrisMdrMin)} gratis)`
+                                : `(${qrisMdrRate}%: -${formatIDR(qrisMdrPreview.fee)})`}
+                            </span>
+                            <span className="font-semibold text-ink-secondary tabular-nums">
+                              Cair: {formatIDR(qrisMdrPreview.netSettle)}
+                            </span>
+                          </div>
+                        )}
                       </div>
                       {ops?.outlet?.qris_image_path ? (
                         <>

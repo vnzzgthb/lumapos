@@ -69,6 +69,7 @@ export default function PublicReceiptPage({
         serviceCharge: 0,
         tax: 7920,
         rounding: 0,
+        paymentSurcharge: 0,
         netTotal: 87100,
         method: "QRIS",
         status: "completed",
@@ -98,6 +99,7 @@ export default function PublicReceiptPage({
         serviceCharge: Number(live.service_charge_amount ?? 0),
         tax: Number(live.tax_amount),
         rounding: Number((live as { rounding_amount?: number | string }).rounding_amount ?? 0),
+        paymentSurcharge: Number(live.payment_surcharge_amount ?? 0),
         netTotal: Number(live.net_amount),
         method:
           (live.payments ?? []).length > 0
@@ -198,6 +200,12 @@ export default function PublicReceiptPage({
               <div className="flex justify-between text-ink-muted">
                 <span>Pembulatan</span>
                 <span className="tabular-nums">{formatIDR(receipt.rounding)}</span>
+              </div>
+            )}
+            {receipt.paymentSurcharge > 0 && (
+              <div className="flex justify-between text-ink-secondary">
+                <span>Biaya Admin QRIS</span>
+                <span className="tabular-nums">{formatIDR(receipt.paymentSurcharge)}</span>
               </div>
             )}
             <div className="flex justify-between pt-2 text-base font-bold text-ink-primary">

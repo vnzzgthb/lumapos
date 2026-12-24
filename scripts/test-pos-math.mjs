@@ -298,4 +298,18 @@ test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PD
 
   // D12: Superadmin modal error visibility
   assert.equal(superadminPage.includes("tenantsQuery.isError"), true, "Superadmin wajib tampilkan banner error bila query gagal");
+
+  // Opsi 2: Biaya Admin / MDR QRIS manual dibebankan ke pelanggan (SQL + UI + Struk)
+  const sql01 = fs.readFileSync(path.join(root, "db/init/01-lumapos-schema.sql"), "utf8");
+  const sql03 = fs.readFileSync(path.join(root, "db/init/03-audit-phase1-rpc-hardening.sql"), "utf8");
+  const posPage = fs.readFileSync(path.join(root, "src/app/(pos)/pos/page.tsx"), "utf8");
+  const btEscPos = fs.readFileSync(path.join(root, "src/lib/pos/escposBluetooth.ts"), "utf8");
+  const receiptPage = fs.readFileSync(path.join(root, "src/app/receipt/[publicToken]/page.tsx"), "utf8");
+
+  assert.equal(sql01.includes("payment_surcharge_amount"), true, "01-schema wajib menyimpan payment_surcharge_amount");
+  assert.equal(sql03.includes("payment_surcharge_amount"), true, "03-migration wajib menambah payment_surcharge_amount");
+  assert.equal(sql03.includes("Biaya Admin / MDR QRIS Pelanggan"), true, "Jurnal CoA 4201 biaya admin QRIS wajib tercatat seimbang");
+  assert.equal(posPage.includes("manualQrisMdrPct"), true, "Modal bayar POS wajib memiliki input manual persentase MDR QRIS");
+  assert.equal(btEscPos.includes("Biaya Admin QRIS"), true, "Struk WA/Bluetooth wajib mencetak Biaya Admin QRIS");
+  assert.equal(receiptPage.includes("Biaya Admin QRIS"), true, "Struk digital publik wajib menampilkan Biaya Admin QRIS");
 });

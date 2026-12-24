@@ -22,6 +22,7 @@ export interface ThermalReceiptPayload {
   serviceChargeAmount: number;
   taxAmount: number;
   roundingAmount: number;
+  paymentSurchargeAmount?: number;
   netAmount: number;
   paidAmount: number;
   changeAmount: number;
@@ -93,6 +94,9 @@ export function buildThermalTextLines(p: ThermalReceiptPayload): string[] {
   if (p.serviceChargeAmount > 0) lines.push(padRow("Service", formatAsciiIDR(p.serviceChargeAmount)));
   if (p.taxAmount > 0) lines.push(padRow("Pajak", formatAsciiIDR(p.taxAmount)));
   if (p.roundingAmount !== 0) lines.push(padRow("Pembulatan", formatAsciiIDR(p.roundingAmount)));
+  if ((p.paymentSurchargeAmount ?? 0) > 0) {
+    lines.push(padRow("Admin QRIS", formatAsciiIDR(p.paymentSurchargeAmount ?? 0)));
+  }
   lines.push(padRow("TOTAL", formatAsciiIDR(p.netAmount)));
   lines.push(padRow(`Bayar (${p.payLabel})`, formatAsciiIDR(p.paidAmount)));
   lines.push(padRow("Kembalian", formatAsciiIDR(p.changeAmount)));
@@ -129,6 +133,9 @@ export function buildWhatsappReceiptMessage(
     ...(p.serviceChargeAmount > 0 ? [`Service: ${formatIDR(p.serviceChargeAmount)}`] : []),
     ...(p.taxAmount > 0 ? [`Pajak: ${formatIDR(p.taxAmount)}`] : []),
     ...(p.roundingAmount !== 0 ? [`Pembulatan: ${formatIDR(p.roundingAmount)}`] : []),
+    ...((p.paymentSurchargeAmount ?? 0) > 0
+      ? [`Biaya Admin QRIS: ${formatIDR(p.paymentSurchargeAmount ?? 0)}`]
+      : []),
     `*TOTAL: ${formatIDR(p.netAmount)}*`,
     `Bayar (${p.payLabel}): ${formatIDR(p.paidAmount)}`,
     `Kembalian: ${formatIDR(p.changeAmount)}`,
