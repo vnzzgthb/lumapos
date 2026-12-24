@@ -7,6 +7,7 @@ import { useAdminStore, type KdsTicket } from "@/stores/useAdminStore";
 import { lumaposApi } from "@/lib/api/client";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { bentoCardVariants, bentoContainerVariants } from "@/lib/motion/presets";
+import { isKdsItemVisible, isKdsOrderType } from "@/lib/pos/kdsRouting";
 
 type KdsStation = KdsTicket["station"];
 type LiveKdsTicket = KdsTicket & { stations: KdsStation[] };
@@ -27,17 +28,12 @@ export default function PosKdsPage() {
 
   const tickets: LiveKdsTicket[] = useMemo(() => {
     if (demoMode) return demoTickets.map((t) => ({ ...t, stations: [t.station] }));
-    const isKitchenChannel = (t: string) =>
-      ["dine_in", "takeaway", "ojol", "delivery"].includes(t);
     return (ops?.orders ?? [])
-      .filter((o) => o.status === "completed")
+      .filter((o) => o.status === "completed" && isKdsOrderType(o.order_type))
       .map((o) => {
-        const kdsItems = o.items.filter((it) => {
-          const st = it.kitchen_station?.toLowerCase();
-          if (st === "none") return false;
-          if (st === "kitchen" || st === "bar") return true;
-          return isKitchenChannel(o.order_type);
-        });
+        const kdsItems = o.items.filter((it) =>
+          isKdsItemVisible(o.order_type, it.kitchen_station)
+        );
         if (kdsItems.length === 0) return null;
         const hasBar = kdsItems.some((it) => it.kitchen_station?.toLowerCase() === "bar");
         const hasKitchen = kdsItems.some((it) => it.kitchen_station?.toLowerCase() !== "bar");

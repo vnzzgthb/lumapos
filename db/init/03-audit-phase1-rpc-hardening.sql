@@ -10,6 +10,12 @@ BEGIN;
 ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS payment_surcharge_amount NUMERIC(18,2) NOT NULL DEFAULT 0.00;
 
+-- KDS hanya untuk kanal F&B; order ritel/grosir/jasa tidak boleh membawa tiket KDS.
+UPDATE public.orders
+SET kds_status = NULL
+WHERE order_type NOT IN ('dine_in', 'takeaway', 'ojol', 'delivery')
+  AND kds_status IS NOT NULL;
+
 -- 1. Hapus overload 3-argumen get_financial_statements agar tidak ambigu
 DROP FUNCTION IF EXISTS public.get_financial_statements(UUID, DATE, DATE);
 
@@ -235,12 +241,13 @@ BEGIN
   INSERT INTO public.orders (
     business_id, outlet_id, shift_id, cashier_id, customer_id,
     idempotency_key, invoice_number, order_type, table_number,
-    voucher_code, notes, is_offline_synced, local_created_at
+    voucher_code, notes, is_offline_synced, local_created_at, kds_status
   ) VALUES (
     v_biz_id, v_outlet_id, v_shift_id, public.current_app_user_id(), v_customer_id,
     v_idem_key, v_invoice_no, v_order_type, p_payload->>'table_number',
     v_voucher_code, p_payload->>'notes', COALESCE((p_payload->>'is_offline_synced')::BOOLEAN, FALSE),
-    COALESCE((p_payload->>'local_created_at')::TIMESTAMPTZ, NOW())
+    COALESCE((p_payload->>'local_created_at')::TIMESTAMPTZ, NOW()),
+    CASE WHEN v_order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery') THEN 'queued' ELSE NULL END
   )
   RETURNING id, public_receipt_token INTO v_order_id, v_receipt_token;
 

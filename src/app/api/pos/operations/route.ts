@@ -184,14 +184,13 @@ export async function GET(request: Request) {
                    o.status = 'completed'
                    AND o.kds_status IS NOT NULL AND o.kds_status <> 'served'
                    AND o.created_at >= NOW() - INTERVAL '24 hours'
-                   AND (
-                     o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')
-                     OR EXISTS (
-                       SELECT 1 FROM public.order_items oi2
-                       JOIN public.products p2 ON p2.id = oi2.product_id
-                       JOIN public.categories c2 ON c2.id = p2.category_id
-                       WHERE oi2.order_id = o.id AND LOWER(c2.kitchen_station) IN ('kitchen', 'bar')
-                     )
+                   AND o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')
+                   AND EXISTS (
+                     SELECT 1 FROM public.order_items oi2
+                     LEFT JOIN public.products p2 ON p2.id = oi2.product_id
+                     LEFT JOIN public.categories c2 ON c2.id = p2.category_id
+                     WHERE oi2.order_id = o.id
+                       AND COALESCE(LOWER(c2.kitchen_station), '') <> 'none'
                    )
                  )
                )
@@ -863,6 +862,7 @@ export async function PATCH(request: Request) {
            SET kds_status = $1
            WHERE id = $2 AND business_id = $3
              AND ($4::uuid IS NULL OR outlet_id = $4::uuid)
+             AND order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')
            RETURNING id, kds_status`,
           [body.kdsStatus, body.orderId, session.businessId, scopedOutletId]
         );

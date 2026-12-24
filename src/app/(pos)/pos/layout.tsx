@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { MOTION_SPRINGS } from "@/lib/motion/presets";
 import { lumaposApi } from "@/lib/api/client";
+import { isKdsItemVisible } from "@/lib/pos/kdsRouting";
 import { usePosCartStore } from "@/stores/usePosCartStore";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { useRealtimeSync } from "@/hooks/useRealtimeSync";
@@ -145,15 +146,9 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
                         if (o.status !== "completed" || !o.kds_status || o.kds_status === "served") {
                           return false;
                         }
-                        const isKitchenChan = ["dine_in", "takeaway", "ojol", "delivery"].includes(
-                          o.order_type
+                        return o.items.some((it) =>
+                          isKdsItemVisible(o.order_type, it.kitchen_station)
                         );
-                        return o.items.some((it) => {
-                          const st = it.kitchen_station?.toLowerCase();
-                          if (st === "none") return false;
-                          if (st === "kitchen" || st === "bar") return true;
-                          return isKitchenChan;
-                        });
                       }).length
                     : item.href === "/pos/jobs"
                     ? (ops?.jobs ?? []).filter(

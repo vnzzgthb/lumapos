@@ -225,6 +225,46 @@ test("Tahap 3 POS (anti bayar tunai kurang, pay_ar_installment, ESC/POS ASCII & 
   assert.equal(receiptPage.includes("Transaksi Dibatalkan"), true, "Struk publik wajib bedakan status voided");
 });
 
+test("KDS hanya untuk kanal F&B: order ritel tidak masuk walau kategorinya Bar", () => {
+  const root = process.cwd();
+  const kdsPage = fs.readFileSync(path.join(root, "src/app/(pos)/pos/kds/page.tsx"), "utf8");
+  const posLayout = fs.readFileSync(path.join(root, "src/app/(pos)/pos/layout.tsx"), "utf8");
+  const kdsRouting = fs.readFileSync(path.join(root, "src/lib/pos/kdsRouting.ts"), "utf8");
+  const opsRoute = fs.readFileSync(path.join(root, "src/app/api/pos/operations/route.ts"), "utf8");
+  const overviewRoute = fs.readFileSync(path.join(root, "src/app/api/owner/overview/route.ts"), "utf8");
+  const sql01 = fs.readFileSync(path.join(root, "db/init/01-lumapos-schema.sql"), "utf8");
+  const sql03 = fs.readFileSync(path.join(root, "db/init/03-audit-phase1-rpc-hardening.sql"), "utf8");
+
+  assert.equal(kdsPage.includes("isKdsOrderType(o.order_type)"), true, "KDS page wajib gate kanal sebelum membaca stasiun kategori");
+  assert.equal(posLayout.includes("isKdsItemVisible(o.order_type, it.kitchen_station)"), true, "Badge KDS wajib memakai aturan kanal yang sama");
+  assert.equal(kdsPage.includes('if (st === "kitchen" || st === "bar") return true;'), false, "Kategori kitchen/bar tidak boleh membypass gate order_type");
+  assert.equal(kdsRouting.includes("if (!isKdsOrderType(orderType)) return false;"), true, "Helper wajib menolak non-F&B sebelum cek stasiun");
+
+  const kdsOrderTypes = ["dine_in", "takeaway", "ojol", "delivery"];
+  const isKdsOrderType = (orderType) => kdsOrderTypes.includes(orderType ?? "");
+  const isKdsItemVisible = (orderType, station) =>
+    isKdsOrderType(orderType) && (station ?? "").trim().toLowerCase() !== "none";
+  assert.equal(isKdsItemVisible("retail", "bar"), false, "Ritel dengan kategori Bar tidak boleh masuk KDS");
+  assert.equal(isKdsItemVisible("wholesale", "kitchen"), false);
+  assert.equal(isKdsItemVisible("service", "bar"), false);
+  assert.equal(isKdsItemVisible("dine_in", "bar"), true);
+  assert.equal(isKdsItemVisible("takeaway", "kitchen"), true);
+  assert.equal(isKdsItemVisible("takeaway", null), true);
+  assert.equal(isKdsItemVisible("takeaway", "none"), false);
+
+  assert.equal(opsRoute.includes("AND o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')"), true, "Fallback KDS lintas-shift wajib hanya kanal F&B");
+  assert.equal(opsRoute.includes("AND order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')"), true, "PATCH KDS wajib menolak order non-F&B");
+  assert.equal(overviewRoute.includes("AND o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')"), true, "Overview Owner KDS wajib memfilter kanal F&B");
+  assert.equal(sql03.includes("WHERE order_type NOT IN ('dine_in', 'takeaway', 'ojol', 'delivery')"), true, "Migrasi wajib membersihkan kds_status order lama non-F&B");
+  for (const [label, sql] of [["01-schema", sql01], ["03-migration", sql03]]) {
+    assert.equal(
+      sql.includes("CASE WHEN v_order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery') THEN 'queued' ELSE NULL END"),
+      true,
+      `${label} wajib membuat kds_status hanya untuk order F&B`
+    );
+  }
+});
+
 test("Tahap 4 Owner Core (NumericInput desimal, produk/varian/UoM, opname/transfer, PO, CRM, staff/payroll)", () => {
   const root = process.cwd();
   const numInput = fs.readFileSync(path.join(root, "src/components/ui/NumericInput.tsx"), "utf8");

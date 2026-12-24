@@ -48,19 +48,14 @@ export async function GET(request: Request) {
            WHERE o.business_id = $1
              AND o.status <> 'voided'
              AND o.kds_status IS NOT NULL
+             AND o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')
              AND EXISTS (
                SELECT 1
                FROM public.order_items oi2
                LEFT JOIN public.products p2 ON p2.id = oi2.product_id
                LEFT JOIN public.categories c2 ON c2.id = p2.category_id
                WHERE oi2.order_id = o.id
-                 AND (
-                   c2.kitchen_station IN ('kitchen', 'bar')
-                   OR (
-                     c2.kitchen_station IS NULL
-                     AND o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')
-                   )
-                 )
+                 AND COALESCE(LOWER(c2.kitchen_station), '') <> 'none'
              )
              AND ($2::uuid IS NULL OR o.outlet_id = $2::uuid)
            ORDER BY CASE WHEN o.kds_status <> 'served' THEN 0 ELSE 1 END, o.created_at DESC
