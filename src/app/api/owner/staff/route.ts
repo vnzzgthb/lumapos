@@ -528,6 +528,45 @@ export async function POST(request: Request) {
             `QRIS - ${newOutlet.name}`,
           ]
         );
+        // Backfill baris stok (qty 0) ke cabang baru untuk produk "Semua Cabang" agar
+        // setiap cabang punya kartu stok terisolasi sendiri (tidak hanya cabang pertama).
+        const NIL = "00000000-0000-0000-0000-000000000000";
+        await client.query(
+          `INSERT INTO public.inventory_balances
+             (business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost)
+           SELECT $1, $2, p.id, NULL, 0.0000, 0.0000, 0.0000
+           FROM public.products p
+           WHERE p.business_id = $1
+             AND p.is_active = TRUE
+             AND p.track_inventory = TRUE
+             AND p.product_type <> 'service'
+             AND COALESCE(jsonb_array_length(p.outlet_overrides->'allowed_outlet_ids'), 0) = 0
+             AND NOT EXISTS (
+               SELECT 1 FROM public.inventory_balances ib
+               WHERE ib.outlet_id = $2 AND ib.product_id = p.id
+                 AND COALESCE(ib.variant_id, '${NIL}'::UUID) = '${NIL}'::UUID
+             )`,
+          [session.businessId, newOutlet.id]
+        );
+        await client.query(
+          `INSERT INTO public.inventory_balances
+             (business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost)
+           SELECT $1, $2, pv.product_id, pv.id, 0.0000, 0.0000, 0.0000
+           FROM public.product_variants pv
+           JOIN public.products p ON p.id = pv.product_id
+           WHERE p.business_id = $1
+             AND p.is_active = TRUE
+             AND pv.is_active = TRUE
+             AND p.track_inventory = TRUE
+             AND p.product_type <> 'service'
+             AND COALESCE(jsonb_array_length(p.outlet_overrides->'allowed_outlet_ids'), 0) = 0
+             AND NOT EXISTS (
+               SELECT 1 FROM public.inventory_balances ib
+               WHERE ib.outlet_id = $2 AND ib.product_id = pv.product_id
+                 AND COALESCE(ib.variant_id, '${NIL}'::UUID) = pv.id
+             )`,
+          [session.businessId, newOutlet.id]
+        );
         return newOutlet;
       });
       return NextResponse.json({ data }, { status: 201 });

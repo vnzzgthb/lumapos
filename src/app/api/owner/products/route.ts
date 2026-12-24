@@ -154,25 +154,16 @@ async function syncDirectHpp(
       ? parseDecimal(body.stockQty, { maxDecimals: 4 }) ?? new Decimal(0)
       : new Decimal(0);
 
-  if (!avgCost && (options.isUpdate || initQty.lte(0))) return;
+  // CREATE tanpa stok awal dan tanpa HPP: tidak ada yang perlu di-seed.
+  if (!options.isUpdate && !avgCost && initQty.lte(0)) return;
   const safeCost = avgCost ?? new Decimal(0);
 
   // Cabang eksplisit hanya dari body.outletId (filter cabang yang sedang dipilih pemilik).
   // fallbackOutletId tidak boleh memaksa stok ke cabang pertama untuk produk "Semua Cabang".
   const explicitOutletId = isUuid(body.outletId) ? body.outletId : null;
 
-  // Pada EDIT di mode "Semua Cabang" (outletId null): jangan sisipkan stok phantom ke cabang pertama
-  if (options.isUpdate && !explicitOutletId) {
-    if (avgCost) {
-      await client.query(
-        "UPDATE public.inventory_balances SET avg_cost = $1 WHERE business_id = $2 AND product_id = $3",
-        [safeCost.toFixed(4), businessId, productId]
-      );
-    }
-    return;
-  }
-
   // Resolusi daftar cabang tujuan stok: stok terisolasi per cabang (A/B/C).
+  // Berlaku sama untuk CREATE (seed initQty) maupun EDIT (pastikan baris stok ada, qty 0).
   // - Cabang eksplisit (body.outletId / fallback) => hanya cabang itu.
   // - "Khusus cabang terpilih" => setiap cabang di allowed_outlet_ids.
   // - "Semua cabang" (allowed kosong) => seluruh cabang aktif (sinkron ke semua).
@@ -222,7 +213,7 @@ async function syncDirectHpp(
             bal.rows[0].id,
           ]);
         }
-      } else if (!options.isUpdate || avgCost) {
+      } else {
         const qtyForInsert = options.isUpdate ? new Decimal(0) : initQty;
         await client.query(
           `INSERT INTO public.inventory_balances

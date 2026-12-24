@@ -303,6 +303,11 @@ test("Tahap 4 Owner Core (NumericInput desimal, produk/varian/UoM, opname/transf
     true,
     "fallbackOutletId tidak boleh memaksa stok ke cabang pertama untuk produk 'Semua Cabang'"
   );
+  assert.equal(
+    prodRoute.includes("isUpdate && !explicitOutletId"),
+    false,
+    "EDIT produk tidak boleh early-return; wajib memastikan baris stok ada di tiap cabang scope"
+  );
   assert.equal(invRoute.includes("stok fiktif"), true, "Transfer stok wajib tolak jika cabang pengirim tanpa stok");
   assert.equal(invRoute.includes("p.track_inventory = TRUE"), true, "Inventory wajib kecualikan produk non-stok");
   assert.equal(poRoute.includes("parseDecimal(i.unitBuyPrice, { maxDecimals: 4, allowZero: false })"), true, "PO wajib tolak harga beli 0");
@@ -311,6 +316,11 @@ test("Tahap 4 Owner Core (NumericInput desimal, produk/varian/UoM, opname/transf
   assert.equal(staffRoute.includes("FROM public.staff_memberships WHERE business_id = $1 AND is_active = TRUE AND role <> 'owner'"), true, "invite_staff wajib cek maxStaff bukan maxOutlets");
   assert.equal(staffRoute.includes("POST_ROLES"), true, "co_owner_finance wajib bisa catat payroll adjustment");
   assert.equal(crmRoute.includes("REGEXP_REPLACE"), true, "CRM wajib cegah duplikat nomor WA 08 vs 628");
+  assert.equal(
+    staffRoute.includes("Backfill baris stok (qty 0) ke cabang baru"),
+    true,
+    "Buat cabang baru wajib backfill baris stok produk 'Semua Cabang' agar isolasi stok per cabang utuh"
+  );
 });
 
 test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PDF, & AI Gemini turns", () => {
