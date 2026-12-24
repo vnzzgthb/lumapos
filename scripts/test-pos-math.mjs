@@ -293,6 +293,16 @@ test("Tahap 4 Owner Core (NumericInput desimal, produk/varian/UoM, opname/transf
   );
   assert.equal(prodRoute.includes("SKU varian"), true, "Varian wajib tolak tabrakan SKU lintas produk");
   assert.equal(prodRoute.includes("trackInventory === false"), true, "Produk jasa tidak boleh buat inventory_balances");
+  assert.equal(
+    prodRoute.includes("outletIds = outRes.rows.map((r) => r.id);"),
+    true,
+    "Produk 'Semua Cabang' wajib seed stok ke seluruh cabang aktif, bukan hanya cabang pertama"
+  );
+  assert.equal(
+    prodRoute.includes("const explicitOutletId = isUuid(body.outletId) ? body.outletId : null;"),
+    true,
+    "fallbackOutletId tidak boleh memaksa stok ke cabang pertama untuk produk 'Semua Cabang'"
+  );
   assert.equal(invRoute.includes("stok fiktif"), true, "Transfer stok wajib tolak jika cabang pengirim tanpa stok");
   assert.equal(invRoute.includes("p.track_inventory = TRUE"), true, "Inventory wajib kecualikan produk non-stok");
   assert.equal(poRoute.includes("parseDecimal(i.unitBuyPrice, { maxDecimals: 4, allowZero: false })"), true, "PO wajib tolak harga beli 0");

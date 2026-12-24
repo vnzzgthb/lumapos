@@ -157,11 +157,9 @@ async function syncDirectHpp(
   if (!avgCost && (options.isUpdate || initQty.lte(0))) return;
   const safeCost = avgCost ?? new Decimal(0);
 
-  const explicitOutletId = isUuid(body.outletId)
-    ? body.outletId
-    : isUuid(options.fallbackOutletId)
-    ? options.fallbackOutletId
-    : null;
+  // Cabang eksplisit hanya dari body.outletId (filter cabang yang sedang dipilih pemilik).
+  // fallbackOutletId tidak boleh memaksa stok ke cabang pertama untuk produk "Semua Cabang".
+  const explicitOutletId = isUuid(body.outletId) ? body.outletId : null;
 
   // Pada EDIT di mode "Semua Cabang" (outletId null): jangan sisipkan stok phantom ke cabang pertama
   if (options.isUpdate && !explicitOutletId) {
@@ -174,8 +172,14 @@ async function syncDirectHpp(
     return;
   }
 
-  let outletId = explicitOutletId;
-  if (!outletId) {
+  // Resolusi daftar cabang tujuan stok: stok terisolasi per cabang (A/B/C).
+  // - Cabang eksplisit (body.outletId / fallback) => hanya cabang itu.
+  // - "Khusus cabang terpilih" => setiap cabang di allowed_outlet_ids.
+  // - "Semua cabang" (allowed kosong) => seluruh cabang aktif (sinkron ke semua).
+  let outletIds: string[];
+  if (explicitOutletId) {
+    outletIds = [explicitOutletId];
+  } else {
     const allowedIds =
       body.outletOverrides &&
       typeof body.outletOverrides === "object" &&
@@ -185,49 +189,55 @@ async function syncDirectHpp(
           )
         : [];
     if (allowedIds.length > 0) {
-      outletId = allowedIds[0];
+      outletIds = allowedIds;
     } else {
       const outRes = await client.query<{ id: string }>(
-        "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1",
+        "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC",
         [businessId]
       );
-      outletId = outRes.rows[0]?.id ?? null;
+      outletIds = outRes.rows.map((r) => r.id);
+      // Safety net: bila tidak ada cabang aktif sama sekali, pakai cabang pemilik.
+      if (outletIds.length === 0 && isUuid(options.fallbackOutletId)) {
+        outletIds = [options.fallbackOutletId as string];
+      }
     }
   }
-  if (!outletId) return;
+  if (outletIds.length === 0) return;
 
   const targetVariants: (string | null)[] =
     options.variantIds && options.variantIds.length > 0 ? options.variantIds : [null];
 
-  for (const variantId of targetVariants) {
-    const bal = await client.query<{ id: string }>(
-      `SELECT id FROM public.inventory_balances
-       WHERE business_id = $1 AND outlet_id = $2 AND product_id = $3
-         AND COALESCE(variant_id, $4::uuid) = COALESCE($5::uuid, $4::uuid)`,
-      [businessId, outletId, productId, NIL_UUID, variantId]
-    );
-    if (bal.rows[0]) {
-      if (avgCost) {
-        await client.query("UPDATE public.inventory_balances SET avg_cost = $1 WHERE id = $2", [
-          safeCost.toFixed(4),
-          bal.rows[0].id,
-        ]);
-      }
-    } else if (!options.isUpdate || avgCost) {
-      const qtyForInsert = options.isUpdate ? new Decimal(0) : initQty;
-      await client.query(
-        `INSERT INTO public.inventory_balances
-           (business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost)
-         VALUES ($1, $2, $3, $4, $5, $6, $6)`,
-        [
-          businessId,
-          outletId,
-          productId,
-          variantId,
-          qtyForInsert.toFixed(4),
-          safeCost.toFixed(4),
-        ]
+  for (const outletId of outletIds) {
+    for (const variantId of targetVariants) {
+      const bal = await client.query<{ id: string }>(
+        `SELECT id FROM public.inventory_balances
+         WHERE business_id = $1 AND outlet_id = $2 AND product_id = $3
+           AND COALESCE(variant_id, $4::uuid) = COALESCE($5::uuid, $4::uuid)`,
+        [businessId, outletId, productId, NIL_UUID, variantId]
       );
+      if (bal.rows[0]) {
+        if (avgCost) {
+          await client.query("UPDATE public.inventory_balances SET avg_cost = $1 WHERE id = $2", [
+            safeCost.toFixed(4),
+            bal.rows[0].id,
+          ]);
+        }
+      } else if (!options.isUpdate || avgCost) {
+        const qtyForInsert = options.isUpdate ? new Decimal(0) : initQty;
+        await client.query(
+          `INSERT INTO public.inventory_balances
+             (business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost)
+           VALUES ($1, $2, $3, $4, $5, $6, $6)`,
+          [
+            businessId,
+            outletId,
+            productId,
+            variantId,
+            qtyForInsert.toFixed(4),
+            safeCost.toFixed(4),
+          ]
+        );
+      }
     }
   }
 }
