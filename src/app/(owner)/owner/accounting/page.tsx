@@ -1,5 +1,6 @@
 'use client';
 
+import { useReportPages } from "@/hooks/useReportPages";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
@@ -24,7 +25,6 @@ import {
   computeLiveSakEmkmStatements,
   useOwnerFilterStore,
   useOwnerSession,
-  type LiveAccountingResponse,
 } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants, modalVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
@@ -52,18 +52,20 @@ export default function OwnerAccountingPage() {
   );
   const [livePriorYtdExtra, setLivePriorYtdExtra] = useState<number>(0);
 
+  const [tab, setTab] = useState<AccTab>("pnl");
+  const details = tab === "journals";
   const accountingQuery = useQuery({
-    queryKey: ["owner-accounting", startDate, endDate, selectedOutletId],
+    queryKey: ["owner-accounting", me?.businessId, startDate, endDate, selectedOutletId, details],
     queryFn: () =>
       lumaposApi.getFinancialStatements(
         startDate,
         endDate,
-        selectedOutletId || undefined
-      ) as Promise<LiveAccountingResponse>,
+        selectedOutletId || undefined,
+        details
+      ),
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
-  const [tab, setTab] = useState<AccTab>("pnl");
   const [manualOpen, setManualOpen] = useState(false);
   const [manualDesc, setManualDesc] = useState("");
   const [manualLines, setManualLines] = useState<JournalLine[]>([
@@ -90,6 +92,8 @@ export default function OwnerAccountingPage() {
     }));
   }, [demoMode, demoJournals, accountingQuery.data?.journals]);
 
+  const preview = useReportPages(journals, [me?.businessId, selectedOutletId, startDate, endDate].join("/"));
+  const journalCount = demoMode ? journals.length : accountingQuery.data?.journal_count ?? 0;
   const st = useMemo(
     () =>
       demoMode
@@ -210,7 +214,7 @@ export default function OwnerAccountingPage() {
           { id: "balance" as const, label: "Neraca & Modal" },
           { id: "cashflow" as const, label: "Arus Kas" },
           { id: "trial" as const, label: "Neraca Saldo (29 CoA)" },
-          { id: "journals" as const, label: `Jurnal Umum (${journals.length})` },
+          { id: "journals" as const, label: `Jurnal Umum (${journalCount})` },
           { id: "tax" as const, label: "PPh Final 0,5%" },
         ].map((t) => (
           <button
@@ -487,12 +491,15 @@ export default function OwnerAccountingPage() {
       {/* TAB 5: JURNAL UMUM */}
       {tab === "journals" && (
         <div className="max-h-[calc(100vh-310px)] space-y-3.5 overflow-y-auto pr-1">
-          {journals.length === 0 && (
+          <div className="sticky top-0 z-10 bg-white px-2">{preview.controls}</div>
+          {!demoMode && accountingQuery.isPending ? (
+            <p className="text-xs text-ink-secondary">Memuat jurnal…</p>
+          ) : !accountingQuery.isError && journals.length === 0 && (
             <div className="bento-card p-6 text-center text-xs text-ink-muted">
               Belum ada entri jurnal pada rentang tanggal ini.
             </div>
           )}
-          {journals.map((je) => (
+          {preview.visible.map((je) => (
             <motion.div key={je.id} variants={bentoCardVariants} className="bento-card p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-pastel-lilac pb-2.5">
                 <div className="flex items-center gap-2">

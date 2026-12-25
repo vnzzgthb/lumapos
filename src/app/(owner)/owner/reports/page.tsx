@@ -1,6 +1,8 @@
 'use client';
 
+import { useReportPages } from "@/hooks/useReportPages";
 import { useMemo, useState } from "react";
+import { journalReport, shiftReport } from "@/lib/exports/periodReports";
 import Decimal from "decimal.js";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
@@ -21,7 +23,6 @@ import {
   computeLiveSakEmkmStatements,
   useOwnerFilterStore,
   useOwnerSession,
-  type LiveAccountingResponse,
   type LiveStaffPayload,
 } from "@/hooks/useOwnerLiveData";
 import {
@@ -58,12 +59,12 @@ const REPORT_CATALOG_23: ReportCatalogEntry[] = [
   { no: 11, group: "Inventaris", title: "Riwayat Stock Opname & Selisih Stok", desc: "Rekap hasil stock opname & nilai selisih persediaan" },
   { no: 12, group: "Inventaris", title: "Rekap Pembelian Supplier (PO)", desc: "Daftar Purchase Order ke supplier, status penerimaan & nilai beli" },
   // Operasional & Anti-Fraud (2)
-  { no: 13, group: "Anti-Fraud", title: "Rekap Shift & Selisih Kas (Cash Variance)", desc: "Modal awal, ekspektasi sistem vs kas fisik & selisih tiap shift" },
+  { no: 13, group: "Anti-Fraud", title: "Rekap Shift & Selisih Kas (Cash Variance)", desc: "Nota, pembayaran, retur tunai, mutasi laci dan selisih per kasir" },
   { no: 14, group: "Anti-Fraud", title: "Laporan Audit & Anti-Fraud", desc: "Pengajuan void/refund & log penghapusan keranjang pra-bayar" },
   // Akuntansi SAK EMKM (7)
   { no: 15, group: "Akuntansi", title: "Jurnal Umum (General Journal)", desc: "Seluruh entri double-entry debit-kredit otomatis & manual" },
   { no: 16, group: "Akuntansi", title: "Buku Besar (General Ledger)", desc: "Ringkasan mutasi jumlah entri, debit, kredit & saldo tiap akun CoA" },
-  { no: 17, group: "Akuntansi", title: "Neraca Saldo (Trial Balance)", desc: "Ringkasan saldo 29 akun CoA verifikasi keseimbangan debit = kredit" },
+  { no: 17, group: "Akuntansi", title: "Neraca Saldo (Trial Balance)", desc: "Mutasi periode dan saldo akhir per akun serta verifikasi debit dan kredit" },
   { no: 18, group: "Akuntansi", title: "Laporan Laba Rugi (Profit & Loss)", desc: "Pendapatan, diskon, HPP, OPEX, MDR, pajak hingga Laba Bersih" },
   { no: 19, group: "Akuntansi", title: "Laporan Arus Kas (Cash Flow)", desc: "Aktivitas Operasional, Investasi aset tetap, dan Pendanaan/Prive" },
   { no: 20, group: "Akuntansi", title: "Neraca (Balance Sheet)", desc: "Posisi Aset = Kewajiban + Ekuitas kumulatif standar SAK EMKM" },
@@ -241,14 +242,16 @@ export default function OwnerReportsPage() {
     return true;
   };
 
+  const details = selectedReport.no === 15;
   const accountingQuery = useQuery({
-    queryKey: ["owner-accounting", startDate, endDate, selectedOutletId],
+    queryKey: ["owner-accounting", me?.businessId, startDate, endDate, selectedOutletId, details],
     queryFn: () =>
       lumaposApi.getFinancialStatements(
         startDate,
         endDate,
-        selectedOutletId || undefined
-      ) as Promise<LiveAccountingResponse>,
+        selectedOutletId || undefined,
+        details
+      ),
     enabled: canQueryLive,
   });
 
@@ -288,7 +291,13 @@ export default function OwnerReportsPage() {
     queryKey: ["owner-staff", currentMonth, selectedOutletId],
     queryFn: () =>
       lumaposApi.getOwnerStaff(currentMonth, selectedOutletId || undefined) as Promise<LiveStaffPayload>,
-    enabled: canQueryLive && [6, 13].includes(selectedReport.no),
+    enabled: canQueryLive && selectedReport.no === 6,
+  });
+
+  const shiftQuery = useQuery({
+    queryKey: ["owner-staff", "shifts", me?.businessId, startDate, endDate, selectedOutletId],
+    queryFn: () => lumaposApi.getShiftReport(startDate, endDate, selectedOutletId || undefined),
+    enabled: canQueryLive && selectedReport.no === 13,
   });
 
   const securityQuery = useQuery({
@@ -336,7 +345,8 @@ export default function OwnerReportsPage() {
       (selectedReport.no === 12 && purchasesQuery.isError
         ? (purchasesQuery.error as Error)?.message
         : null) ||
-      ([6, 13].includes(selectedReport.no) && staffQuery.isError
+      (selectedReport.no === 13 && shiftQuery.isError ? shiftQuery.error.message : null) ||
+      (selectedReport.no === 6 && staffQuery.isError
         ? (staffQuery.error as Error)?.message
         : null) ||
       (selectedReport.no === 14 && securityQuery.isError
@@ -707,36 +717,14 @@ export default function OwnerReportsPage() {
         };
       }
 
-      case 13: {
-        const shifts = demoMode
-          ? [
-              {
-                opened_at: new Date().toISOString(),
-                cashier_name: "Rina Kartika",
-                outlet_name: "Cabang Pusat",
-                opening_cash: 500000,
-                expected_cash: 2450000,
-                actual_cash: 2450000,
-                cash_variance: 0,
-              },
-            ]
-          : (staffQuery.data?.shiftLogs ?? []).filter((s) => inSelectedRange(s.opened_at));
-        return {
-          title,
-          subtitle: `${periodSubtitle} • Rekap Shift & Selisih Laci Kas`,
-          headers: ["Waktu Buka", "Kasir", "Cabang", "Modal Awal (Rp)", "Ekspektasi (Rp)", "Kas Fisik (Rp)", "Selisih (Rp)"],
-          numericColumns: [3, 4, 5, 6],
-          rows: shifts.map((s) => [
-            toWibDateTime(s.opened_at),
-            s.cashier_name,
-            s.outlet_name || "Cabang",
-            Number(s.opening_cash ?? 0),
-            Number(s.expected_cash ?? 0),
-            Number(s.actual_cash ?? 0),
-            Number(s.cash_variance ?? 0),
-          ]),
-        };
-      }
+      case 13:
+        return shiftReport(title, periodSubtitle, demoMode ? [{
+          id: "demo", opened_at: new Date(Date.now() - 28800000).toISOString(),
+          closed_at: new Date().toISOString(), status: "closed", cashier_name: "Rina Kartika",
+          outlet_name: "Cabang Pusat", orders: 25, opening_cash: 500000, cash: 2000000,
+          non_cash: 250000, kasbon: 0, refund: 0, cash_in: 0, petty: 50000, cash_drop: 0,
+          expected_cash: 2450000, actual_cash: 2450000, cash_variance: 0,
+        }] : shiftQuery.data ?? [], toWibDateTime);
 
       case 14: {
         const approvals = demoMode
@@ -791,36 +779,20 @@ export default function OwnerReportsPage() {
               lines: j.lines,
             }))
           : accountingQuery.data?.journals ?? [];
-        const rows: (string | number)[][] = [];
-        for (const je of liveJournals) {
-          for (const ln of je.lines ?? []) {
-            rows.push([
-              toWibDate(je.entry_date),
-              je.entry_number,
-              je.description,
-              ln.accountCode,
-              Number(ln.debit ?? 0),
-              Number(ln.credit ?? 0),
-            ]);
-          }
-        }
-        return {
-          title,
-          subtitle: `${periodSubtitle} • Jurnal Umum Double-Entry`,
-          headers: ["Tanggal", "No Jurnal", "Keterangan", "CoA", "Debit (Rp)", "Kredit (Rp)"],
-          numericColumns: [4, 5],
-          rows,
-        };
+        return journalReport(title, periodSubtitle, liveJournals);
       }
 
       case 16: {
-        const liveJournals = demoMode
-          ? demoJournals.map((j) => ({ lines: j.lines }))
-          : accountingQuery.data?.journals ?? [];
         const countByCoa = new Map<string, number>();
-        for (const je of liveJournals) {
-          for (const ln of je.lines ?? []) {
-            countByCoa.set(ln.accountCode, (countByCoa.get(ln.accountCode) ?? 0) + 1);
+        if (demoMode) {
+          for (const je of demoJournals) {
+            for (const ln of je.lines) {
+              countByCoa.set(ln.accountCode, (countByCoa.get(ln.accountCode) ?? 0) + 1);
+            }
+          }
+        } else {
+          for (const row of accountingQuery.data?.trial_balance ?? []) {
+            countByCoa.set(row.code, row.line_count);
           }
         }
         const active = st.trialBalance.filter(
@@ -829,17 +801,16 @@ export default function OwnerReportsPage() {
         return {
           title,
           subtitle: `${periodSubtitle} • Ringkasan Buku Besar per Akun CoA`,
-          headers: ["Kode CoA", "Nama Akun", "Jumlah Baris", "Total Debit (Rp)", "Total Kredit (Rp)", "Saldo Akhir (Rp)"],
+          headers: ["Kode CoA", "Nama Akun", "Jumlah Baris", "Debit Periode (Rp)", "Kredit Periode (Rp)", "Saldo Akhir (Rp)"],
           numericColumns: [2, 3, 4, 5],
           skipAutoTotal: true,
-          rows: active.map((r) => [
-            r.code,
-            r.name,
-            countByCoa.get(r.code) ?? 0,
-            r.totalDebit,
-            r.totalCredit,
-            r.endingBalance,
-          ]),
+          rows: [
+            ...active.map((r) => [
+              r.code, r.name, countByCoa.get(r.code) ?? 0, r.totalDebit, r.totalCredit, r.endingBalance,
+            ]),
+            ["TOTAL", "Mutasi periode", active.reduce((n,r) => n + (countByCoa.get(r.code) ?? 0), 0),
+              st.tbTotalDebit, st.tbTotalCredit, "-"],
+          ],
         };
       }
 
@@ -851,12 +822,12 @@ export default function OwnerReportsPage() {
         return {
           title,
           subtitle: `${periodSubtitle} • Neraca Saldo (${st.isJournalBalanced ? "SEIMBANG" : "SELISIH"})`,
-          headers: ["Kode CoA", "Nama Akun", "Kategori", "Total Debit (Rp)", "Total Kredit (Rp)", "Saldo Akhir (Rp)"],
+          headers: ["Kode CoA", "Nama Akun", "Kategori", "Debit Periode (Rp)", "Kredit Periode (Rp)", "Saldo Akhir (Rp)"],
           numericColumns: [3, 4, 5],
           skipAutoTotal: true,
           rows: [
             ...sourceRows.map((r) => [r.code, r.name, r.category, r.totalDebit, r.totalCredit, r.endingBalance]),
-            ["TOTAL", "Verifikasi Keseimbangan Debit = Kredit", "-", st.tbTotalDebit, st.tbTotalCredit, st.tbTotalDebit - st.tbTotalCredit],
+            ["TOTAL", "Verifikasi Keseimbangan Debit = Kredit", "-", st.tbTotalDebit, st.tbTotalCredit, new Decimal(st.tbTotalDebit).minus(st.tbTotalCredit).toNumber()],
           ],
         };
       }
@@ -1031,13 +1002,13 @@ export default function OwnerReportsPage() {
   };
 
   const handleExportCsv = () => {
-    const payload = buildActiveExportPayload();
+    const payload = activePayload;
     const csv = buildCsvString(payload);
     triggerBrowserDownload(csv, `lumapos-laporan-${selectedReport.no}.csv`, "text/csv;charset=utf-8");
   };
 
   const handleExportExcel = async () => {
-    const payload = buildActiveExportPayload();
+    const payload = activePayload;
     try {
       const res = await fetch("/api/exports/excel", {
         method: "POST",
@@ -1066,7 +1037,7 @@ export default function OwnerReportsPage() {
 
   const handleExportPdf = async () => {
     setExportError(null);
-    const payload = buildActiveExportPayload();
+    const payload = activePayload;
     try {
       const res = await fetch("/api/exports/pdf", {
         method: "POST",
@@ -1114,6 +1085,12 @@ export default function OwnerReportsPage() {
   };
 
   const activePayload = buildActiveExportPayload();
+  const periodDetail = [13, 15].includes(selectedReport.no);
+  const preview = useReportPages(activePayload.rows,
+    [me?.businessId, selectedReport.no, selectedOutletId, startDate, endDate].join("/"), periodDetail);
+  const loadingPeriod = !demoMode && [13, 15, 16, 17].includes(selectedReport.no) &&
+    (!canQueryLive || accountingQuery.isPending || (selectedReport.no === 13 && shiftQuery.isPending));
+  const exportDisabled = Boolean(activeQueryError) || loadingPeriod;
 
   return (
     <motion.div
@@ -1208,8 +1185,9 @@ export default function OwnerReportsPage() {
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 [&>button:disabled]:opacity-50">
               <button
+                disabled={exportDisabled}
                 onClick={handleExportCsv}
                 className="inline-flex h-9 items-center gap-1.5 rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary hover:border-pastel-lavender"
               >
@@ -1217,6 +1195,7 @@ export default function OwnerReportsPage() {
                 <span>CSV</span>
               </button>
               <button
+                disabled={exportDisabled}
                 onClick={handleExportExcel}
                 className="inline-flex h-9 items-center gap-1.5 rounded-control border border-semantic-up/30 bg-semantic-upBg px-3 text-xs font-semibold text-semantic-up"
               >
@@ -1224,6 +1203,7 @@ export default function OwnerReportsPage() {
                 <span>Excel Formula</span>
               </button>
               <button
+                disabled={exportDisabled}
                 onClick={handleExportPdf}
                 className="cta-pastel-gradient inline-flex h-9 items-center gap-1.5 rounded-control px-3.5 text-xs font-bold"
               >
@@ -1253,8 +1233,14 @@ export default function OwnerReportsPage() {
           )}
 
           {/* Live Data Preview Table */}
-          <div className="mt-4 min-h-0 flex-1 overflow-auto">
-            {activePayload.rows.length === 0 ? (
+          {periodDetail && !exportDisabled && (
+            <p className="mt-3 text-xs text-ink-secondary">{activePayload.subtitle} Total dan ekspor mencakup seluruh periode.</p>
+          )}
+          {preview.controls}
+          <div key={preview.page} className="mt-4 min-h-0 flex-1 overflow-auto">
+            {activeQueryError && [13, 15, 16, 17].includes(selectedReport.no) ? null : loadingPeriod ? (
+              <p className="text-xs text-ink-secondary">Memuat periode laporan…</p>
+            ) : activePayload.rows.length === 0 ? (
               <div className="flex h-48 flex-col items-center justify-center rounded-2xl border border-dashed border-pastel-lavender/70 bg-white/60 px-4 text-center">
                 <p className="text-xs font-bold text-ink-primary">
                   Belum ada data untuk Laporan #{selectedReport.no} pada periode/cabang ini.
@@ -1280,7 +1266,7 @@ export default function OwnerReportsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-pastel-lilac/70">
-                  {activePayload.rows.map((row, rIdx) => (
+                  {preview.visible.map((row, rIdx) => (
                     <tr key={rIdx} className="hover:bg-pastel-lilac/20">
                       {row.map((cell, cIdx) => {
                         const isNum = activePayload.numericColumns?.includes(cIdx);

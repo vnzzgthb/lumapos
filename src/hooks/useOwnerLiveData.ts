@@ -144,6 +144,7 @@ export interface LiveStaffPayload {
 }
 
 export interface LiveAccountingResponse {
+  journal_count?: number;
   cash_flow?: {
     operating_in: string | number;
     operating_out: string | number;
@@ -151,6 +152,7 @@ export interface LiveAccountingResponse {
     net_financing: string | number;
   };
   trial_balance?: {
+    line_count: number;
     code: string;
     name: string;
     category: AccountCategory;
@@ -203,7 +205,12 @@ export function computeLiveSakEmkmStatements(
 ) {
   const rowMap = new Map((live?.trial_balance ?? []).map((r) => [r.code, r]));
 
-  const trialBalance = SAK_EMKM_COA.map((coa) => {
+  const accounts = live?.trial_balance?.length
+    ? live.trial_balance.map(({ code, name, category, normal_balance }) => ({
+        code, name, category, normalBalance: normal_balance,
+      }))
+    : SAK_EMKM_COA;
+  const trialBalance = accounts.map((coa) => {
     const dbRow = rowMap.get(coa.code);
     const totalDebit = new Decimal(dbRow?.total_debit ?? 0);
     const totalCredit = new Decimal(dbRow?.total_credit ?? 0);

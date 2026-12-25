@@ -1,3 +1,5 @@
+import type { LiveAccountingResponse } from "@/hooks/useOwnerLiveData";
+import type { ReportShift } from "@/lib/exports/periodReports";
 import { compressImageIfNeeded } from "@/lib/uploads/compressImage";
 
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
@@ -97,6 +99,22 @@ function queryStr(params?: Record<string, string | undefined>): string {
   }
   const str = q.toString();
   return str ? `?${str}` : "";
+}
+
+// Only return a complete period. Reject overlapping or missing pages during a refresh.
+async function collectPages<T extends { id: string }>(
+  first: T[], total: number, next: (page: number) => Promise<T[]>
+) {
+  const rows = [...first];
+  for (let page = 2; rows.length < total; page++) {
+    const batch = await next(page);
+    if (!batch.length) break;
+    rows.push(...batch);
+  }
+  if (rows.length !== total || new Set(rows.map((row) => row.id)).size !== total) {
+    throw new Error("Data laporan berubah selama pemuatan. Muat ulang laporan.");
+  }
+  return rows;
 }
 
 export const lumaposApi = {
@@ -303,8 +321,26 @@ export const lumaposApi = {
     return apiFetch<UploadResult>("/api/uploads", { method: "POST", body: form });
   },
   getUploadUrl: (filePath: string) => `/api/uploads?path=${encodeURIComponent(filePath)}`,
-  getFinancialStatements: (startDate: string, endDate: string, outletId?: string) =>
-    apiFetch(`/api/owner/accounting${queryStr({ startDate, endDate, outletId })}`),
+  getShiftReport: async (startDate: string, endDate: string, outletId?: string) => {
+    const load = (page: number) => apiFetch<{ shifts: ReportShift[]; total: number }>(
+      `/api/owner/shifts${queryStr({ startDate, endDate, outletId, page: String(page) })}`
+    );
+    const first = await load(1);
+    return collectPages(first.shifts, first.total, async (page) => {
+      const batch = await load(page);
+      return batch.total === first.total ? batch.shifts : [];
+    });
+  },
+  getFinancialStatements: async (startDate: string, endDate: string, outletId?: string, details = true) => {
+    const load = (page: number) => apiFetch<LiveAccountingResponse>(
+      `/api/owner/accounting${queryStr({ startDate, endDate, outletId, page: String(page), view: details ? undefined : "summary" })}`
+    );
+    const first = await load(1);
+    if (!details) return first;
+    const journals = await collectPages(first.journals ?? [], first.journal_count ?? -1,
+      async (page) => (await load(page)).journals ?? []);
+    return { ...first, journals };
+  },
   createManualJournal: (payload: {
     entryDate?: string;
     description: string;

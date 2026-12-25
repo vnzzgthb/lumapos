@@ -28,52 +28,58 @@ export async function GET(request: Request) {
   const startParam = searchParams.get("startDate");
   const endParam = searchParams.get("endDate");
   const rawOutletId = searchParams.get("outletId");
-  const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
+  const page = Number(searchParams.get("page") ?? 1);
+  const summaryOnly = searchParams.get("view") === "summary";
+  if ((rawOutletId !== null && !isUuid(rawOutletId)) || !Number.isSafeInteger(page) || page < 1 ||
+      (startParam !== null && !isDateStr(startParam)) || (endParam !== null && !isDateStr(endParam))) {
+    return NextResponse.json({ error: "Periode, cabang atau halaman tidak valid." }, { status: 400 });
+  }
+  const filterOutletId = rawOutletId;
   const rawStart = isDateStr(startParam) ? startParam : defaultStart;
   const rawEnd = isDateStr(endParam) ? endParam : defaultEnd;
   const [startDate, endDate] = rawStart <= rawEnd ? [rawStart, rawEnd] : [rawEnd, rawStart];
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
-      const [stmtRes, journalsRes] = await Promise.all([
-        client.query<{ statements: Record<string, unknown> }>(
+      const params = [session.businessId, startDate, endDate, filterOutletId];
+      let statements: Record<string, unknown> = {};
+      if (summaryOnly || page === 1) {
+        const result = await client.query(
           "SELECT public.get_financial_statements($1, $2::date, $3::date, $4::uuid) AS statements",
-          [session.businessId, startDate, endDate, filterOutletId]
-        ),
-        client.query(
-          `SELECT je.id,
-                  COALESCE(je.entry_number, 'JRN-' || UPPER(SUBSTRING(je.id::text FROM 1 FOR 6))) AS entry_number,
-                  je.entry_date::text AS entry_date,
-                  je.reference_type,
-                  je.description,
-                  COALESCE((
-                    SELECT jsonb_agg(jsonb_build_object(
-                      'accountCode', jl.account_code,
-                      'debit', jl.debit,
-                      'credit', jl.credit,
-                      'memo', jl.memo
-                    ) ORDER BY jl.debit DESC, jl.account_code ASC)
-                    FROM public.journal_lines jl
-                    WHERE jl.journal_entry_id = je.id
-                  ), '[]'::jsonb) AS lines
-           FROM public.journal_entries je
-           WHERE je.business_id = $1
-             AND je.entry_date BETWEEN $2::date AND $3::date
-             AND ($4::uuid IS NULL OR je.outlet_id = $4::uuid)
-           ORDER BY je.entry_date DESC, je.created_at DESC
-           LIMIT 200`,
-          [session.businessId, startDate, endDate, filterOutletId]
-        ),
-      ]);
-
-      const statements = stmtRes.rows[0]?.statements;
-      if (!statements?.cash_flow) {
-        throw { code: "P0001", message: "Arus kas belum tersedia. Periksa migrasi database 07." };
+          params
+        );
+        statements = result.rows[0]?.statements;
+        if (!statements?.cash_flow || statements.journal_count == null) {
+          throw { code: "P0001", message: "Periksa migrasi database 07 dan 08." };
+        }
+        if (summaryOnly) return statements;
       }
-      return {
-        ...statements,
-        journals: journalsRes.rows,
-      };
+
+      const journals = await client.query(
+        `SELECT je.id,
+                COALESCE(je.entry_number, 'JRN-' || UPPER(SUBSTRING(je.id::text FROM 1 FOR 6))) AS entry_number,
+                je.entry_date::text AS entry_date,
+                je.reference_type,
+                je.description,
+                COALESCE((
+                  SELECT jsonb_agg(jsonb_build_object(
+                    'accountCode', jl.account_code,
+                    'debit', jl.debit,
+                    'credit', jl.credit,
+                    'memo', jl.memo
+                  ) ORDER BY jl.debit DESC, jl.account_code ASC, jl.id)
+                  FROM public.journal_lines jl
+                  WHERE jl.journal_entry_id = je.id AND jl.business_id = je.business_id
+                ), '[]'::jsonb) AS lines
+         FROM public.journal_entries je
+         WHERE je.business_id = $1
+           AND je.entry_date BETWEEN $2::date AND $3::date
+           AND ($4::uuid IS NULL OR je.outlet_id = $4::uuid)
+         ORDER BY je.entry_date DESC, je.created_at DESC, je.id DESC
+         LIMIT 200 OFFSET ($5::bigint - 1) * 200`,
+        [...params, page]
+      );
+      return { ...statements, journals: journals.rows };
     });
 
     return NextResponse.json({ data });

@@ -60,6 +60,14 @@ export async function POST(request: Request) {
   th { background: #F4E7F8; color: #7C5CBF; padding: 10px; text-align: left; border-bottom: 1px solid #C8A8E9; }
   td { padding: 9px 10px; border-bottom: 1px solid #EFEAF6; }
   .footer { margin-top: 28px; font-size: 10px; color: #9B96B3; display: flex; justify-content: space-between; }
+  @media print {
+    tr { break-inside: avoid; }
+    ${body.headers.length > 8 ? `
+    @page { size: A4 landscape; margin: 8mm; }
+    body { padding: 0; }
+    table { table-layout: fixed; font-size: 8px; }
+    td, th { padding: 3px 2px; overflow-wrap: anywhere; }` : ""}
+  }
 </style>
 </head>
 <body>

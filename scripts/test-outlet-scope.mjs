@@ -1,3 +1,4 @@
+import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
 // Only for an ephemeral database initialized with db/init/01 through 07.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
@@ -59,6 +60,9 @@ const po = async (o,prod) => {
 };
 await po(a,p);
 const docB=await po(z,pB);
+const reportOwner=await person(), reportBiz=await business(reportOwner);
+const reports=await seedReportPeriods({dbQuery,b:reportBiz,owner:reportOwner,
+  o:await outlet(reportBiz,"Report"),otherOutlet:await outlet(reportBiz,"Other")});
 await getDbPool().end();
 delete globalThis.__lumaposPgPool;
 process.env.DATABASE_URL=app.href;
@@ -268,6 +272,8 @@ try {
   const {computeLiveSakEmkmStatements}=loadTs("../hooks/useOwnerLiveData",resolve);
   await checkCashFlow({query,scalar,withUserDbContext,owner:other,b:b2,o:x,drawer:drawerX,
     check,postFinance,requestVoid,statements:computeLiveSakEmkmStatements});
+  await checkReportPeriods({...reports,admin:{...admin,userId:reportOwner,businessId:reportBiz,outletId:reports.o},
+    modules,loadTs,resolve,statements:computeLiveSakEmkmStatements,check});
 } finally {
   await getDbPool().end();
   delete globalThis.__lumaposPgPool;
