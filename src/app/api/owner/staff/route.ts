@@ -14,8 +14,8 @@ import {
 } from "@/lib/api/routeHelpers";
 
 const GET_ROLES = ["owner", "co_owner_finance", "outlet_manager"] as const;
-const POST_ROLES = ["owner", "co_owner_finance", "outlet_manager"] as const;
-const INVITE_ROLES = ["owner", "outlet_manager"] as const;
+const POST_ROLES = ["owner", "co_owner_finance"] as const;
+const INVITE_ROLES = ["owner"] as const;
 const ALL_STAFF_ROLES: readonly StaffRole[] = [
   "owner",
   "co_owner_finance",
@@ -62,9 +62,9 @@ export async function GET(request: Request) {
                       geofence_lng, geofence_radius_m, shift_start_time, late_tolerance_minutes,
                       late_penalty_amount, is_active, created_at
                FROM public.outlets
-               WHERE business_id = $1
+               WHERE business_id = $1 AND ($2::uuid IS NULL OR id = $2)
                ORDER BY created_at ASC`,
-              [session.businessId]
+              [session.businessId, canSwitchOutlet ? null : session.outletId]
             ),
             // Exclude pin_hash value from API output, expose live shift, attendance, and payroll stats.
             client.query(
@@ -154,7 +154,7 @@ export async function GET(request: Request) {
                LEFT JOIN public.users_profile up ON up.id = sm.user_id
                LEFT JOIN public.outlets o ON o.id = sm.outlet_id
                WHERE sm.business_id = $1
-                 AND ($4::uuid IS NULL OR sm.outlet_id = $4::uuid OR sm.role = 'owner')
+                 AND ($4::uuid IS NULL OR sm.outlet_id = $4::uuid OR (sm.role = 'owner' AND public.is_owner_or_finance($1)))
                ORDER BY sm.created_at ASC`,
               [session.businessId, monthStart, periodMonth, filterOutletId]
             ),
@@ -202,7 +202,7 @@ export async function GET(request: Request) {
                FROM public.staff_payroll_adjustments pa
                LEFT JOIN public.app_users au ON au.id = pa.user_id
                LEFT JOIN public.users_profile up ON up.id = pa.user_id
-               WHERE pa.business_id = $1 AND pa.period_month = $2
+               WHERE pa.business_id = $1 AND pa.period_month = $2 AND public.is_owner_or_finance($1)
                ORDER BY pa.created_at DESC`,
               [session.businessId, periodMonth]
             ),
@@ -728,16 +728,9 @@ export async function POST(request: Request) {
       const email = strField(body.email, 160).toLowerCase();
       const role = body.role as StaffRole;
       const maxDiscountPct = parseDecimal(body.maxDiscountPct ?? 5, { max: new Decimal(100) });
-      if (!EMAIL_RE.test(email) || !ALL_STAFF_ROLES.includes(role) || !maxDiscountPct) {
+      if (role === "owner" || !EMAIL_RE.test(email) || !ALL_STAFF_ROLES.includes(role) || !maxDiscountPct) {
         return NextResponse.json({ error: "Email Google, role, atau batas diskon tidak valid." }, { status: 400 });
       }
-      if (session.role === "outlet_manager" && ["owner", "co_owner_finance"].includes(role)) {
-        return NextResponse.json(
-          { error: "Manajer cabang tidak dapat mengundang role Owner/Finance." },
-          { status: 403 }
-        );
-      }
-
       const tenantQuota = await checkTenantAccessByBusinessId(session.businessId);
       const data = await withUserDbContext(session.userId, async (client) => {
         const countRes = await client.query<{ cnt: number }>(

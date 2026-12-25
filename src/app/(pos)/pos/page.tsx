@@ -691,14 +691,19 @@ export default function PosCashierPage() {
     ]
   );
 
+  const offlineScope = useMemo(() => {
+    if (demoMode) return { businessId: "demo-biz", outletId: "demo-outlet", userId: "demo" };
+    if (!me?.businessId || !effectiveOutletId) return null;
+    return { businessId: me.businessId, outletId: effectiveOutletId, userId: me.userId };
+  }, [demoMode, me?.businessId, me?.userId, effectiveOutletId]);
+
   const refreshOfflineCount = useCallback(async () => {
     try {
-      const bizId = demoMode ? "demo-biz" : me?.businessId;
-      const counts = await getOfflineQueueCounts(bizId);
+      const counts = await getOfflineQueueCounts(offlineScope);
       setPendingOfflineCount(counts.pending);
       setConflictOfflineCount(counts.conflicts);
       if (counts.conflicts > 0) {
-        const list = await listConflictOfflineOrders(bizId);
+        const list = await listConflictOfflineOrders(offlineScope);
         setConflictRecords(list);
       } else {
         setConflictRecords([]);
@@ -706,7 +711,7 @@ export default function PosCashierPage() {
     } catch {
       // Abaikan jika IndexedDB tidak tersedia
     }
-  }, [demoMode, me?.businessId]);
+  }, [offlineScope]);
 
   const handleManualOfflineSync = useCallback(async () => {
     if (syncingOffline || !navigator.onLine) return;
@@ -720,7 +725,7 @@ export default function PosCashierPage() {
         await refreshOfflineCount();
         return;
       }
-      const res = await syncOfflineOrdersQueue(me?.businessId ?? null);
+      const res = await syncOfflineOrdersQueue(offlineScope);
       setPendingOfflineCount(res.remaining);
       setConflictOfflineCount(res.conflicts);
       await refreshOfflineCount();
@@ -730,7 +735,7 @@ export default function PosCashierPage() {
     } finally {
       setSyncingOffline(false);
     }
-  }, [syncingOffline, demoMode, me?.businessId, invalidatePos, refreshOfflineCount]);
+  }, [syncingOffline, demoMode, offlineScope, invalidatePos, refreshOfflineCount]);
 
   // Monitor status online/offline browser & event sync dari engine layout
   useEffect(() => {
@@ -1311,6 +1316,7 @@ export default function PosCashierPage() {
       await offlineDb.offlineOrders.add({
         idempotency_key: idempotencyKey,
         business_id: me.businessId!,
+        cashier_id: me.userId,
         outlet_id: effectiveOutletId,
         shift_id: liveShift.id,
         payload: rpcPayload,
@@ -3175,7 +3181,7 @@ export default function PosCashierPage() {
                         ) {
                           return;
                         }
-                        await dismissConflictOfflineOrder(rec.idempotency_key);
+                        await dismissConflictOfflineOrder(offlineScope, rec.idempotency_key);
                         await refreshOfflineCount();
                       }}
                       className="rounded-lg border border-semantic-down/30 bg-semantic-downBg px-2.5 py-1 text-[11px] font-bold text-semantic-down"
@@ -3192,7 +3198,7 @@ export default function PosCashierPage() {
                   onClick={async () => {
                     setSyncingOffline(true);
                     try {
-                      await retryConflictOfflineOrders(me?.businessId ?? null);
+                      await retryConflictOfflineOrders(offlineScope);
                       await refreshOfflineCount();
                       invalidatePos();
                     } finally {

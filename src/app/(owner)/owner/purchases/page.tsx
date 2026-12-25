@@ -178,7 +178,7 @@ export default function OwnerPurchasesPage() {
   const receiveBranchAccounts = useMemo(() => {
     const all = (financeQuery.data?.accounts ?? []).filter((a) => a.is_active !== false);
     if (!receiveTarget?.outletId) return all;
-    return all.filter((a) => !a.outlet_id || a.outlet_id === receiveTarget.outletId);
+    return all.filter((a) => a.outlet_id === receiveTarget.outletId);
   }, [financeQuery.data?.accounts, receiveTarget?.outletId]);
 
   const selectedReceiveAccount =
@@ -306,7 +306,7 @@ export default function OwnerPurchasesPage() {
     try {
       await lumaposApi.mutateOwnerPurchases({
         action: "create_po",
-        outletId: selectedOutletId || me?.outletId || undefined,
+        outletId: selectedOutletId || undefined,
         supplierId: sup.id,
         paymentType: poPaymentType,
         dueDate,
@@ -468,7 +468,7 @@ export default function OwnerPurchasesPage() {
                               setReceiveTarget(po);
                               setLandedCostInput(po.landedCost);
                               const branchAccs = (financeQuery.data?.accounts ?? []).filter(
-                                (a) => a.is_active !== false && (!po.outletId || !a.outlet_id || a.outlet_id === po.outletId)
+                                (a) => a.is_active !== false && (!po.outletId || a.outlet_id === po.outletId)
                               );
                               const defAcc =
                                 branchAccs.find((a) => a.account_type === "bank") ?? branchAccs[0];

@@ -24,12 +24,13 @@ import { lumaposApi } from "@/lib/api/client";
 import {
   useOwnerFilterStore,
   useOwnerSession,
-  type LiveStaffPayload,
 } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
 
 interface LiveInventoryPayload {
+  sources: { id: string; name: string }[];
+  destinations: { id: string; name: string }[];
   balances: {
     id: string;
     outlet_id: string;
@@ -56,6 +57,7 @@ interface LiveInventoryPayload {
   transfers: {
     id: string;
     transfer_number: string;
+    from_outlet_id: string;
     from_outlet_name: string;
     to_outlet_name: string;
     status: "draft" | "in_transit" | "received" | "cancelled";
@@ -85,22 +87,15 @@ export default function OwnerInventoryPage() {
   const [opnameFeedback, setOpnameFeedback] = useState<string | null>(null);
 
   const invQuery = useQuery({
-    queryKey: ["owner-inventory", selectedOutletId],
+    queryKey: ["owner-inventory", selectedOutletId, me?.businessId, me?.userId, me?.role, me?.outletId],
     queryFn: () =>
       lumaposApi.getOwnerInventory(selectedOutletId || undefined) as Promise<LiveInventoryPayload>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
-  const staffQuery = useQuery({
-    queryKey: ["owner-staff"],
-    queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
-    enabled: !demoMode && Boolean(me?.businessId),
-  });
-
-  const liveOutlets = useMemo(
-    () => (staffQuery.data?.outlets ?? []).filter((o) => o.is_active !== false),
-    [staffQuery.data?.outlets]
-  );
+  const liveOutlets = useMemo(() => invQuery.data?.sources ?? [], [invQuery.data?.sources]);
+  const destinations = useMemo(() => invQuery.data?.destinations ?? [], [invQuery.data?.destinations]);
+  const central = demoMode || me?.role === "owner" || me?.role === "co_owner_finance";
 
   const inventory: (InventoryItem & {
     productId?: string;
@@ -153,8 +148,8 @@ export default function OwnerInventoryPage() {
         return {
           id: t.id,
           transferNumber: t.transfer_number,
-          fromOutlet: t.from_outlet_name,
-          toOutlet: t.to_outlet_name,
+          fromOutlet: t.from_outlet_name ?? "Cabang nonaktif",
+          toOutlet: t.to_outlet_name ?? "Cabang nonaktif",
           itemName: label,
           qtySent: Number(first?.qty_sent ?? 0),
           unit: "Unit",
@@ -206,12 +201,13 @@ export default function OwnerInventoryPage() {
         ? selectedOutletId
         : liveOutlets[0].id
     );
-    setTrTo((cur) => {
-      if (cur && liveOutlets.some((o) => o.id === cur)) return cur;
-      const alt = liveOutlets.find((o) => o.id !== (selectedOutletId || liveOutlets[0].id));
-      return alt?.id ?? liveOutlets[0].id;
-    });
   }, [demoMode, liveOutlets, selectedOutletId]);
+
+  useEffect(() => {
+    if (demoMode) return;
+    setTrTo(cur => cur !== trFrom && destinations.some(o => o.id === cur)
+      ? cur : destinations.find(o => o.id !== trFrom)?.id ?? "");
+  }, [demoMode, destinations, trFrom]);
 
   useEffect(() => {
     if (selectedOutletId) {
@@ -262,7 +258,7 @@ export default function OwnerInventoryPage() {
     }
 
     const fromId = liveOutlets.some((o) => o.id === trFrom) ? trFrom : "";
-    const toId = liveOutlets.some((o) => o.id === trTo) ? trTo : "";
+    const toId = destinations.some((o) => o.id === trTo) ? trTo : "";
     if (!fromId || !toId || fromId === toId) {
       setErrorMsg("Pilih 2 cabang asal dan tujuan yang berbeda (minimal 2 cabang aktif).");
       return;
@@ -604,7 +600,7 @@ export default function OwnerInventoryPage() {
                 </select>
               ) : (
                 <select value={trTo} onChange={(e) => setTrTo(e.target.value)} className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs">
-                  {liveOutlets.map((o) => (
+                  {destinations.filter(o => o.id !== trFrom).map((o) => (
                     <option key={o.id} value={o.id}>{o.name}</option>
                   ))}
                 </select>
@@ -678,7 +674,7 @@ export default function OwnerInventoryPage() {
                       </p>
                     </div>
 
-                    {tr.status === "draft" && (
+                    {tr.status === "draft" && (central || invQuery.data?.transfers.some(t => t.id === tr.id && t.from_outlet_id === me?.outletId)) && (
                       <button
                         disabled={busy}
                         onClick={() => void handleAdvanceTransfer(tr.id, "in_transit")}
@@ -688,7 +684,7 @@ export default function OwnerInventoryPage() {
                         <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
                       </button>
                     )}
-                    {tr.status === "in_transit" && (
+                    {tr.status === "in_transit" && central && (
                       <button
                         disabled={busy}
                         onClick={() => void handleAdvanceTransfer(tr.id, "received")}

@@ -5,6 +5,7 @@ export interface OfflineOrderRecord {
   business_id: string;
   outlet_id: string;
   shift_id: string;
+  cashier_id?: string;
   payload: Record<string, unknown>;
   local_invoice_ref: string;
   net_amount: number;

@@ -1,3 +1,4 @@
+import { hasCurrentAssignment } from "@/lib/api/outletScope";
 import crypto from "crypto";
 import Decimal from "decimal.js";
 import { cookies } from "next/headers";
@@ -10,7 +11,7 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session";
 import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
-import { dbQuery } from "@/lib/db/pool";
+import { dbQuery, withUserDbContext } from "@/lib/db/pool";
 
 const SESSION_CHECK_TTL_MS = 15_000;
 const revokedSessionCache = new Map<string, { expiresAt: number; isRevoked: boolean }>();
@@ -49,13 +50,10 @@ async function checkSessionRevokedStatus(
 export type StaffRole = SessionPayload["role"];
 export type AuthedSession = SessionPayload & { businessId: string };
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DEFAULT_MAX_MONEY = new Decimal("999999999999999.99");
 
-export function isUuid(raw: unknown): raw is string {
-  return typeof raw === "string" && UUID_RE.test(raw);
-}
+export { isUuid } from "./outletScope";
 
 export function isDateStr(raw: unknown): raw is string {
   if (typeof raw !== "string" || !DATE_RE.test(raw)) return false;
@@ -129,6 +127,16 @@ export async function requireRole(
         res.cookies.delete(PIN_LOCK_COOKIE_NAME);
         return { response: res };
       }
+    }
+    try {
+      const current = await withUserDbContext(session.userId, (client) =>
+        hasCurrentAssignment(client, { ...session, businessId: session.businessId! })
+      );
+      if (!current) {
+        return { response: NextResponse.json({ error: "Penugasan berubah atau cabang tidak aktif. Masuk kembali." }, { status: 403 }) };
+      }
+    } catch {
+      return { response: NextResponse.json({ error: "Verifikasi penugasan tidak tersedia." }, { status: 503 }) };
     }
     const tenantAccess = await checkTenantAccessByBusinessId(session.businessId);
     if (!tenantAccess.ok) {

@@ -56,7 +56,7 @@ export async function POST(request: Request) {
         if (!accRow) {
           throw { code: "P0001", message: "Rekening pembayaran tidak ditemukan atau tidak aktif." };
         }
-        if (accRow.outlet_id && accRow.outlet_id !== poRow.outlet_id) {
+        if (accRow.outlet_id !== poRow.outlet_id) {
           throw {
             code: "P0001",
             message: "Rekening pembayaran harus milik cabang yang sama dengan Purchase Order.",

@@ -194,7 +194,7 @@ export function usePosLiveData() {
     canSwitchOutlet && selectedOutletId ? selectedOutletId : me?.outletId ?? undefined;
 
   const opsQuery = useQuery({
-    queryKey: ["pos-operations", requestedOutletId ?? "default"],
+    queryKey: ["pos-operations", me?.businessId, me?.userId, requestedOutletId ?? "default"],
     queryFn: () =>
       lumaposApi.getPosOperations({
         outletId: requestedOutletId,

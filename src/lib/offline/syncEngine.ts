@@ -1,6 +1,14 @@
 import { lumaposApi } from "@/lib/api/client";
 import { offlineDb, type OfflineOrderRecord } from "@/lib/offline/dexieDb";
 
+export type QueueScope = { businessId: string; outletId: string; userId: string };
+
+function scopedOrders(scope: QueueScope) {
+  return offlineDb.offlineOrders.where("business_id").equals(scope.businessId)
+    .filter((row) => row.outlet_id === scope.outletId &&
+      (!row.cashier_id || row.cashier_id === scope.userId));
+}
+
 let isFlushing = false;
 
 export const OFFLINE_SYNC_EVENT = "lumapos:offline-sync-updated";
@@ -11,14 +19,12 @@ function emitOfflineSyncUpdate() {
   }
 }
 
-export async function getOfflineQueueCounts(businessId?: string | null): Promise<{
+export async function getOfflineQueueCounts(scope: QueueScope | null): Promise<{
   pending: number;
   conflicts: number;
 }> {
   if (typeof window === "undefined") return { pending: 0, conflicts: 0 };
-  const rows = businessId
-    ? await offlineDb.offlineOrders.where("business_id").equals(businessId).toArray()
-    : await offlineDb.offlineOrders.toArray();
+  const rows = scope ? await scopedOrders(scope).toArray() : [];
   let pending = 0;
   let conflicts = 0;
   for (const r of rows) {
@@ -29,54 +35,51 @@ export async function getOfflineQueueCounts(businessId?: string | null): Promise
 }
 
 export async function listConflictOfflineOrders(
-  businessId?: string | null
+  scope: QueueScope | null
 ): Promise<OfflineOrderRecord[]> {
   if (typeof window === "undefined") return [];
-  const rows = businessId
-    ? await offlineDb.offlineOrders.where("business_id").equals(businessId).toArray()
-    : await offlineDb.offlineOrders.toArray();
+  const rows = scope ? await scopedOrders(scope).toArray() : [];
   return rows
     .filter((r) => r.sync_status === "conflict")
     .sort((a, b) => a.local_created_at.localeCompare(b.local_created_at));
 }
 
-export async function retryConflictOfflineOrders(businessId?: string | null): Promise<{
+export async function retryConflictOfflineOrders(scope: QueueScope | null): Promise<{
   synced: number;
   remaining: number;
   conflicts: number;
 }> {
-  if (typeof window === "undefined" || !businessId) {
+  if (typeof window === "undefined" || !scope) {
     return { synced: 0, remaining: 0, conflicts: 0 };
   }
-  await offlineDb.offlineOrders
-    .where("business_id")
-    .equals(businessId)
+  await scopedOrders(scope)
     .filter((r) => r.sync_status === "conflict")
     .modify({ sync_status: "pending", retry_count: 0 });
-  return syncOfflineOrdersQueue(businessId);
+  return syncOfflineOrdersQueue(scope);
 }
 
-export async function dismissConflictOfflineOrder(idempotencyKey: string): Promise<void> {
+export async function dismissConflictOfflineOrder(scope: QueueScope | null, idempotencyKey: string): Promise<void> {
   if (typeof window === "undefined") return;
-  await offlineDb.offlineOrders.delete(idempotencyKey);
+  if (!scope) return;
+  await scopedOrders(scope).filter((r) => r.idempotency_key === idempotencyKey && r.sync_status === "conflict").delete();
   emitOfflineSyncUpdate();
 }
 
 /**
  * Menyinkronkan antrean transaksi offline (Dexie IndexedDB) secara FIFO ke POST /api/pos/checkout
- * KHUSUS untuk business_id yang sedang login (isolasi tenant lintas akun di 1 browser).
+ * Pilih usaha, cabang dan kasir aktif. Data lama tanpa cashier_id tetap terikat cabang dan shift.
  */
-export async function syncOfflineOrdersQueue(businessId?: string | null): Promise<{
+export async function syncOfflineOrdersQueue(scope: QueueScope | null): Promise<{
   synced: number;
   remaining: number;
   conflicts: number;
 }> {
-  if (typeof window === "undefined" || !businessId) {
+  if (typeof window === "undefined" || !scope) {
     return { synced: 0, remaining: 0, conflicts: 0 };
   }
 
   if (!navigator.onLine || isFlushing) {
-    const counts = await getOfflineQueueCounts(businessId);
+    const counts = await getOfflineQueueCounts(scope);
     return { synced: 0, remaining: counts.pending, conflicts: counts.conflicts };
   }
 
@@ -85,16 +88,12 @@ export async function syncOfflineOrdersQueue(businessId?: string | null): Promis
 
   try {
     // Pulihkan record milik tenant ini yang sempat terputus saat status 'syncing'
-    await offlineDb.offlineOrders
-      .where("business_id")
-      .equals(businessId)
+    await scopedOrders(scope)
       .filter((r) => r.sync_status === "syncing")
       .modify({ sync_status: "pending" });
 
     const queue = (
-      await offlineDb.offlineOrders
-        .where("business_id")
-        .equals(businessId)
+      await scopedOrders(scope)
         .filter((r) => r.sync_status === "pending")
         .toArray()
     ).sort((a, b) => a.local_created_at.localeCompare(b.local_created_at));
@@ -135,18 +134,18 @@ export async function syncOfflineOrdersQueue(businessId?: string | null): Promis
     emitOfflineSyncUpdate();
   }
 
-  const counts = await getOfflineQueueCounts(businessId);
+  const counts = await getOfflineQueueCounts(scope);
   return { synced, remaining: counts.pending, conflicts: counts.conflicts };
 }
 
 export function startOfflineSyncEngine(
-  businessId: string | null | undefined,
+  scope: QueueScope | null,
   onSynced?: (result: { synced: number; remaining: number; conflicts: number }) => void
 ): () => void {
-  if (typeof window === "undefined" || !businessId) return () => {};
+  if (typeof window === "undefined" || !scope) return () => {};
 
   const triggerSync = () => {
-    void syncOfflineOrdersQueue(businessId).then((res) => {
+    void syncOfflineOrdersQueue(scope).then((res) => {
       if (onSynced) onSynced(res);
     });
   };

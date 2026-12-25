@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   const { session } = auth;
   const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
   const reqOutlet = new URL(request.url).searchParams.get("outletId");
-  const outletId = (canSwitchOutlet && reqOutlet ? reqOutlet : session.outletId) || reqOutlet;
+  const outletId = canSwitchOutlet && reqOutlet ? reqOutlet : session.outletId;
   if (!outletId) {
     return NextResponse.json({ error: "outletId wajib diisi" }, { status: 400 });
   }

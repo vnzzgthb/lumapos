@@ -48,7 +48,7 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { performanceMode, setPerformanceMode } = usePosCartStore();
-  const { demoMode, me, ops } = usePosLiveData();
+  const { demoMode, me, ops, effectiveOutletId } = usePosLiveData();
   const [busyAction, setBusyAction] = useState(false);
 
   const enabledModes = ops?.outlet?.enabled_modes;
@@ -83,12 +83,12 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
   });
 
   useEffect(() => {
-    if (demoMode || !me?.businessId) return;
-    return startOfflineSyncEngine(me.businessId, () => {
+    if (demoMode || !me?.businessId || !effectiveOutletId) return;
+    return startOfflineSyncEngine({ businessId: me.businessId, outletId: effectiveOutletId, userId: me.userId }, () => {
       void queryClient.invalidateQueries({ queryKey: ["pos-catalog"] });
       void queryClient.invalidateQueries({ queryKey: ["pos-operations"] });
     });
-  }, [demoMode, me?.businessId, queryClient]);
+  }, [demoMode, me?.businessId, me?.userId, effectiveOutletId, queryClient]);
 
   const handleLockPin = async () => {
     if (busyAction) return;

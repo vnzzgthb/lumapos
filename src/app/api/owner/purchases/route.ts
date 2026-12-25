@@ -1,3 +1,4 @@
+import { writeOutlet } from "@/lib/api/outletScope";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
@@ -113,13 +114,6 @@ export async function POST(request: Request) {
     }
 
     if (body.action === "create_po") {
-      const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
-      let outletId =
-        canSwitchOutlet && isUuid(body.outletId)
-          ? body.outletId
-          : isUuid(session.outletId)
-          ? session.outletId
-          : null;
       if (!isUuid(body.supplierId)) {
         return NextResponse.json({ error: "supplierId valid wajib diisi." }, { status: 400 });
       }
@@ -173,14 +167,7 @@ export async function POST(request: Request) {
       }
 
       const data = await withUserDbContext(session.userId, async (client) => {
-        if (!outletId) {
-          const outRes = await client.query<{ id: string }>(
-            "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1",
-            [session.businessId]
-          );
-          outletId = outRes.rows[0]?.id ?? null;
-        }
-        if (!outletId) throw { code: "P0001", message: "Cabang aktif tidak ditemukan." };
+        const outletId = await writeOutlet(client, session, body.outletId);
         const supCheck = await client.query<{ id: string }>(
           "SELECT id FROM public.suppliers WHERE id = $1 AND business_id = $2",
           [body.supplierId, session.businessId]
@@ -190,11 +177,11 @@ export async function POST(request: Request) {
         }
         const prodIds = Array.from(new Set(parsedItems.map((it) => it.productId)));
         const validProds = await client.query<{ id: string; product_type: string; track_inventory: boolean; is_active: boolean }>(
-          "SELECT id, product_type, track_inventory, is_active FROM public.products WHERE business_id = $1 AND id = ANY($2::uuid[])",
-          [session.businessId, prodIds]
+          "SELECT id, product_type, track_inventory, is_active FROM public.products WHERE business_id = $1 AND id = ANY($2::uuid[]) AND public.product_at_outlet(outlet_overrides, $3::uuid)",
+          [session.businessId, prodIds, outletId]
         );
         if (validProds.rows.length !== prodIds.length) {
-          throw { code: "P0001", message: "Salah satu produk PO tidak ditemukan." };
+          throw { code: "P0001", message: "Salah satu produk PO tidak tersedia di cabang tujuan." };
         }
         const invalidProd = validProds.rows.find(
           (p) => !p.is_active || !p.track_inventory || p.product_type === "service"

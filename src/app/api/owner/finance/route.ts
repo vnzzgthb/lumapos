@@ -1,3 +1,4 @@
+import { writeOutlet } from "@/lib/api/outletScope";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
@@ -139,7 +140,6 @@ export async function POST(request: Request) {
       ) {
         return NextResponse.json({ error: "Data akun keuangan tidak valid." }, { status: 400 });
       }
-      let outletId = isUuid(body.outletId) ? body.outletId : null;
 
       const data = await withUserDbContext(session.userId, async (client) => {
         const coaCheck = await client.query(
@@ -149,13 +149,7 @@ export async function POST(request: Request) {
         if (coaCheck.rowCount === 0) {
           throw { code: "P0001", message: `Kode CoA ${coaCode} tidak terdaftar pada bagan akun usaha.` };
         }
-        if (!outletId) {
-          const outRes = await client.query<{ id: string }>(
-            "SELECT id FROM public.outlets WHERE business_id = $1 ORDER BY created_at ASC LIMIT 1",
-            [session.businessId]
-          );
-          outletId = outRes.rows[0]?.id ?? null;
-        }
+        const outletId = await writeOutlet(client, session, body.outletId);
         const res = await client.query<{ id: string }>(
           `INSERT INTO public.financial_accounts
              (business_id, outlet_id, coa_code, name, account_type, account_number, bank_or_provider, mdr_rate_pct, mdr_min_amount, current_balance, card_gradient_variant)
@@ -245,7 +239,7 @@ export async function POST(request: Request) {
         const fromAcc = res.rows.find((r) => r.id === body.fromAccountId);
         const toAcc = res.rows.find((r) => r.id === body.toAccountId);
         if (!fromAcc || !toAcc) throw { code: "P0001", message: "Rekening asal atau tujuan tidak ditemukan." };
-        if (fromAcc.outlet_id && toAcc.outlet_id && fromAcc.outlet_id !== toAcc.outlet_id) {
+        if (fromAcc.outlet_id !== toAcc.outlet_id) {
           throw {
             code: "P0001",
             message: "Transfer antar rekening hanya dapat dilakukan di dalam cabang yang sama agar neraca tiap cabang tetap seimbang.",
@@ -315,7 +309,7 @@ export async function POST(request: Request) {
         );
         const acc = accRes.rows[0];
         if (!acc) throw { code: "P0001", message: "Akun keuangan tidak ditemukan." };
-        if (outletId && acc.outlet_id && acc.outlet_id !== outletId) {
+        if (outletId && acc.outlet_id !== outletId) {
           throw { code: "P0001", message: "Akun pembayaran harus milik cabang yang sama." };
         }
 
@@ -407,18 +401,13 @@ export async function POST(request: Request) {
           );
           payAcc = accRes.rows[0] ?? null;
           if (!payAcc) throw { code: "P0001", message: "Akun pembayaran aset tidak ditemukan." };
-          if (resolvedOutletId && payAcc.outlet_id && payAcc.outlet_id !== resolvedOutletId) {
+          if (resolvedOutletId && payAcc.outlet_id !== resolvedOutletId) {
             throw { code: "P0001", message: "Rekening pembayaran aset harus milik cabang yang sama." };
           }
           if (!resolvedOutletId && payAcc.outlet_id) resolvedOutletId = payAcc.outlet_id;
         }
-        if (!resolvedOutletId) {
-          const outRes = await client.query<{ id: string }>(
-            "SELECT id FROM public.outlets WHERE business_id = $1 ORDER BY created_at ASC LIMIT 1",
-            [session.businessId]
-          );
-          resolvedOutletId = outRes.rows[0]?.id ?? null;
-        }
+        if (payAcc && !payAcc.outlet_id) throw { code: "P0001", message: "Pilih rekening cabang untuk aset ini." };
+        resolvedOutletId = await writeOutlet(client, session, resolvedOutletId);
 
         const res = await client.query<{ id: string }>(
           `INSERT INTO public.fixed_assets
@@ -497,7 +486,7 @@ export async function POST(request: Request) {
         );
         const acc = accRes.rows[0];
         if (!acc) throw { code: "P0001", message: "Akun kas/bank tidak ditemukan." };
-        if (ledger.outlet_id && acc.outlet_id && acc.outlet_id !== ledger.outlet_id) {
+        if (acc.outlet_id !== ledger.outlet_id) {
           throw {
             code: "P0001",
             message: "Rekening pembayaran harus milik cabang yang sama dengan tagihan AP/AR ini.",

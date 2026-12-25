@@ -32,7 +32,8 @@ export async function GET(request: Request) {
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
-      const [balances, batches, transfers, opnames] = await Promise.all([
+      const [directory, balances, batches, transfers, opnames] = await Promise.all([
+        client.query<{id: string; name: string}>("SELECT * FROM public.transfer_outlets($1)", [session.businessId]),
         client.query(
           `SELECT ib.*, p.sku, p.name AS product_name, pv.variant_name, o.name AS outlet_name,
                   COALESCE(u.short_name, 'pcs') AS unit_short
@@ -73,8 +74,8 @@ export async function GET(request: Request) {
                WHERE ti.stock_transfer_id = st.id
              ), '[]'::jsonb) AS items
            FROM public.stock_transfers st
-           JOIN public.outlets o1 ON o1.id = st.from_outlet_id
-           JOIN public.outlets o2 ON o2.id = st.to_outlet_id
+           LEFT JOIN public.transfer_outlets($1) o1 ON o1.id = st.from_outlet_id
+           LEFT JOIN public.transfer_outlets($1) o2 ON o2.id = st.to_outlet_id
            WHERE st.business_id = $1
              AND ($2::uuid IS NULL OR st.from_outlet_id = $2::uuid OR st.to_outlet_id = $2::uuid)
            ORDER BY st.created_at DESC
@@ -104,6 +105,8 @@ export async function GET(request: Request) {
       ]);
 
       return {
+        sources: directory.rows.filter(o => canSwitchOutlet || o.id === session.outletId),
+        destinations: directory.rows,
         balances: balances.rows,
         batches: batches.rows,
         transfers: transfers.rows,
@@ -163,6 +166,11 @@ export async function POST(request: Request) {
       }
 
       const data = await withUserDbContext(session.userId, async (client) => {
+        const endpoints = await client.query(
+          "SELECT id FROM public.transfer_outlets($1) WHERE id IN ($2, $3)",
+          [session.businessId, body.fromOutletId, body.toOutletId]
+        );
+        if (endpoints.rowCount !== 2) throw { code: "P0001", message: "Pilih dua cabang aktif." };
         const transferNumber = strField(body.transferNumber, 60) || docCode("TRF");
         const ins = await client.query<{ id: string }>(
           `INSERT INTO public.stock_transfers
@@ -173,12 +181,20 @@ export async function POST(request: Request) {
         );
         const transferId = ins.rows[0].id;
         for (const item of items) {
-          await client.query(
+          const inserted = await client.query(
             `INSERT INTO public.stock_transfer_items
                (stock_transfer_id, product_id, variant_id, qty_sent, unit_cost)
-             VALUES ($1, $2, $3, $4, $5)`,
-            [transferId, item.productId, item.variantId, item.qtySent.toFixed(4), item.unitCost.toFixed(4)]
+             SELECT $1, p.id, $3::uuid, $4, $5 FROM public.products p
+             WHERE p.id = $2 AND p.business_id = $6 AND p.is_active AND p.track_inventory
+               AND public.product_at_outlet(p.outlet_overrides,$7)
+               AND public.product_at_outlet(p.outlet_overrides,$8)
+               AND ($3::uuid IS NULL OR EXISTS (
+                 SELECT FROM public.product_variants v WHERE v.id=$3 AND v.product_id=p.id AND v.business_id=$6
+               ))`,
+            [transferId, item.productId, item.variantId, item.qtySent.toFixed(4), item.unitCost.toFixed(4),
+             session.businessId, body.fromOutletId, body.toOutletId]
           );
+          if (!inserted.rowCount) throw { code: "P0001", message: "Produk harus tersedia di kedua cabang." };
         }
         return { id: transferId, transferNumber };
       });
@@ -215,8 +231,7 @@ export async function POST(request: Request) {
         if (
           !canSwitchOutlet &&
           session.outletId &&
-          trf.from_outlet_id !== session.outletId &&
-          trf.to_outlet_id !== session.outletId
+          trf.from_outlet_id !== session.outletId
         ) {
           throw { code: "P0001", message: "Anda tidak memiliki izin atas transfer cabang lain." };
         }

@@ -1,3 +1,4 @@
+import { canSelectOutlet } from "@/lib/api/outletScope";
 import { requireRole } from "@/lib/api/routeHelpers";
 import { subscribeBusinessEvents } from "@/lib/db/realtimeHub";
 
@@ -39,7 +40,18 @@ export async function GET(request: Request) {
       };
 
       const unsubscribe = subscribeBusinessEvents(businessId, (payload) => {
-        send(payload);
+        if (payload.event === "session_revoked") {
+          if (payload.user_id === session.userId) send(payload);
+          return;
+        }
+        if (canSelectOutlet(session)) {
+          send(payload);
+          return;
+        }
+        // Staff only need cache invalidation, never amounts or identifiers.
+        if (payload.outlet_id && payload.outlet_id !== session.outletId) return;
+        if (!payload.outlet_id && !["catalog_updated", "ops_updated"].includes(String(payload.event))) return;
+        send({ event: payload.event });
       });
 
       const heartbeat = setInterval(() => {

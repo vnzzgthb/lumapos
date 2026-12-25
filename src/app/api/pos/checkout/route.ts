@@ -14,6 +14,9 @@ export async function POST(request: Request) {
     if (payload && typeof payload === "object") {
       payload.business_id = session.businessId;
       if (session.role !== "owner" && session.outletId) {
+        if (payload.outlet_id && payload.outlet_id !== session.outletId) {
+          return NextResponse.json({ error: "Cabang transaksi berbeda dari penugasan aktif." }, { status: 403 });
+        }
         payload.outlet_id = session.outletId;
       }
       if (Array.isArray(payload.items)) {
@@ -30,13 +33,14 @@ export async function POST(request: Request) {
         JSON.stringify(payload),
       ]);
       const checkoutResult = res.rows[0]?.result as
-        | { net_amount?: number | string; invoice_number?: string }
+        | { net_amount?: number | string; invoice_number?: string; idempotent_replay?: boolean }
         | undefined;
 
       // Jika transaksi Dine-In memilih meja kosong, otomatis tandai meja Terisi di Denah Meja
       const tableNum =
         typeof payload?.table_number === "string" ? payload.table_number.trim() : "";
       if (
+        !checkoutResult?.idempotent_replay &&
         payload?.order_type === "dine_in" &&
         tableNum &&
         payload?.business_id &&

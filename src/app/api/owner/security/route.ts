@@ -10,7 +10,7 @@ import {
 } from "@/lib/api/routeHelpers";
 
 const GET_ROLES = ["owner", "co_owner_finance"] as const;
-const APPROVAL_ROLES = ["owner", "outlet_manager"] as const;
+const APPROVAL_ROLES = ["owner"] as const;
 const OWNER_ONLY = ["owner"] as const;
 
 export async function GET(request: Request) {
@@ -104,13 +104,9 @@ export async function POST(request: Request) {
 
     try {
       const data = await withUserDbContext(session.userId, async (client) => {
-        const managerOutletId =
-          session.role === "outlet_manager" && session.outletId ? session.outletId : null;
         const check = await client.query(
-          `SELECT id FROM public.approval_requests
-           WHERE id = $1 AND business_id = $2
-             AND ($3::uuid IS NULL OR outlet_id = $3::uuid)`,
-          [body.requestId, session.businessId, managerOutletId]
+          "SELECT id FROM public.approval_requests WHERE id = $1 AND business_id = $2",
+          [body.requestId, session.businessId]
         );
         if (check.rowCount === 0) {
           throw { code: "P0001", message: "Permintaan persetujuan tidak ditemukan pada cabang Anda." };

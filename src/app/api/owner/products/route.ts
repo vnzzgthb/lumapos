@@ -1,3 +1,4 @@
+import { canSelectOutlet, productScope, writeOutlet } from "@/lib/api/outletScope";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import type { PoolClient } from "pg";
@@ -140,7 +141,6 @@ async function syncDirectHpp(
   productId: string,
   body: Record<string, unknown>,
   options: {
-    fallbackOutletId?: string | null;
     isUpdate?: boolean;
     trackInventory?: boolean;
     variantIds?: string[];
@@ -148,6 +148,7 @@ async function syncDirectHpp(
 ) {
   if (options.trackInventory === false) return;
   const hasHpp = body.directHpp !== undefined && body.directHpp !== null && body.directHpp !== "";
+  if (options.isUpdate && !hasHpp && !body.outletOverrides && !body.variants) return;
   const avgCost = hasHpp ? parseDecimal(body.directHpp, { maxDecimals: 4 }) : null;
   const initQty =
     !options.isUpdate && body.stockQty !== undefined && body.stockQty !== null && body.stockQty !== ""
@@ -159,12 +160,11 @@ async function syncDirectHpp(
   const safeCost = avgCost ?? new Decimal(0);
 
   // Cabang eksplisit hanya dari body.outletId (filter cabang yang sedang dipilih pemilik).
-  // fallbackOutletId tidak boleh memaksa stok ke cabang pertama untuk produk "Semua Cabang".
   const explicitOutletId = isUuid(body.outletId) ? body.outletId : null;
 
   // Resolusi daftar cabang tujuan stok: stok terisolasi per cabang (A/B/C).
   // Berlaku sama untuk CREATE (seed initQty) maupun EDIT (pastikan baris stok ada, qty 0).
-  // - Cabang eksplisit (body.outletId / fallback) => hanya cabang itu.
+  // - Cabang eksplisit (body.outletId) => hanya cabang itu.
   // - "Khusus cabang terpilih" => setiap cabang di allowed_outlet_ids.
   // - "Semua cabang" (allowed kosong) => seluruh cabang aktif (sinkron ke semua).
   let outletIds: string[];
@@ -187,13 +187,9 @@ async function syncDirectHpp(
         [businessId]
       );
       outletIds = outRes.rows.map((r) => r.id);
-      // Safety net: bila tidak ada cabang aktif sama sekali, pakai cabang pemilik.
-      if (outletIds.length === 0 && isUuid(options.fallbackOutletId)) {
-        outletIds = [options.fallbackOutletId as string];
-      }
     }
   }
-  if (outletIds.length === 0) return;
+  if (!outletIds.length) throw { code: "P0001", message: "Tidak ada cabang aktif untuk stok produk." };
 
   const targetVariants: (string | null)[] =
     options.variantIds && options.variantIds.length > 0 ? options.variantIds : [null];
@@ -495,7 +491,9 @@ export async function GET(request: Request) {
   if ("response" in auth) return auth.response;
   const { session } = auth;
   const outletId = new URL(request.url).searchParams.get("outletId");
-  const filterOutletId = isUuid(outletId) ? outletId : null;
+  const filterOutletId = canSelectOutlet(session)
+    ? (isUuid(outletId) ? outletId : null)
+    : session.outletId;
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
@@ -564,8 +562,7 @@ export async function GET(request: Request) {
            WHERE p.business_id = $1
              AND (
                $2::uuid IS NULL
-               OR COALESCE(jsonb_array_length(p.outlet_overrides->'allowed_outlet_ids'), 0) = 0
-               OR (p.outlet_overrides->'allowed_outlet_ids') ? ($2::uuid)::text
+               OR public.product_at_outlet(p.outlet_overrides, $2::uuid)
              )
            ORDER BY p.created_at DESC`,
           [session.businessId, filterOutletId]
@@ -601,6 +598,9 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
+  if (!canSelectOutlet(session) && ["bulk_import", "create_category", "delete_category"].includes(String(body.action))) {
+    return NextResponse.json({ error: "Perubahan katalog bersama hanya untuk pemilik." }, { status: 403 });
+  }
   // Kelola Kategori Manual (Tambah / Update Warna & Stasiun KDS / Hapus)
   if (body.action === "create_category") {
     const catName = strField(body.name, 80);
@@ -701,25 +701,12 @@ export async function POST(request: Request) {
           }
         }
 
-        let outletId = isUuid(body.outletId)
-          ? body.outletId
-          : isUuid(session.outletId)
-          ? session.outletId
-          : null;
-        if (!outletId) {
-          const activeOutlets = await client.query<{ id: string }>(
-            "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 2",
-            [session.businessId]
-          );
-          if (activeOutlets.rows.length > 1) {
-            throw {
-              code: "P0001",
-              message: "Pilih cabang tujuan terlebih dahulu sebelum melakukan Quick Restock.",
-            };
-          }
-          outletId = activeOutlets.rows[0]?.id ?? null;
-        }
-        if (!outletId) throw { code: "P0001", message: "Cabang aktif tidak ditemukan." };
+        const outletId = await writeOutlet(client, session, body.outletId);
+        const available = await client.query(
+          "SELECT 1 FROM public.products WHERE id=$1 AND business_id=$2 AND is_active AND public.product_at_outlet(outlet_overrides,$3)",
+          [body.productId, session.businessId, outletId]
+        );
+        if (!available.rowCount) throw { code: "P0001", message: "Produk tidak tersedia di cabang ini." };
 
         const balRes = await client.query<{ id: string; qty_on_hand: string; avg_cost: string }>(
           `SELECT id, qty_on_hand, avg_cost FROM public.inventory_balances
@@ -809,9 +796,10 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const targetOutletId = isUuid(body.outletId) ? body.outletId : session.outletId ?? null;
+
     try {
       const data = await withUserDbContext(session.userId, async (client) => {
+        const targetOutletId = await writeOutlet(client, session, body.outletId);
         let importedCount = 0;
         let skippedCount = 0;
 
@@ -850,6 +838,7 @@ export async function POST(request: Request) {
                  product_type = EXCLUDED.product_type,
                  sell_price = EXCLUDED.sell_price,
                  updated_at = NOW()
+             WHERE public.product_at_outlet(public.products.outlet_overrides, $9::uuid)
              RETURNING id`,
             [
               session.businessId,
@@ -860,8 +849,10 @@ export async function POST(request: Request) {
               pType,
               sellPrice.toFixed(2),
               pType !== "service",
+              targetOutletId,
             ]
           );
+          if (!res.rowCount) throw { code: "P0001", message: "SKU tidak tersedia di cabang impor." };
           await syncDirectHpp(
             client,
             session.businessId,
@@ -904,6 +895,7 @@ export async function POST(request: Request) {
 
   try {
     const result = await withUserDbContext(session.userId, async (client) => {
+      await productScope(client, session, body);
       const resolvedCategoryId = await resolveCategoryId(
         client,
         session.businessId,
@@ -951,7 +943,6 @@ export async function POST(request: Request) {
       const syncRes = await syncProductRelations(client, session.businessId, productId, body);
       if (syncRes.error) throw { code: "P0001", message: syncRes.error };
       await syncDirectHpp(client, session.businessId, productId, body, {
-        fallbackOutletId: session.outletId,
         isUpdate: false,
         trackInventory: trackInv,
         variantIds: syncRes.activeVariantIds,
@@ -994,6 +985,7 @@ export async function PATCH(request: Request) {
 
   try {
     const updated = await withUserDbContext(session.userId, async (client) => {
+      await productScope(client, session, body, productId);
       const sets: string[] = [];
       const params: unknown[] = [];
       const push = (col: string, val: unknown, cast = "") => {
@@ -1067,7 +1059,6 @@ export async function PATCH(request: Request) {
       const trackInv =
         Boolean(prodMeta.rows[0]?.track_inventory) && prodMeta.rows[0]?.product_type !== "service";
       await syncDirectHpp(client, session.businessId, productId, body, {
-        fallbackOutletId: session.outletId,
         isUpdate: true,
         trackInventory: trackInv,
         variantIds: syncRes.activeVariantIds,

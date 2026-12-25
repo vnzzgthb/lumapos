@@ -65,7 +65,8 @@ export async function GET(request: Request) {
         [session.businessId, outletId]
       );
       const outlet = outletRes.rows[0] ?? null;
-      if (!outletId && outlet) outletId = outlet.id;
+      if (!outlet) throw { code: "P0001", message: "Cabang aktif tidak ditemukan." };
+      outletId = outlet.id;
 
       // Active open shift for current cashier ON THIS OUTLET (explicitly excludes expected_cash for Blind Closing)
       const shiftRes = await client.query<{
@@ -90,7 +91,7 @@ export async function GET(request: Request) {
         [session.businessId, session.userId, outletId]
       );
       const activeShift = shiftRes.rows[0] ?? null;
-      const shiftId = isUuid(shiftParam) ? shiftParam : activeShift?.id ?? null;
+      const shiftId = canSwitchOutlet && isUuid(shiftParam) ? shiftParam : activeShift?.id ?? null;
 
       const [tables, jobs, heldOrders, shiftCashLogs, orders, receivables, categories, financialAccounts, customers, vouchers] =
         await Promise.all([
@@ -227,8 +228,8 @@ export async function GET(request: Request) {
             `SELECT id, name, account_type, coa_code, mdr_rate_pct, mdr_min_amount
              FROM public.financial_accounts
              WHERE business_id = $1 AND is_active = TRUE
-               AND ($2::uuid IS NULL OR outlet_id = $2::uuid OR outlet_id IS NULL)
-             ORDER BY (outlet_id = $2::uuid) DESC NULLS LAST, created_at ASC`,
+               AND outlet_id = $2::uuid
+             ORDER BY created_at ASC`,
             [session.businessId, outletId]
           ),
           client.query(
@@ -344,9 +345,9 @@ export async function POST(request: Request) {
       const deleted = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
           `DELETE FROM public.outlet_tables
-           WHERE id = $1 AND business_id = $2 AND status = 'available'
+           WHERE id = $1 AND business_id = $2 AND status = 'available' AND ($3::uuid IS NULL OR outlet_id=$3)
            RETURNING id, table_number`,
-          [body.tableId, session.businessId]
+          [body.tableId, session.businessId, canSwitchOutlet ? null : session.outletId]
         );
         return res.rows[0] ?? null;
       });
@@ -617,8 +618,8 @@ export async function PATCH(request: Request) {
           activeHeldId = null;
         } else if (!activeHeldId && (body.orderLabel || body.guestCount)) {
           const openShift = await client.query<{ id: string }>(
-            "SELECT id FROM public.cashier_shifts WHERE business_id = $1 AND outlet_id = $2 AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
-            [session.businessId, tbl.outlet_id]
+            "SELECT id FROM public.cashier_shifts WHERE business_id = $1 AND outlet_id = $2 AND cashier_id=$3 AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+            [session.businessId, tbl.outlet_id, session.userId]
           );
           if (!openShift.rows[0]) {
             throw { code: "P0001", message: "Buka shift kasir di cabang ini terlebih dahulu sebelum membuka meja dengan data tamu." };
@@ -663,10 +664,11 @@ export async function PATCH(request: Request) {
       const data = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query<{
           id: string;
+          outlet_id: string;
           status: string;
           active_held_order_id: string | null;
         }>(
-          `SELECT id, status, active_held_order_id
+          `SELECT id, outlet_id, status, active_held_order_id
            FROM public.outlet_tables
            WHERE business_id = $1 AND id = ANY($2::uuid[])
              AND ($3::uuid IS NULL OR outlet_id = $3::uuid)
@@ -675,7 +677,7 @@ export async function PATCH(request: Request) {
         );
         const fromTbl = res.rows.find((r) => r.id === body.fromTableId);
         const toTbl = res.rows.find((r) => r.id === body.toTableId);
-        if (!fromTbl || !toTbl) throw { code: "P0001", message: "Meja tidak ditemukan." };
+        if (!fromTbl || !toTbl || fromTbl.outlet_id !== toTbl.outlet_id) throw { code: "P0001", message: "Meja tidak ditemukan." };
         if (toTbl.status !== "available") throw { code: "P0001", message: "Meja tujuan harus dalam keadaan kosong." };
 
         if (fromTbl.active_held_order_id) {
@@ -707,9 +709,10 @@ export async function PATCH(request: Request) {
           table_number: string;
           status: string;
           active_held_order_id: string | null;
+          outlet_id: string;
           paid_invoice: string | null;
         }>(
-          `SELECT ot.id, ot.table_number, ot.status, ot.active_held_order_id,
+          `SELECT ot.id, ot.outlet_id, ot.table_number, ot.status, ot.active_held_order_id,
                   NULLIF(ho.cart_snapshot->>'invoiceNumber', '') AS paid_invoice
            FROM public.outlet_tables ot
            LEFT JOIN public.held_orders ho ON ho.id = ot.active_held_order_id
@@ -720,7 +723,7 @@ export async function PATCH(request: Request) {
         );
         const src = res.rows.find((r) => r.id === body.sourceTableId);
         const tgt = res.rows.find((r) => r.id === body.targetTableId);
-        if (!src || !tgt) throw { code: "P0001", message: "Meja tidak ditemukan." };
+        if (!src || !tgt || src.outlet_id !== tgt.outlet_id) throw { code: "P0001", message: "Meja tidak ditemukan." };
         if (src.status === "available") throw { code: "P0001", message: "Meja sumber masih kosong, tidak ada yang digabung." };
         if (tgt.status === "available") {
           throw { code: "P0001", message: "Meja tujuan kosong. Gunakan fitur Pindah Meja, bukan Gabung." };

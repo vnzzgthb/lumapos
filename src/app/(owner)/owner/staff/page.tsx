@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Decimal from "decimal.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -177,6 +177,7 @@ export default function OwnerStaffPage() {
   const [stPin, setStPin] = useState("");
   const [stRole, setStRole] = useState<Exclude<StaffRole, "owner">>("cashier");
   const [invOutletId, setInvOutletId] = useState("");
+  useEffect(() => setInvOutletId(""), [selectedOutletId]);
   const [invMaxDisc, setInvMaxDisc] = useState(5);
   const [stBaseSalary, setStBaseSalary] = useState(2500000);
 
@@ -225,9 +226,11 @@ export default function OwnerStaffPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const activeOutletId = outlets.some((o) => o.id === invOutletId)
+  const activeOutlets = outlets.filter((o) => o.isActive !== false);
+  const activeOutletId = activeOutlets.some((o) => o.id === invOutletId)
     ? invOutletId
-    : outlets[0]?.id ?? "";
+    : activeOutlets.find((o) => o.id === selectedOutletId)?.id ??
+      (activeOutlets.length === 1 ? activeOutlets[0].id : "");
 
   const nonOwnerActiveCount = staffMembers.filter(
     (s) => s.isActive && s.role !== "owner"
@@ -243,6 +246,10 @@ export default function OwnerStaffPage() {
 
   const handleCreateDirectAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!activeOutletId) {
+      setErrorMsg("Pilih cabang tugas pegawai terlebih dahulu.");
+      return;
+    }
     const cleanName = stFullName.trim();
     const cleanLogin = stLoginId.trim().toLowerCase();
     const cleanPin = stPin.trim();
@@ -268,6 +275,7 @@ export default function OwnerStaffPage() {
       setFeedback(
         `Akun pegawai "${cleanName}" (Username: ${cleanLogin} • PIN: ${cleanPin}) aktif! Pegawai dapat langsung login di /login dan aksesnya terkunci dari Dashboard Utama.`
       );
+      setInvOutletId("");
       setStFullName("");
       setStLoginId("");
       setStPin("");
@@ -290,6 +298,7 @@ export default function OwnerStaffPage() {
       setFeedback(
         `Akun pegawai "${cleanName}" (${cleanLogin}) berhasil dibuat di PostgreSQL. Pegawai hanya dapat masuk ke Panel Kasir.`
       );
+      setInvOutletId("");
       setStFullName("");
       setStLoginId("");
       setStPin("");
@@ -944,7 +953,8 @@ export default function OwnerStaffPage() {
                       onChange={(e) => setInvOutletId(e.target.value)}
                       className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-2.5 text-xs"
                     >
-                      {outlets.map((o) => (
+                      <option value="" disabled>Pilih cabang tugas</option>
+                      {activeOutlets.map((o) => (
                         <option key={o.id} value={o.id}>
                           {o.name}
                         </option>

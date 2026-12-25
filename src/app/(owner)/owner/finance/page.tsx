@@ -523,7 +523,7 @@ export default function OwnerFinancePage() {
 
   const handleSettleAp = async (ap: PayableWithOutlet, remaining: number) => {
     const branchAccounts = ap.outletId
-      ? accounts.filter((a) => !a.outletId || a.outletId === ap.outletId)
+      ? accounts.filter((a) => a.outletId === ap.outletId)
       : accounts;
     const payAcc =
       branchAccounts.find((a) => a.accountType === "bank") ?? branchAccounts[0];
