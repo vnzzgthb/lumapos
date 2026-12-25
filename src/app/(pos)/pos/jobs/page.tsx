@@ -48,6 +48,7 @@ export default function PosJobsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [customerName, setCustomerName] = useState("");
@@ -172,6 +173,27 @@ export default function PosJobsPage() {
     }
   };
 
+  const cancelJob = async (jobId: string) => {
+    const reason = window.prompt("Alasan pembatalan jasa untuk Admin Utama")?.trim();
+    if (!reason || busyJobId) return;
+    if (demoMode) {
+      useOperationsStore.setState((s) => ({ jobs: s.jobs.filter((job) => job.id !== jobId) }));
+      return;
+    }
+    setBusyJobId(jobId);
+    setNotice("");
+    setErrorMsg(null);
+    try {
+      const result = await lumaposApi.patchPosOperations({ action: "update_job", jobId, status: "cancelled", reason }) as { status: string };
+      setNotice(result.status === "pending" ? "Menunggu Admin Utama. Pekerjaan masih aktif." : "Pekerjaan dibatalkan.");
+      invalidatePos();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
   const handleAdvanceStatus = async (jobId: string, nextStatus: JobStatus) => {
     setErrorMsg(null);
     if (demoMode) {
@@ -251,6 +273,7 @@ export default function PosJobsPage() {
         </button>
       </div>
 
+      {notice && <p role="status" className="rounded-control bg-pastel-lilac p-3 text-sm text-ink-primary">{notice}</p>}
       {errorMsg && (
         <div
           role="alert"
@@ -341,6 +364,12 @@ export default function PosJobsPage() {
                             </button>
                           )}
 
+                          {(job.status === "queued" || job.status === "in_progress") && (
+                            <button type="button" disabled={!!busyJobId} onClick={() => void cancelJob(job.id)}
+                              className="rounded-lg bg-pastel-rose/50 px-2 text-xs font-semibold text-ink-primary">
+                              Batalkan
+                            </button>
+                          )}
                           {col.nextStatus && (
                             <button
                               onClick={() => void handleAdvanceStatus(job.id, col.nextStatus!)}

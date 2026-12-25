@@ -42,6 +42,7 @@ export default function PosTablesPage() {
   const [newTableZone, setNewTableZone] = useState("Indoor");
   const [newTableCap, setNewTableCap] = useState(4);
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const tables: (OutletTable & { paidInvoice?: string | null })[] = useMemo(() => {
@@ -131,13 +132,18 @@ export default function PosTablesPage() {
 
     setBusy(true);
     try {
-      await lumaposApi.patchPosOperations({
+      setNotice("");
+      const reason = nextStatus === "available" ? window.prompt("Alasan tindakan pada meja " + table.tableNumber + " untuk Admin Utama")?.trim() : "";
+      if (nextStatus === "available" && !reason) return;
+      const result = await lumaposApi.patchPosOperations({
         action: "update_table",
+        reason,
         tableId: table.id,
         status: nextStatus,
         guestCount: extra?.guestCount,
         orderLabel: extra?.orderLabel,
-      });
+      }) as { status?: string };
+      if (result.status === "pending") setNotice("Menunggu persetujuan Admin Utama. Meja belum berubah.");
       invalidatePos();
       setSelected(null);
     } catch (err) {
@@ -206,10 +212,15 @@ export default function PosTablesPage() {
     }
     setBusy(true);
     try {
-      await lumaposApi.mutatePosOperations({
+      setNotice("");
+      const reason = window.prompt("Alasan tindakan pada meja " + table.tableNumber + " untuk Admin Utama")?.trim();
+      if (!reason) return;
+      const result = await lumaposApi.mutatePosOperations({
         action: "delete_table",
+        reason,
         tableId: table.id,
-      });
+      }) as { status?: string };
+      if (result.status === "pending") setNotice("Menunggu persetujuan Admin Utama. Meja belum berubah.");
       invalidatePos();
       setSelected(null);
     } catch (err) {
@@ -320,6 +331,7 @@ export default function PosTablesPage() {
         </div>
       </div>
 
+      {notice && <p role="status" className="rounded-control bg-pastel-lilac p-3 text-sm text-ink-primary">{notice}</p>}
       {errorMsg && (
         <div
           role="alert"

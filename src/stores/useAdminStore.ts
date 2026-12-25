@@ -78,7 +78,8 @@ export interface StaffInvitation {
 
 export interface ApprovalRequestItem {
   id: string;
-  requestType: "void_order" | "high_discount" | "stock_opname";
+  requestType: "void_order" | "refund_order" | "high_discount" | "stock_opname" | "price_override"
+    | "delete_table" | "clear_table" | "cancel_job" | "delete_held_order" | "shift_cash";
   referenceCode: string;
   outletName: string;
   requestedBy: string;

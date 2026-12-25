@@ -55,6 +55,7 @@ export default function PosShiftPage() {
 
   const [activeTab, setActiveTab] = useState<"status" | "petty" | "closing">("status");
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // State Buka Shift
@@ -269,7 +270,8 @@ export default function PosShiftPage() {
         receiptPhotoPath = uploaded.path;
       }
 
-      await lumaposApi.mutatePosOperations({
+      setNotice("");
+      const result = await lumaposApi.mutatePosOperations({
         action: "log_shift_cash",
         outletId: effectiveOutletId,
         shiftId: liveShift.id,
@@ -278,7 +280,10 @@ export default function PosShiftPage() {
         amount: logAmount,
         notes: logNotes.trim(),
         receiptPhotoPath,
-      });
+      }) as { status: string };
+      setNotice(result.status === "pending"
+        ? "Menunggu Admin Utama. Kas belum berubah. Tunggu persetujuan sebelum memindahkan uang."
+        : "Mutasi kas tercatat.");
 
       setLogAmount(0);
       setLogNotes("");
@@ -391,6 +396,7 @@ export default function PosShiftPage() {
         </span>
       </div>
 
+      {notice && <p role="status" className="rounded-control bg-pastel-lilac p-3 text-sm text-ink-primary">{notice}</p>}
       {errorMsg && (
         <div
           role="alert"
@@ -734,7 +740,7 @@ export default function PosShiftPage() {
               disabled={status !== "open" || busy}
               className="cta-pastel-gradient flex h-11 w-full items-center justify-center rounded-control text-xs font-bold disabled:opacity-45"
             >
-              {busy ? "Menyimpan..." : "Simpan Mutasi Kas Laci"}
+              {busy ? "Menyimpan..." : !demoMode && me?.role !== "owner" ? "Ajukan Mutasi ke Admin Utama" : "Simpan Mutasi Kas Laci"}
             </button>
           </motion.form>
 

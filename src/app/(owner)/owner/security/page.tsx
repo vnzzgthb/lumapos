@@ -105,7 +105,7 @@ export default function OwnerSecurityPage() {
         id: r.id,
         outletName: r.outlet_name || "Cabang",
         requestType: r.request_type,
-        referenceCode: p.invoice_number
+        referenceCode: p.label ? String(p.label) : p.invoice_number
           ? String(p.invoice_number)
           : r.reference_id
           ? `#${String(r.reference_id).slice(0, 8).toUpperCase()}`
@@ -299,11 +299,13 @@ export default function OwnerSecurityPage() {
         queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-staff"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-finance"] }),
       ]);
       setFeedback(
         decision === "approved"
-          ? "Permintaan void/refund disetujui dan jurnal pembalik otomatis tercatat di PostgreSQL."
+          ? "Permintaan disetujui dan tindakan berhasil dijalankan."
           : "Permintaan persetujuan telah ditolak."
       );
     } catch (err) {
@@ -456,7 +458,10 @@ export default function OwnerSecurityPage() {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-full bg-pastel-lilac px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-accent-violet">
-                    {apr.requestType.replace("_", " ")}
+                    {({ delete_table: "Hapus meja", clear_table: "Kosongkan meja", cancel_job: "Batalkan jasa",
+                      delete_held_order: "Hapus pesanan tersimpan", shift_cash: "Mutasi kas", void_order: "Void",
+                      refund_order: "Refund", high_discount: "Diskon", price_override: "Ubah harga",
+                      stock_opname: "Opname" })[apr.requestType]}
                   </span>
                   <span className="font-mono text-xs font-bold text-ink-primary">
                     {apr.referenceCode}
@@ -488,8 +493,12 @@ export default function OwnerSecurityPage() {
                         <span>Tolak</span>
                       </button>
                       <button
-                        disabled={busyId === apr.id}
-                        onClick={() => handleDecideApproval(apr.id, "approved")}
+                        disabled={busyId !== null || (!demoMode && ["price_override", "stock_opname", "high_discount"].includes(apr.requestType))}
+                        onClick={() => {
+                          if (window.confirm(`Setujui ${apr.referenceCode} di ${apr.outletName} dan jalankan sekarang?`)) {
+                            void handleDecideApproval(apr.id, "approved");
+                          }
+                        }}
                         className="cta-pastel-gradient inline-flex h-9 items-center gap-1.5 rounded-control px-4 text-xs font-bold disabled:opacity-60"
                       >
                         <CheckCircle2 className="h-4 w-4" strokeWidth={2} />

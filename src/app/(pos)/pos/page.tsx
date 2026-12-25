@@ -635,8 +635,45 @@ export default function PosCashierPage() {
 
   const branchHeldOrders = useMemo(() => {
     if (demoMode || !effectiveOutletId) return heldOrders;
-    return heldOrders.filter((h) => !h.outletId || h.outletId === effectiveOutletId);
-  }, [demoMode, effectiveOutletId, heldOrders]);
+    return heldOrders.filter((h) => (!h.outletId || h.outletId === effectiveOutletId)
+      && (!h.remoteId || !ops || ops.heldOrders.some((row) => row.id === h.remoteId)));
+  }, [demoMode, effectiveOutletId, heldOrders, ops]);
+
+  const [holdNotice, setHoldNotice] = useState("");
+  const [holdBusy, setHoldBusy] = useState(false);
+  const handleSavedOrder = async (remove: boolean) => {
+    const target = branchHeldOrders[0];
+    if (!target || holdBusy) return;
+    if (!remove && items.length && !window.confirm("Ganti keranjang aktif dengan pesanan tersimpan?")) return;
+    const reason = remove ? window.prompt("Alasan menghapus " + target.label + " untuk Admin Utama")?.trim() : "";
+    if (remove && !reason) return;
+    setHoldBusy(true);
+    setHoldNotice("");
+    try {
+      if (!demoMode && target.remoteId) {
+        const result = await lumaposApi.patchPosOperations({
+          action: remove ? "delete_held_order" : "resume_held_order", heldOrderId: target.remoteId, reason,
+        }) as { status?: string };
+        invalidatePos();
+        if (result.status === "pending") {
+          setHoldNotice("Penghapusan menunggu persetujuan Admin Utama.");
+          return;
+        }
+      } else if (!demoMode && remove) {
+        setHoldNotice("Pesanan belum tersinkron. Lanjutkan pesanan atau coba lagi setelah tersinkron.");
+        return;
+      }
+      if (remove) {
+        usePosCartStore.setState((s) => ({ heldOrders: s.heldOrders.filter((h) => h.id !== target.id) }));
+      } else {
+        setSelectedTableNumber(resumeHeldOrder(target.id)?.tableNumber ?? "");
+      }
+    } catch (err) {
+      setHoldNotice((err as Error).message);
+    } finally {
+      setHoldBusy(false);
+    }
+  };
 
   const handleHoldOrder = useCallback(
     (label: string) => {
@@ -1804,38 +1841,13 @@ export default function PosCashierPage() {
         )}
 
         {/* Bar Lanjutkan Hold (terisolasi per cabang, lindungi keranjang aktif) */}
+        {holdNotice && <p className="text-xs text-ink-secondary" role="status">{holdNotice}</p>}
         {branchHeldOrders.length > 0 && (
-          <div className="mt-auto flex items-center justify-end border-t border-white/60 pt-2.5 text-[11px]">
-            <button
-              onClick={() => {
-                if (
-                  items.length > 0 &&
-                  typeof window !== "undefined" &&
-                  !window.confirm(
-                    "Keranjang aktif masih berisi item. Lanjutkan Hold akan mengganti isi keranjang saat ini. Lanjutkan?"
-                  )
-                ) {
-                  return;
-                }
-                const target = branchHeldOrders[0];
-                const resumed = resumeHeldOrder(target.id);
-                if (resumed?.tableNumber) {
-                  setSelectedTableNumber(resumed.tableNumber);
-                } else {
-                  setSelectedTableNumber("");
-                }
-                if (!demoMode) {
-                  const remoteId =
-                    target.remoteId ??
-                    ops?.heldOrders.find((h) => h.label === target.label)?.id;
-                  if (remoteId) {
-                    void lumaposApi
-                      .patchPosOperations({ action: "delete_held_order", heldOrderId: remoteId })
-                      .then(() => invalidatePos())
-                      .catch(() => {});
-                  }
-                }
-              }}
+          <div className="mt-auto flex items-center justify-end gap-2 border-t border-white/60 pt-2.5 text-[11px]">
+            <span className="truncate">{branchHeldOrders[0].label}</span>
+            <button disabled={holdBusy} onClick={() => void handleSavedOrder(true)}
+              className="rounded-full bg-pastel-lilac px-3 py-1 font-semibold text-ink-primary">Hapus</button>
+            <button disabled={holdBusy} onClick={() => void handleSavedOrder(false)}
               className="rounded-full bg-pastel-rose/80 px-3 py-1 font-semibold text-semantic-warn hover:bg-pastel-rose"
             >
               Lanjutkan Hold ({branchHeldOrders.length})

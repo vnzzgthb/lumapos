@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
 import {
   docCode,
+  type AuthedSession,
   isUuid,
   parseDecimal,
   pgErrorResponse,
@@ -116,7 +117,7 @@ export async function GET(request: Request) {
           ),
           client.query(
             `SELECT * FROM public.held_orders
-             WHERE business_id = $1 AND ($2::uuid IS NULL OR outlet_id = $2::uuid)
+             WHERE archived_at IS NULL AND business_id = $1 AND ($2::uuid IS NULL OR outlet_id = $2::uuid)
              ORDER BY updated_at DESC`,
             [session.businessId, outletId]
           ),
@@ -277,6 +278,16 @@ export async function GET(request: Request) {
   }
 }
 
+async function submitAction(session: AuthedSession, kind: string, id: string, reason: string, details = {}) {
+  if (!reason) return NextResponse.json({ error: "Alasan wajib diisi." }, { status: 400 });
+  const data = await withUserDbContext(session.userId, async (client) => {
+    const result = await client.query("SELECT public.pos_approval($1,$2,$3,$4,$5) AS data",
+      [session.businessId, kind, id, reason, details]);
+    return result.rows[0].data;
+  });
+  return NextResponse.json({ data }, { status: data.status === "pending" ? 202 : 200 });
+}
+
 export async function POST(request: Request) {
   const auth = await requireRole(POS_ROLES);
   if ("response" in auth) return auth.response;
@@ -343,22 +354,7 @@ export async function POST(request: Request) {
       if (!isUuid(body.tableId)) {
         return NextResponse.json({ error: "tableId tidak valid." }, { status: 400 });
       }
-      const deleted = await withUserDbContext(session.userId, async (client) => {
-        const res = await client.query(
-          `DELETE FROM public.outlet_tables
-           WHERE id = $1 AND business_id = $2 AND status = 'available' AND ($3::uuid IS NULL OR outlet_id=$3)
-           RETURNING id, table_number`,
-          [body.tableId, session.businessId, canSwitchOutlet ? null : session.outletId]
-        );
-        return res.rows[0] ?? null;
-      });
-      if (!deleted) {
-        return NextResponse.json(
-          { error: "Meja tidak ditemukan atau sedang terisi (kosongkan dulu)." },
-          { status: 400 }
-        );
-      }
-      return NextResponse.json({ data: deleted });
+      return await submitAction(session, "delete_table", body.tableId, strField(body.reason, 300));
     }
 
     if (body.action === "create_job") {
@@ -428,23 +424,10 @@ export async function POST(request: Request) {
       if (!isUuid(outletId) || !isUuid(body.shiftId) || !CASH_LOG_TYPES.includes(logType) || !amount || !notes) {
         return NextResponse.json({ error: "Data mutasi kas shift tidak valid." }, { status: 400 });
       }
-      const data = await withUserDbContext(session.userId, async (client) => {
-        const res = await client.query(
-          `SELECT * FROM public.record_shift_cash_log($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            session.businessId,
-            outletId,
-            body.shiftId,
-            logType,
-            strField(body.categoryCoaCode, 4) || "6103",
-            amount.toFixed(2),
-            notes,
-            strField(body.receiptPhotoPath, 300) || null,
-          ]
-        );
-        return res.rows[0];
+      return await submitAction(session, "shift_cash", body.shiftId, notes, {
+        logType, amount: amount.toFixed(2), coa: strField(body.categoryCoaCode, 4) || "6103",
+        receipt: strField(body.receiptPhotoPath, 300) || null,
       });
-      return NextResponse.json({ data }, { status: 201 });
     }
 
     if (body.action === "log_cart_cancel") {
@@ -599,6 +582,9 @@ export async function PATCH(request: Request) {
         return NextResponse.json({ error: "tableId dan status meja valid wajib diisi." }, { status: 400 });
       }
       const nextStatus = body.status as (typeof TABLE_STATUSES)[number];
+      if (nextStatus === "available") {
+        return await submitAction(session, "clear_table", body.tableId, strField(body.reason, 300));
+      }
 
       const updated = await withUserDbContext(session.userId, async (client) => {
         const tblRes = await client.query<{
@@ -617,19 +603,8 @@ export async function PATCH(request: Request) {
         const tbl = tblRes.rows[0];
         if (!tbl) return null;
 
-        let activeHeldId: string | null = isUuid(body.activeHeldOrderId)
-          ? body.activeHeldOrderId
-          : tbl.active_held_order_id;
-
-        if (nextStatus === "available") {
-          if (tbl.active_held_order_id) {
-            await client.query(
-              "DELETE FROM public.held_orders WHERE id = $1 AND business_id = $2",
-              [tbl.active_held_order_id, session.businessId]
-            );
-          }
-          activeHeldId = null;
-        } else if (!activeHeldId && (body.orderLabel || body.guestCount)) {
+        let activeHeldId = tbl.active_held_order_id;
+        if (!activeHeldId && (body.orderLabel || body.guestCount)) {
           const openShift = await client.query<{ id: string }>(
             "SELECT id FROM public.cashier_shifts WHERE business_id = $1 AND outlet_id = $2 AND cashier_id=$3 AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
             [session.businessId, tbl.outlet_id, session.userId]
@@ -764,7 +739,7 @@ export async function PATCH(request: Request) {
             [tgt.active_held_order_id, src.active_held_order_id, src.table_number, session.businessId]
           );
           await client.query(
-            "DELETE FROM public.held_orders WHERE id = $1 AND business_id = $2",
+            "UPDATE public.held_orders SET archived_at = clock_timestamp() WHERE id = $1 AND business_id = $2",
             [src.active_held_order_id, session.businessId]
           );
         } else if (src.active_held_order_id && !tgt.active_held_order_id) {
@@ -793,6 +768,9 @@ export async function PATCH(request: Request) {
         return NextResponse.json({ error: "jobId dan status job valid wajib diisi." }, { status: 400 });
       }
       const status = body.status as (typeof JOB_STATUSES)[number];
+      if (status === "cancelled") {
+        return await submitAction(session, "cancel_job", body.jobId, strField(body.reason, 300));
+      }
       const updated = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
           `UPDATE public.service_job_orders
@@ -800,7 +778,7 @@ export async function PATCH(request: Request) {
                assigned_staff_id = COALESCE($2, assigned_staff_id),
                completed_at = CASE WHEN $1 IN ('completed', 'picked_up') THEN COALESCE(completed_at, NOW()) ELSE completed_at END,
                wa_notified_at = CASE WHEN $3 = TRUE THEN NOW() ELSE wa_notified_at END
-           WHERE id = $4 AND business_id = $5
+           WHERE id = $4 AND business_id = $5 AND status NOT IN ('cancelled','picked_up')
              AND ($6::uuid IS NULL OR outlet_id = $6::uuid)
            RETURNING *`,
           [
@@ -818,22 +796,30 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ data: updated });
     }
 
-    if (body.action === "delete_held_order") {
+    if (body.action === "delete_held_order" || body.action === "resume_held_order") {
       if (!isUuid(body.heldOrderId)) {
-        return NextResponse.json({ error: "heldOrderId valid wajib diisi." }, { status: 400 });
+        return NextResponse.json({ error: "Pesanan tidak valid." }, { status: 400 });
       }
-      const deleted = await withUserDbContext(session.userId, async (client) => {
+      if (body.action === "delete_held_order") {
+        return await submitAction(session, "delete_held_order", body.heldOrderId, strField(body.reason, 300));
+      }
+      const data = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
-          `DELETE FROM public.held_orders
-           WHERE id = $1 AND business_id = $2
-             AND ($3::uuid IS NULL OR outlet_id = $3::uuid)
-           RETURNING id`,
-          [body.heldOrderId, session.businessId, scopedOutletId]
+          `UPDATE public.held_orders SET archived_at=clock_timestamp()
+           WHERE id=$1 AND business_id=$2 AND cashier_id=$3 AND table_id IS NULL
+             AND archived_at IS NULL AND ($4::uuid IS NULL OR outlet_id=$4)
+           RETURNING id, outlet_id`,
+          [body.heldOrderId, session.businessId, session.userId, scopedOutletId]
         );
-        return res.rows[0] ?? null;
+        if (!res.rowCount) throw { code: "P0001", message: "Pesanan sudah diproses atau bukan milik Anda." };
+        await client.query(
+          `INSERT INTO public.audit_logs(business_id,actor_id,actor_role,action,entity_name,entity_id,new_data)
+           VALUES($1,$2,$3,'HOLD_RESUMED','held_orders',$4,$5)`,
+          [session.businessId,session.userId,session.role,body.heldOrderId,res.rows[0]]
+        );
+        return res.rows[0];
       });
-      if (!deleted) return NextResponse.json({ error: "Held order tidak ditemukan." }, { status: 404 });
-      return NextResponse.json({ data: deleted });
+      return NextResponse.json({ data });
     }
 
     if (body.action === "increment_reprint") {

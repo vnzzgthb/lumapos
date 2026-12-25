@@ -115,16 +115,9 @@ export async function POST(request: Request) {
 
     try {
       const data = await withUserDbContext(session.userId, async (client) => {
-        const check = await client.query(
-          "SELECT id FROM public.approval_requests WHERE id = $1 AND business_id = $2",
-          [body.requestId, session.businessId]
-        );
-        if (check.rowCount === 0) {
-          throw { code: "P0001", message: "Permintaan persetujuan tidak ditemukan pada cabang Anda." };
-        }
         const res = await client.query(
-          "SELECT public.approve_void_refund($1, $2, $3) AS result",
-          [body.requestId, body.decision, strField(body.notes, 300) || null]
+          "SELECT public.pos_approval($1,NULL,NULL,$2,NULL,$3,$4) AS result",
+          [session.businessId, strField(body.notes, 300) || null, body.requestId, body.decision]
         );
         return res.rows[0]?.result;
       });
