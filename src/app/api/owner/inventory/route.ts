@@ -206,6 +206,9 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "transferId dan status valid wajib diisi." }, { status: 400 });
       }
       const nextStatus = body.status as (typeof TRANSFER_STATUSES)[number];
+      if (nextStatus === "cancelled" || nextStatus === "draft") {
+        return NextResponse.json({ error: "Gunakan pembatalan draf oleh Admin Utama." }, { status: 409 });
+      }
       if (nextStatus === "received" && !FINANCE_ROLES.includes(session.role as (typeof FINANCE_ROLES)[number])) {
         return NextResponse.json(
           { error: "Penerimaan transfer yang memperbarui saldo stok memerlukan role Owner/Finance." },
@@ -240,11 +243,6 @@ export async function POST(request: Request) {
           await client.query(
             "UPDATE public.stock_transfers SET status = 'in_transit', sent_at = NOW(), sent_by = $1 WHERE id = $2",
             [session.userId, trf.id]
-          );
-        } else if (nextStatus === "cancelled") {
-          await client.query(
-            "UPDATE public.stock_transfers SET status = 'cancelled' WHERE id = $1",
-            [trf.id]
           );
         } else if (nextStatus === "received") {
           const itemsRes = await client.query<{

@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordAction } from "@/components/owner/RecordAction";
 import { useEffect, useMemo, useState } from "react";
 import Decimal from "decimal.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -674,6 +675,10 @@ export default function OwnerInventoryPage() {
                       </p>
                     </div>
 
+                    {(demoMode || me?.role === "owner") && tr.status === "draft" && (
+                      <RecordAction kind="transfer" id={tr.id} name={tr.transferNumber}
+                        simulate={() => useOperationsStore.setState(state => ({ transfers: state.transfers.filter(item => item.id !== tr.id) }))} />
+                    )}
                     {tr.status === "draft" && (central || invQuery.data?.transfers.some(t => t.id === tr.id && t.from_outlet_id === me?.outletId)) && (
                       <button
                         disabled={busy}

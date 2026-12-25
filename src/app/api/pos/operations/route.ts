@@ -94,7 +94,7 @@ export async function GET(request: Request) {
       const activeShift = shiftRes.rows[0] ?? null;
       const shiftId = canSwitchOutlet && isUuid(shiftParam) ? shiftParam : activeShift?.id ?? null;
 
-      const [tables, jobs, heldOrders, shiftCashLogs, orders, receivables, categories, financialAccounts, customers, vouchers] =
+      const [tables, jobs, heldOrders, shiftCashLogs, orders, receivables, categories, financialAccounts, customers, vouchers, cashApprovals] =
         await Promise.all([
           client.query(
             `SELECT ot.*,
@@ -237,7 +237,7 @@ export async function GET(request: Request) {
           client.query(
             `SELECT id, name, phone_wa, points_balance, credit_enabled, credit_limit, current_debt
              FROM public.customers
-             WHERE business_id = $1 AND is_anonymized = FALSE
+             WHERE business_id = $1 AND is_anonymized = FALSE AND archived_at IS NULL
              ORDER BY name ASC
              LIMIT 200`,
             [session.businessId]
@@ -254,6 +254,15 @@ export async function GET(request: Request) {
              LIMIT 100`,
             [session.businessId]
           ),
+          client.query(
+            `SELECT id, payload->>'label' AS label, payload->>'amount' AS amount, expires_at,
+               CASE WHEN status='pending' AND expires_at<=statement_timestamp() THEN 'expired' ELSE status END AS status
+             FROM public.approval_requests
+             WHERE business_id=$1 AND outlet_id=$2 AND reference_id=$3 AND requested_by=$4
+               AND request_type='shift_cash'
+             ORDER BY (status='pending' AND expires_at>statement_timestamp()) DESC, created_at DESC LIMIT 5`,
+            [session.businessId, outletId, activeShift?.id ?? null, session.userId]
+          ),
         ]);
 
       return {
@@ -263,6 +272,7 @@ export async function GET(request: Request) {
         jobs: jobs.rows,
         heldOrders: heldOrders.rows,
         shiftCashLogs: shiftCashLogs.rows,
+        cashApprovals: cashApprovals.rows,
         orders: orders.rows,
         receivables: receivables.rows,
         categories: categories.rows,

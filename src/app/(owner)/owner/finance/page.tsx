@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordAction } from "@/components/owner/RecordAction";
 import { useMemo, useState } from "react";
 import Decimal from "decimal.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -681,6 +682,10 @@ export default function OwnerFinancePage() {
                       <span className="rounded-full bg-white/20 px-2.5 py-0.5 font-mono text-[10px] font-bold">
                         CoA {acc.coaCode}
                       </span>
+                      {(demoMode || me?.role === "owner") && (
+                        <RecordAction kind="account" id={acc.id} name={acc.name}
+                          simulate={() => useFinanceStore.setState(state => ({ accounts: state.accounts.filter(item => item.id !== acc.id) }))} />
+                      )}
                       {!demoMode && acc.accountType !== "cash_drawer" && acc.accountType !== "cash_vault" && (
                         <button
                           type="button"

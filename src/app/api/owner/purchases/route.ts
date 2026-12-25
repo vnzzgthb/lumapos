@@ -36,7 +36,7 @@ export async function GET(request: Request) {
         client.query(
           `SELECT id, name, contact_person, phone_wa, email, address, payment_terms_days, bank_account_info, is_active, created_at
            FROM public.suppliers
-           WHERE business_id = $1
+           WHERE business_id = $1 AND is_active
            ORDER BY name ASC`,
           [session.businessId]
         ),
@@ -169,7 +169,7 @@ export async function POST(request: Request) {
       const data = await withUserDbContext(session.userId, async (client) => {
         const outletId = await writeOutlet(client, session, body.outletId);
         const supCheck = await client.query<{ id: string }>(
-          "SELECT id FROM public.suppliers WHERE id = $1 AND business_id = $2",
+          "SELECT id FROM public.suppliers WHERE id = $1 AND business_id = $2 AND is_active FOR SHARE",
           [body.supplierId, session.businessId]
         );
         if (!supCheck.rows[0]) {

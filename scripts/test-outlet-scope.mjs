@@ -1,3 +1,4 @@
+import { checkOwnerRecords } from "./test-owner-records.mjs";
 import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
@@ -277,6 +278,8 @@ try {
   const security=loadTs("../app/api/owner/security/route",resolve);
   await checkApprovalExpiry({owner:other,b:b2,o:x,order,query,scalar,requestVoid,operations,security,check});
   await checkPosApprovals({admin,clerk,b,z,a,drawB,query,scalar,modules,send,security,operations,check});
+  const records=loadTs("../app/api/owner/records/route",resolve);
+  await checkOwnerRecords({admin,clerk,query,scalar,send,records,modules,check,b,a,z,p,draw,transfer,financeRoute});
   await checkReportPeriods({...reports,admin:{...admin,userId:reportOwner,businessId:reportBiz,outletId:reports.o},
     modules,loadTs,resolve,statements:computeLiveSakEmkmStatements,check});
 } finally {

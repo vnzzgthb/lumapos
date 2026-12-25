@@ -143,6 +143,13 @@ export interface LivePosOperationsData {
   jobs: LiveServiceJobRow[];
   heldOrders: LiveHeldOrderRow[];
   shiftCashLogs: LiveShiftCashLogRow[];
+  cashApprovals: {
+    id: string;
+    label: string;
+    amount: string;
+    expires_at: string;
+    status: "pending" | "approved" | "rejected" | "expired";
+  }[];
   orders: LivePosOrderRow[];
   receivables: LiveReceivableRow[];
   categories: {
@@ -200,7 +207,10 @@ export function usePosLiveData() {
       lumaposApi.getPosOperations({
         outletId: requestedOutletId,
       }) as Promise<LivePosOperationsData>,
-    refetchInterval: (q) => approvalRefreshDelay(q.state.data?.orders.map((o) => o.pending_void?.expires_at) ?? []),
+    refetchInterval: (q) => approvalRefreshDelay([
+      ...(q.state.data?.orders.map((o) => o.pending_void?.expires_at) ?? []),
+      ...(q.state.data?.cashApprovals?.filter((a) => a.status === "pending").map((a) => a.expires_at) ?? []),
+    ]),
     enabled: !demoMode && Boolean(me?.businessId),
   });
 

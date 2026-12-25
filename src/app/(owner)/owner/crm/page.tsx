@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordAction } from "@/components/owner/RecordAction";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
@@ -13,7 +14,6 @@ import {
   AlertTriangle,
   X,
   Gift,
-  Trash2,
   Edit3,
   Search,
 } from "lucide-react";
@@ -303,30 +303,6 @@ export default function OwnerCrmPage() {
     }
   };
 
-  const handleDeleteVoucher = async (v: PromoVoucher) => {
-    setErrorMsg(null);
-    if (demoMode) {
-      useAdminStore.setState((s) => ({
-        vouchers: s.vouchers.filter((item) => item.id !== v.id),
-      }));
-      return;
-    }
-    try {
-      setBusy(true);
-      await lumaposApi.mutateOwnerCrm({
-        action: "delete_voucher",
-        voucherId: v.id,
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["owner-crm"] }),
-        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
-      ]);
-    } catch (err) {
-      setErrorMsg((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const sendRetentionWa = (name: string, phone: string, seg: RfmSegment) => {
     const activeVouchers = vouchers.filter((v) => v.isActive);
@@ -515,6 +491,10 @@ export default function OwnerCrmPage() {
                     <tr key={c.id} className="hover:bg-pastel-lilac/20">
                       <td className="px-5 py-4">
                         <p className="font-bold text-ink-primary">{c.name}</p>
+                        {(demoMode || me?.role === "owner") && (
+                          <RecordAction kind="customer" id={c.id} name={c.name}
+                            simulate={() => useAdminStore.setState(state => ({ customers: state.customers.filter(item => item.id !== c.id) }))} />
+                        )}
                         <p className="font-mono text-[11px] text-ink-muted">
                           {c.phoneWa.startsWith("62") ? `+${c.phoneWa}` : c.phoneWa} • {c.visitCount} kunjungan ({c.lastVisit})
                         </p>
@@ -595,16 +575,10 @@ export default function OwnerCrmPage() {
                     >
                       {v.isActive ? "Aktif" : "Nonaktif"}
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDeleteVoucher(v)}
-                      title="Hapus kupon permanen"
-                      aria-label={`Hapus kupon ${v.code}`}
-                      className="flex h-6 w-6 items-center justify-center rounded-full text-ink-muted transition hover:bg-semantic-downBg hover:text-semantic-down disabled:opacity-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    </button>
+                    {(demoMode || me?.role === "owner") && (
+                      <RecordAction kind="voucher" id={v.id} name={v.code}
+                        simulate={() => useAdminStore.setState(state => ({ vouchers: state.vouchers.filter(item => item.id !== v.id) }))} />
+                      )}
                   </div>
                 </div>
 

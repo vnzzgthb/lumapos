@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordAction } from "@/components/owner/RecordAction";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Decimal from "decimal.js";
@@ -23,8 +24,6 @@ import {
   ImagePlus,
   Package,
   Printer,
-  Archive,
-  RotateCcw,
 } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
 import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
@@ -561,34 +560,6 @@ export default function OwnerProductsPage() {
     });
   }, [products, search, typeFilter, showArchived]);
 
-  const handleToggleProductArchive = async (p: OwnerProductItem) => {
-    const nextActive = p.isActive === false;
-    setErrorMsg(null);
-    if (demoMode) {
-      setDemoProducts((prev) =>
-        prev.map((item) => (item.id === p.id ? { ...item, isActive: nextActive } : item))
-      );
-      setFeedback(nextActive ? `"${p.name}" diaktifkan kembali.` : `"${p.name}" diarsipkan.`);
-      return;
-    }
-    try {
-      setBusy(true);
-      await lumaposApi.updateOwnerProduct({ id: p.id, isActive: nextActive });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
-        queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
-      ]);
-      setFeedback(
-        nextActive
-          ? `"${p.name}" diaktifkan kembali ke katalog kasir.`
-          : `"${p.name}" diarsipkan (disembunyikan dari kasir, histori laporan tetap utuh).`
-      );
-    } catch (err) {
-      setErrorMsg((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const handleQuickRestockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -702,29 +673,6 @@ export default function OwnerProductsPage() {
     }
   };
 
-  const handleDeleteCategory = async (cat: { id: string; name: string }) => {
-    setErrorMsg(null);
-    if (demoMode) {
-      setDemoCategories((prev) => prev.filter((c) => c.id !== cat.id));
-      return;
-    }
-    try {
-      setBusy(true);
-      await lumaposApi.createOwnerProduct({
-        action: "delete_category",
-        categoryId: cat.id,
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
-        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
-      ]);
-      setFeedback(`Kategori "${cat.name}" dihapus.`);
-    } catch (err) {
-      setErrorMsg((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const handleUploadProductPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1193,23 +1141,11 @@ export default function OwnerProductsPage() {
                             <Edit3 className="h-3.5 w-3.5" strokeWidth={1.75} />
                             <span>Edit</span>
                           </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleToggleProductArchive(p)}
-                            title={p.isActive === false ? "Aktifkan kembali" : "Arsipkan produk"}
-                            className={`inline-flex h-8 w-8 items-center justify-center rounded-control border transition disabled:opacity-50 ${
-                              p.isActive === false
-                                ? "border-semantic-up/30 bg-semantic-upBg text-semantic-up"
-                                : "border-pastel-lilac bg-white text-ink-muted hover:border-semantic-down/30 hover:bg-semantic-downBg hover:text-semantic-down"
-                            }`}
-                          >
-                            {p.isActive === false ? (
-                              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
-                            ) : (
-                              <Archive className="h-3.5 w-3.5" strokeWidth={1.75} />
-                            )}
-                          </button>
+                          {(demoMode || me?.role === "owner") && (
+                            <RecordAction kind="product" id={p.id} name={p.name} restore={p.isActive === false}
+                              simulate={() => setDemoProducts(prev => prev.map(item =>
+                                item.id === p.id ? { ...item, isActive: p.isActive === false } : item))} />
+                      )}
                         </div>
                       </td>
                     </tr>
@@ -1489,15 +1425,10 @@ export default function OwnerProductsPage() {
                             : "Dapur"}
                         </span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleDeleteCategory(cat)}
-                        className="rounded-lg p-1 text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
-                        aria-label={`Hapus kategori ${cat.name}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      </button>
+                      {(demoMode || me?.role === "owner") && (
+                        <RecordAction kind="category" id={cat.id} name={cat.name}
+                          simulate={() => setDemoCategories(prev => prev.filter(c => c.id !== cat.id))} />
+                      )}
                     </div>
                   ))
                 )}

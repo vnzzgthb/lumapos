@@ -49,7 +49,7 @@ export async function GET(request: Request) {
           `SELECT fa.*, o.name AS outlet_name
            FROM public.financial_accounts fa
            LEFT JOIN public.outlets o ON o.id = fa.outlet_id
-           WHERE fa.business_id = $1
+           WHERE fa.business_id = $1 AND fa.is_active
              AND ($2::uuid IS NULL OR fa.outlet_id = $2::uuid)
            ORDER BY fa.created_at ASC`,
           [session.businessId, filterOutletId]
@@ -204,7 +204,7 @@ export async function POST(request: Request) {
       }
       const updated = await withUserDbContext(session.userId, async (client) => {
         const accCheck = await client.query<{ account_type: string }>(
-          "SELECT account_type FROM public.financial_accounts WHERE id = $1 AND business_id = $2",
+          "SELECT account_type FROM public.financial_accounts WHERE is_active AND id = $1 AND business_id = $2",
           [body.accountId, session.businessId]
         );
         if (!accCheck.rows[0]) return null;
@@ -214,7 +214,7 @@ export async function POST(request: Request) {
         const res = await client.query(
           `UPDATE public.financial_accounts
            SET mdr_rate_pct = $1, mdr_min_amount = $2
-           WHERE id = $3 AND business_id = $4
+           WHERE id = $3 AND business_id = $4 AND is_active
            RETURNING id, name, mdr_rate_pct, mdr_min_amount`,
           [mdrRatePct.toFixed(2), mdrMinAmount.toFixed(2), body.accountId, session.businessId]
         );
@@ -233,7 +233,7 @@ export async function POST(request: Request) {
 
       const data = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query<{ id: string; coa_code: string; name: string; outlet_id: string | null }>(
-          "SELECT id, coa_code, name, outlet_id FROM public.financial_accounts WHERE business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
+          "SELECT id, coa_code, name, outlet_id FROM public.financial_accounts WHERE is_active AND business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
           [session.businessId, [body.fromAccountId, body.toAccountId]]
         );
         const fromAcc = res.rows.find((r) => r.id === body.fromAccountId);
@@ -304,7 +304,7 @@ export async function POST(request: Request) {
           throw { code: "P0001", message: `Kode CoA ${coaCode} tidak terdaftar pada bagan akun usaha.` };
         }
         const accRes = await client.query<{ id: string; coa_code: string; outlet_id: string | null }>(
-          "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+          "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE is_active AND id = $1 AND business_id = $2 FOR UPDATE",
           [body.financialAccountId, session.businessId]
         );
         const acc = accRes.rows[0];
@@ -396,7 +396,7 @@ export async function POST(request: Request) {
         let payAcc: { id: string; coa_code: string; outlet_id: string | null } | null = null;
         if (finAccId) {
           const accRes = await client.query<{ id: string; coa_code: string; outlet_id: string | null }>(
-            "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+            "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE is_active AND id = $1 AND business_id = $2 FOR UPDATE",
             [finAccId, session.businessId]
           );
           payAcc = accRes.rows[0] ?? null;
@@ -481,7 +481,7 @@ export async function POST(request: Request) {
           throw { code: "P0001", message: "Nominal pembayaran melebihi sisa tagihan." };
         }
         const accRes = await client.query<{ id: string; coa_code: string; outlet_id: string | null }>(
-          "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE id = $1 AND business_id = $2 FOR UPDATE",
+          "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE is_active AND id = $1 AND business_id = $2 FOR UPDATE",
           [body.financialAccountId, session.businessId]
         );
         const acc = accRes.rows[0];

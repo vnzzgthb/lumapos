@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordArchive } from "@/components/owner/RecordAction";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
@@ -171,7 +172,7 @@ export default function OwnerSecurityPage() {
     }));
   }, [demoMode, demoStore.cartCancellations, securityQuery.data?.cartCancellations]);
 
-  const [tab, setTab] = useState<"approvals" | "devices" | "audit" | "fraud" | "backup">("approvals");
+  const [tab, setTab] = useState<"approvals" | "devices" | "audit" | "fraud" | "backup" | "archive">("approvals");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -420,6 +421,7 @@ export default function OwnerSecurityPage() {
           { id: "devices" as const, label: "Active Devices & Kill Switch" },
           { id: "audit" as const, label: "Immutable Audit Trail" },
           { id: "fraud" as const, label: "Anti-Fraud Cart Cancel" },
+          ...(!demoMode && isOwnerRole ? [{ id: "archive" as const, label: "Arsip" }] : []),
           { id: "backup" as const, label: "Backup & Restore DB" },
         ].map((t) => (
           <button
@@ -695,6 +697,10 @@ export default function OwnerSecurityPage() {
       )}
 
       {/* TAB 5: ISOLATED TENANT DATABASE EXPORT & IMPORT */}
+      {tab === "archive" && !demoMode && isOwnerRole && me?.businessId && (
+        <RecordArchive businessId={me.businessId} />
+      )}
+
       {tab === "backup" && (
         <motion.div variants={bentoCardVariants} className="bento-card space-y-5 p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">

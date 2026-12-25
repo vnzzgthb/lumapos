@@ -48,6 +48,8 @@ async function resolveCategoryId(
       : null;
 
   if (isUuid(categoryId)) {
+    const active = await client.query("SELECT 1 FROM public.categories WHERE id=$1 AND business_id=$2 AND is_active FOR SHARE", [categoryId,businessId]);
+    if (!active.rowCount) throw { code: "P0001", message: "Kategori sudah diarsipkan atau tidak tersedia." };
     if (validColor) {
       await client.query(
         "UPDATE public.categories SET color_token = $1 WHERE id = $2 AND business_id = $3",
@@ -58,10 +60,11 @@ async function resolveCategoryId(
   }
   const name = strField(categoryName, 80);
   if (!name) return null;
-  const found = await client.query<{ id: string }>(
-    "SELECT id FROM public.categories WHERE business_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1",
+  const found = await client.query<{ id: string; is_active: boolean }>(
+    "SELECT id, is_active FROM public.categories WHERE business_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1 FOR SHARE",
     [businessId, name]
   );
+  if (found.rows[0]?.is_active === false) throw { code: "P0001", message: "Pulihkan kategori dari arsip terlebih dahulu." };
   if (found.rows[0]) {
     if (validColor) {
       await client.query(
@@ -590,7 +593,7 @@ export async function GET(request: Request) {
           [session.businessId, filterOutletId]
         ),
         client.query(
-          "SELECT id, parent_id, name, color_token, sort_order, kitchen_station, is_active FROM public.categories WHERE business_id = $1 ORDER BY sort_order ASC, name ASC",
+          "SELECT id, parent_id, name, color_token, sort_order, kitchen_station, is_active FROM public.categories WHERE business_id = $1 AND is_active ORDER BY sort_order ASC, name ASC",
           [session.businessId]
         ),
         client.query(
@@ -640,10 +643,11 @@ export async function POST(request: Request) {
     }
     try {
       const data = await withUserDbContext(session.userId, async (client) => {
-        const found = await client.query<{ id: string }>(
-          "SELECT id FROM public.categories WHERE business_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1",
+        const found = await client.query<{ id: string; is_active: boolean }>(
+          "SELECT id, is_active FROM public.categories WHERE business_id = $1 AND LOWER(name) = LOWER($2) LIMIT 1 FOR SHARE",
           [session.businessId, catName]
         );
+        if (found.rows[0]?.is_active === false) throw { code: "P0001", message: "Pulihkan kategori dari arsip terlebih dahulu." };
         if (found.rows[0]) {
           const upd = await client.query(
             `UPDATE public.categories
@@ -669,24 +673,7 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "delete_category") {
-    if (!isUuid(body.categoryId)) {
-      return NextResponse.json({ error: "categoryId tidak valid." }, { status: 400 });
-    }
-    try {
-      await withUserDbContext(session.userId, async (client) => {
-        await client.query(
-          "UPDATE public.products SET category_id = NULL WHERE business_id = $1 AND category_id = $2",
-          [session.businessId, body.categoryId]
-        );
-        await client.query(
-          "DELETE FROM public.categories WHERE id = $1 AND business_id = $2",
-          [body.categoryId, session.businessId]
-        );
-      });
-      return NextResponse.json({ data: { deleted: true } });
-    } catch (err) {
-      return pgErrorResponse(err, "POST /api/owner/products delete_category");
-    }
+    return NextResponse.json({ error: "Gunakan menu arsip kategori dan isi alasan penghapusan." }, { status: 409 });
   }
 
   if (body.action === "quick_restock") {
@@ -1009,7 +996,11 @@ export async function PATCH(request: Request) {
       if (body.hasBomRecipe !== undefined) push("has_bom_recipe", Boolean(body.hasBomRecipe));
       if (body.isSellable !== undefined) push("is_sellable", Boolean(body.isSellable));
       if (body.isFavorite !== undefined) push("is_favorite", Boolean(body.isFavorite));
-      if (body.isActive !== undefined) push("is_active", Boolean(body.isActive));
+      if (body.isActive !== undefined) {
+        const changed = await client.query("SELECT 1 FROM public.products WHERE id=$1 AND business_id=$2 AND is_active<>$3",
+          [productId, session.businessId, Boolean(body.isActive)]);
+        if (changed.rowCount) throw { code: "P0001", message: "Gunakan Hapus atau Pulihkan pada daftar produk." };
+      }
       if (body.outletOverrides && typeof body.outletOverrides === "object") {
         push("outlet_overrides", JSON.stringify(body.outletOverrides), "::jsonb");
       }

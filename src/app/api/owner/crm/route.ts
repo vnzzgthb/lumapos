@@ -27,7 +27,7 @@ export async function GET() {
                   credit_limit, current_debt, total_spent, visit_count, last_visit_at,
                   rfm_segment, is_anonymized, created_at
            FROM public.customers
-           WHERE business_id = $1
+           WHERE business_id = $1 AND archived_at IS NULL AND NOT is_anonymized
            ORDER BY total_spent DESC, created_at DESC`,
           [session.businessId]
         ),
@@ -35,7 +35,7 @@ export async function GET() {
           `SELECT id, promotion_id, code, name, discount_type, discount_value, max_discount_amount,
                   min_order_amount, usage_limit, usage_count, starts_at, ends_at, is_active, created_at
            FROM public.vouchers
-           WHERE business_id = $1
+           WHERE business_id = $1 AND archived_at IS NULL
            ORDER BY created_at DESC`,
           [session.businessId]
         ),
@@ -74,7 +74,7 @@ export async function POST(request: Request) {
       const data = await withUserDbContext(session.userId, async (client) => {
         const dup = await client.query<{ id: string; name: string }>(
           `SELECT id, name FROM public.customers
-           WHERE business_id = $1
+           WHERE business_id = $1 AND archived_at IS NULL AND NOT is_anonymized
              AND CASE
                    WHEN REGEXP_REPLACE(COALESCE(phone_wa, ''), '\D', '', 'g') LIKE '0%'
                    THEN '62' || SUBSTRING(REGEXP_REPLACE(COALESCE(phone_wa, ''), '\D', '', 'g') FROM 2)
@@ -174,25 +174,7 @@ export async function POST(request: Request) {
     }
 
     if (body.action === "delete_voucher") {
-      if (!VOUCHER_ROLES.includes(session.role as (typeof VOUCHER_ROLES)[number])) {
-        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-      }
-      if (!isUuid(body.voucherId)) {
-        return NextResponse.json({ error: "voucherId tidak valid." }, { status: 400 });
-      }
-      const deleted = await withUserDbContext(session.userId, async (client) => {
-        const res = await client.query(
-          `DELETE FROM public.vouchers
-           WHERE id = $1 AND business_id = $2
-           RETURNING id, code`,
-          [body.voucherId, session.businessId]
-        );
-        return res.rows[0] ?? null;
-      });
-      if (!deleted) {
-        return NextResponse.json({ error: "Voucher tidak ditemukan." }, { status: 404 });
-      }
-      return NextResponse.json({ data: deleted });
+      return NextResponse.json({ error: "Gunakan menu arsip kupon dan isi alasan penghapusan." }, { status: 409 });
     }
 
     return NextResponse.json({ error: "Action tidak dikenali." }, { status: 400 });
@@ -216,7 +198,7 @@ export async function PATCH(request: Request) {
       const res = await client.query(
         `UPDATE public.vouchers
          SET is_active = $1
-         WHERE id = $2 AND business_id = $3
+         WHERE id = $2 AND business_id = $3 AND archived_at IS NULL
          RETURNING id, code, is_active`,
         [body.isActive, body.voucherId, session.businessId]
       );

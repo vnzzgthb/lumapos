@@ -55,7 +55,8 @@ export default function PosShiftPage() {
 
   const [activeTab, setActiveTab] = useState<"status" | "petty" | "closing">("status");
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
+  const cashRequests = demoMode ? [] : ops?.cashApprovals ?? [];
+  const waiting = cashRequests.some((a) => a.status === "pending");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // State Buka Shift
@@ -270,8 +271,7 @@ export default function PosShiftPage() {
         receiptPhotoPath = uploaded.path;
       }
 
-      setNotice("");
-      const result = await lumaposApi.mutatePosOperations({
+      await lumaposApi.mutatePosOperations({
         action: "log_shift_cash",
         outletId: effectiveOutletId,
         shiftId: liveShift.id,
@@ -280,11 +280,7 @@ export default function PosShiftPage() {
         amount: logAmount,
         notes: logNotes.trim(),
         receiptPhotoPath,
-      }) as { status: string };
-      setNotice(result.status === "pending"
-        ? "Menunggu Admin Utama. Kas belum berubah. Tunggu persetujuan sebelum memindahkan uang."
-        : "Mutasi kas tercatat.");
-
+      });
       setLogAmount(0);
       setLogNotes("");
       setLogReceipt("");
@@ -396,7 +392,9 @@ export default function PosShiftPage() {
         </span>
       </div>
 
-      {notice && <p role="status" className="rounded-control bg-pastel-lilac p-3 text-sm text-ink-primary">{notice}</p>}
+      {waiting && <p role="status" className="rounded-control bg-pastel-lilac p-3 text-sm text-ink-primary">
+        Kas belum berubah. Tunggu persetujuan Admin Utama sebelum memindahkan uang atau menutup shift.
+      </p>}
       {errorMsg && (
         <div
           role="alert"
@@ -737,7 +735,7 @@ export default function PosShiftPage() {
 
             <button
               type="submit"
-              disabled={status !== "open" || busy}
+              disabled={status !== "open" || busy || waiting}
               className="cta-pastel-gradient flex h-11 w-full items-center justify-center rounded-control text-xs font-bold disabled:opacity-45"
             >
               {busy ? "Menyimpan..." : !demoMode && me?.role !== "owner" ? "Ajukan Mutasi ke Admin Utama" : "Simpan Mutasi Kas Laci"}
@@ -748,6 +746,17 @@ export default function PosShiftPage() {
             <h2 className="mb-4 text-sm font-bold text-ink-primary">
               Riwayat Mutasi Kas Shift Berjalan
             </h2>
+            {cashRequests.length > 0 && (
+              <div className="mb-4 rounded-control bg-pastel-lilac/50 p-3 text-xs text-ink-primary" aria-live="polite">
+                <h3 className="mb-2 font-bold">Pengajuan kas terakhir</h3>
+                {cashRequests.map((a) => (
+                  <div key={a.id} className="flex flex-wrap justify-between gap-2 py-1">
+                    <span className="tabular-nums">{a.label} · {formatIDR(Number(a.amount))}</span>
+                    <strong>{{pending:"Menunggu", approved:"Disetujui", rejected:"Ditolak", expired:"Kedaluwarsa"}[a.status]}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
             {cashLogs.length === 0 ? (
               <p className="rounded-2xl border border-dashed border-pastel-lavender/60 p-8 text-center text-xs text-ink-muted">
                 Belum ada mutasi kas masuk/keluar pada shift ini.

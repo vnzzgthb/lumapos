@@ -1,5 +1,6 @@
 'use client';
 
+import { RecordAction } from "@/components/owner/RecordAction";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Decimal from "decimal.js";
@@ -461,6 +462,10 @@ export default function OwnerPurchasesPage() {
                         <p className="text-[10px] text-ink-muted tabular-nums">
                           Landed Cost: {formatIDR(po.landedCost)}
                         </p>
+                        {(demoMode || me?.role === "owner") && po.status === "ordered" && (demoMode || purchasesQuery.data?.purchaseOrders.find(row => row.id === po.id)?.status !== "partial") && (
+                          <RecordAction kind="purchase_order" id={po.id} name={po.poNumber}
+                            simulate={() => useOperationsStore.setState(state => ({ purchaseOrders: state.purchaseOrders.filter(item => item.id !== po.id) }))} />
+                        )}
                         {po.status === "ordered" && (
                           <button
                             onClick={() => {
@@ -504,6 +509,10 @@ export default function OwnerPurchasesPage() {
               suppliers.map((s) => (
                 <div key={s.id} className="rounded-2xl border border-pastel-lilac bg-white/90 p-3.5">
                   <p className="text-xs font-bold text-ink-primary">{s.name}</p>
+                  {(demoMode || me?.role === "owner") && (
+                    <RecordAction kind="supplier" id={s.id} name={s.name}
+                      simulate={() => useOperationsStore.setState(state => ({ suppliers: state.suppliers.filter(item => item.id !== s.id) }))} />
+                  )}
                   <p className="mt-0.5 text-[11px] text-ink-secondary">
                     PIC: {s.contactPerson} • Tempo {s.paymentTermsDays} Hari
                   </p>
