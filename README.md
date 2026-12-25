@@ -109,11 +109,11 @@ PLATFORM_ADMIN_USERNAME=superadmin
 PLATFORM_ADMIN_PASSWORD=PasswordSuperAdminKuat123!
 NEXT_PUBLIC_ADMIN_WHATSAPP=6281200000000
 
-NEXT_PUBLIC_SITE_URL=https://pos.domain-anda.com
+NEXT_PUBLIC_SITE_URL=https://lumapos.digitune.my.id
 NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false
 
 # Khusus Traefik (cek nama network Traefik via `docker network ls`, umumnya `traefik_default`)
-TRAEFIK_DOMAIN=pos.domain-anda.com
+TRAEFIK_DOMAIN=lumapos.digitune.my.id
 TRAEFIK_NETWORK=traefik_default
 TRAEFIK_ENTRYPOINT=websecure
 TRAEFIK_CERTRESOLVER=letsencrypt
@@ -129,7 +129,7 @@ docker compose -f docker-compose.yml -f docker-compose.traefik.yml --env-file .e
 Cek status container & kesehatan API:
 ```bash
 docker compose ps
-curl https://pos.domain-anda.com/api/health
+curl https://lumapos.digitune.my.id/api/health
 ```
 
 #### 3. Alternatif Tanpa Traefik (Caddy / Cloudflare Tunnel)
@@ -139,22 +139,17 @@ docker compose --env-file .env.local up -d --build
 ```
 - **Contoh Caddyfile** (`/etc/caddy/Caddyfile`):
   ```caddy
-  pos.domain-anda.com {
+  lumapos.digitune.my.id {
       reverse_proxy 127.0.0.1:3200 {
           flush_interval -1
       }
   }
   ```
-- **Cloudflare Tunnel**: Arahkan Public Hostname `pos.domain-anda.com` ke Service `http://127.0.0.1:3200`.
+- **Cloudflare Tunnel**: Arahkan Public Hostname `lumapos.digitune.my.id` ke Service `http://127.0.0.1:3200`.
 
-#### 4. Cara Update Versi Baru di VPS
-```bash
-cd lumapos
-git pull origin main
-docker compose -f docker-compose.yml -f docker-compose.traefik.yml --env-file .env.local up -d --build
-# Jika ada pembaruan skema/trigger SQL di db/init/02-saas-hardening.sql:
-docker exec -i lumapos-db psql -v ON_ERROR_STOP=1 -U lumapos -d lumapos_db < db/init/02-saas-hardening.sql
-```
+#### 4. Pembaruan pada VPS yang sudah berjalan
+
+Ikuti [panduan rilis skema 13](docs/TAHAP-8D.md) sebelum mengganti container aplikasi. Volume PostgreSQL lama tidak menjalankan ulang berkas inisialisasi. Pastikan cadangan dapat dipulihkan, lalu jalankan hanya migrasi yang belum terpasang secara berurutan dan verifikasi skema sebelum membuka transaksi.
 
 ---
 

@@ -3,5 +3,10 @@ node_modules
 .git
 .env
 .env.local
+.env.*
+uploads
+*.sql.gz
+*.dump
+*.tar.gz
 npm-debug.log
 *.zip
