@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { dbQuery } from "@/lib/db/pool";
+import { authQuery } from "@/lib/db/pool";
 import {
   getServerSession,
   getSessionCookieOptions,
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
 
   try {
     // Jika bukan login pertama paksa (must_change_password = FALSE), wajib verifikasi password/PIN lama
-    const userCheck = await dbQuery<{
+    const userCheck = await authQuery<{
       must_change_password: boolean;
       has_pass: boolean;
       pass_ok: boolean;
@@ -51,7 +51,7 @@ export async function POST(request: Request) {
        FROM public.app_users u
        WHERE u.id = $1
        LIMIT 1`,
-      [session.userId, currentPassword]
+      [session.userId, currentPassword], session.userId
     );
     const uRow = userCheck.rows[0];
     const isStaffPinAccount =
@@ -98,18 +98,18 @@ export async function POST(request: Request) {
 
     if (isStaffPinAccount) {
       // Pegawai non-owner login menggunakan PIN 6 digit pada staff_memberships.pin_hash
-      await dbQuery(
+      await authQuery(
         `UPDATE public.staff_memberships
          SET pin_hash = crypt($1, gen_salt('bf', 10)),
              pin_failed_attempts = 0,
              pin_locked_until = NULL,
              updated_at = NOW()
          WHERE user_id = $2 AND business_id = $3 AND is_active = TRUE`,
-        [newPassword.trim(), session.userId, session.businessId]
+        [newPassword.trim(), session.userId, session.businessId], session.userId
       );
     } else {
       // Owner / Superadmin: perbarui HANYA app_users.password_hash (jangan timpa pin_hash 6 digit /pin-lock!)
-      await dbQuery(
+      await authQuery(
         `UPDATE public.app_users
          SET password_hash = crypt($1, gen_salt('bf', 10)),
              must_change_password = FALSE,

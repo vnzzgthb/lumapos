@@ -27,7 +27,6 @@ const BACKUP_TABLES = [
   "inventory_balances",
   "inventory_batches",
   "cashier_shifts",
-  "shift_cash_logs",
   "orders",
   "order_items",
   "order_payments",
@@ -36,6 +35,7 @@ const BACKUP_TABLES = [
   "approval_requests",
   "journal_entries",
   "journal_lines",
+  "shift_cash_logs",
 ] as const;
 
 type BackupTable = (typeof BACKUP_TABLES)[number];
@@ -136,6 +136,9 @@ export async function POST(request: Request) {
 
   try {
     const result = await withUserDbContext(session.userId, async (client) => {
+      // Restore the original shift logs after their journal lines, without
+      // re-posting a historical expense to a register that is open today.
+      await client.query("SET LOCAL app.importing_shift_logs = 'on'");
       const importedCounts: Record<string, number> = {};
       let totalInserted = 0;
 

@@ -498,6 +498,17 @@ export async function POST(request: Request) {
           throw { code: "P0001", message: "Hanya transaksi selesai yang dapat diajukan void." };
         }
 
+        const closedCash = await client.query(
+          `SELECT 1 FROM public.orders o
+           WHERE o.id=$1 AND o.business_id=$2
+             AND EXISTS (SELECT FROM public.order_payments WHERE order_id=o.id AND method='cash')
+             AND NOT EXISTS (SELECT FROM public.cashier_shifts WHERE id=o.shift_id AND status='open')`,
+          [ord.id, session.businessId]
+        );
+        if (closedCash.rowCount) {
+          throw { code: "P0001", message: "Shift sudah ditutup. Hubungi Admin Utama untuk rekonsiliasi void tunai." };
+        }
+
         const paid = await client.query(
           `SELECT 1 FROM public.ap_ar_ledgers
            WHERE business_id=$1 AND outlet_id=$2 AND reference_type='pos_order' AND reference_id=$3

@@ -28,6 +28,9 @@ export async function checkPosApprovals({admin,clerk,b,z,a,drawB,query,scalar,mo
   assert.equal((await myCash())[0].status,"pending");
   assert.equal(await balance(),before);
   await assert.rejects(post(cash),/menunggu/);
+  await assert.rejects(scalar(clerk,"SELECT close_shift_blind($1,0) r",[shiftId]),/menunggu persetujuan/);
+  assert.equal(await value("SELECT status r FROM cashier_shifts WHERE id=$1",[shiftId]),"open");
+  check("Pengajuan kas aktif menahan penutupan shift");
   await assert.rejects(scalar(clerk,"SELECT pos_approval($1,NULL,NULL,NULL,NULL,$2,'approved') r",[b,one.request_id]),/Admin Utama/);
   await decide(one,"rejected");
   assert.equal(await balance(),before);

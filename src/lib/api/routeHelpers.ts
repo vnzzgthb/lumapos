@@ -11,7 +11,7 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session";
 import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
-import { dbQuery, withUserDbContext } from "@/lib/db/pool";
+import { authQuery, withUserDbContext } from "@/lib/db/pool";
 
 const SESSION_CHECK_TTL_MS = 15_000;
 const revokedSessionCache = new Map<string, { expiresAt: number; isRevoked: boolean }>();
@@ -33,7 +33,7 @@ async function checkSessionRevokedStatus(
   }
 
   try {
-    const res = await dbQuery<{ is_revoked: boolean }>(
+    const res = await authQuery<{ is_revoked: boolean }>(
       "SELECT is_revoked FROM public.active_sessions WHERE id = $1 LIMIT 1",
       [sessionId]
     );

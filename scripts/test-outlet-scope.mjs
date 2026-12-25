@@ -1,9 +1,10 @@
+import { checkDrawerReconciliation } from "./test-drawer-reconciliation.mjs";
 import { checkOwnerRecords } from "./test-owner-records.mjs";
 import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 07.
+// Only for an ephemeral database initialized with db/init/01 through 13.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -64,6 +65,9 @@ const po = async (o,prod) => {
 };
 await po(a,p);
 const docB=await po(z,pB);
+const financeOwner=await person(), financeBiz=await business(financeOwner), financeOutlet=await outlet(financeBiz,"Drawer");
+const financeAdmin={userId:financeOwner,businessId:financeBiz,outletId:financeOutlet,role:"owner"};
+const testDrawer=await account(financeBiz,financeOutlet), testCashier=await bind(financeBiz,financeOutlet,"cashier");
 const monthAdmin = await seedMonthlyHistory({dbQuery,id,person,business,outlet});
 const reportOwner=await person(), reportBiz=await business(reportOwner);
 const reports=await seedReportPeriods({dbQuery,b:reportBiz,owner:reportOwner,
@@ -287,6 +291,8 @@ try {
   await checkReportPeriods({...reports,admin:{...admin,userId:reportOwner,businessId:reportBiz,outletId:reports.o},
     modules,loadTs,resolve,statements:computeLiveSakEmkmStatements,check});
   await checkMonthlyHistory({admin:monthAdmin,modules,loadTs,resolve,store:useOwnerFilterStore,scalar,check});
+  await checkDrawerReconciliation({admin:financeAdmin,drawer:testDrawer,clerk:testCashier,
+    scalar,postFinance,requestVoid,modules,check});
 } finally {
   await getDbPool().end();
   delete globalThis.__lumaposPgPool;

@@ -108,6 +108,9 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     };
   }, [demoMode, syncToday]);
 
+  // The static build can predate the user's WIB calendar by days or months.
+  const [calendarReady, setCalendarReady] = useState(false);
+  useEffect(() => setCalendarReady(true), []);
   const [dateOpen, setDateOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
@@ -223,6 +226,8 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     }
     setDateOpen(false);
   };
+
+  if (!calendarReady) return <main role="status" className="p-5 text-sm text-ink-secondary">Memuat dasbor…</main>;
 
   return (
     <div

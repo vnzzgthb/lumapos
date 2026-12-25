@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { dbQuery } from "@/lib/db/pool";
+import { authQuery } from "@/lib/db/pool";
 import { markSessionRevoked } from "@/lib/api/routeHelpers";
 import {
   getSessionCookieOptions,
@@ -30,6 +30,17 @@ function normalizeStaffIdentifier(raw: string): string {
   const clean = raw.trim().toLowerCase();
   if (!clean) return "";
   return clean.includes("@") ? clean : `${clean}@staff.lumapos.local`;
+}
+
+// Resolve the identity first. The membership lookup still runs under the
+// existing branch policy for this user, including on a restricted connection.
+async function loginIdentity(emails: string[]) {
+  const result = await authQuery<{ id: string }>(
+    `SELECT id FROM public.app_users WHERE LOWER(email)=ANY($1::text[])
+     ORDER BY array_position($1::text[],LOWER(email)), id LIMIT 1`,
+    [emails.map(email => email.toLowerCase())]
+  );
+  return result.rows[0]?.id;
 }
 
 export async function POST(request: Request) {
@@ -192,7 +203,8 @@ export async function POST(request: Request) {
 
     const ownerEmail = normalizeOwnerLogin(rawIdentifier);
     try {
-      const userRes = await dbQuery<{
+      const identity = await loginIdentity([ownerEmail, rawIdentifier]);
+      const userRes = await authQuery<{
         user_id: string;
         email: string;
         full_name: string;
@@ -237,10 +249,10 @@ export async function POST(request: Request) {
            ON w.user_id = u.id OR LOWER(w.email) = LOWER(u.email)
          LEFT JOIN public.staff_memberships sm
            ON sm.user_id = u.id AND sm.is_active = TRUE
-         WHERE LOWER(u.email) = $1 OR LOWER(u.email) = $2
+         WHERE u.id = $1 AND LOWER(u.email) = ANY($2::text[])
          ORDER BY sm.created_at ASC
          LIMIT 1`,
-        [rawIdentifier, ownerEmail, rawSecret]
+        [identity, [rawIdentifier, ownerEmail], rawSecret], identity
       );
 
       const acc = userRes.rows[0];
@@ -316,7 +328,7 @@ export async function POST(request: Request) {
           acc.locked_until && new Date(acc.locked_until).getTime() <= Date.now()
         );
         const nextAttempts = (lockExpired ? 0 : acc.failed_login_attempts) + 1;
-        await dbQuery(
+        await authQuery(
           `UPDATE public.app_users
            SET failed_login_attempts = $1,
                locked_until = CASE WHEN $1 >= 5 THEN NOW() + INTERVAL '15 minutes' ELSE NULL END
@@ -330,7 +342,7 @@ export async function POST(request: Request) {
         );
       }
 
-      await dbQuery(
+      await authQuery(
         `UPDATE public.app_users
          SET failed_login_attempts = 0, locked_until = NULL, last_login_at = NOW()
          WHERE id = $1`,
@@ -340,7 +352,7 @@ export async function POST(request: Request) {
       let sessionId: string | null = null;
       if (acc.business_id) {
         // Single-Session Enforcement (1 Akun = 1 Perangkat Aktif): cabut seluruh sesi lama user ini
-        const revokedOld = await dbQuery<{ id: string }>(
+        const revokedOld = await authQuery<{ id: string }>(
           `UPDATE public.active_sessions
            SET is_revoked = TRUE
            WHERE user_id = $1 AND is_revoked = FALSE
@@ -351,7 +363,7 @@ export async function POST(request: Request) {
           markSessionRevoked(r.id);
         }
 
-        const sesRow = await dbQuery<{ id: string }>(
+        const sesRow = await authQuery<{ id: string }>(
           `INSERT INTO public.active_sessions
              (business_id, user_id, outlet_id, device_fingerprint, device_name, ip_address, user_agent)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -426,7 +438,7 @@ export async function POST(request: Request) {
     let targetBusinessId: string | null = null;
     let scopedStaffEmail = normalizedStaffEmail;
     if (storeCode) {
-      const bizRes = await dbQuery<{ id: string }>(
+      const bizRes = await authQuery<{ id: string }>(
         "SELECT id FROM public.businesses WHERE UPPER(store_code) = $1 LIMIT 1",
         [storeCode]
       );
@@ -443,7 +455,8 @@ export async function POST(request: Request) {
       }
     }
 
-    const found = await dbQuery<{
+    const identity = await loginIdentity([scopedStaffEmail, normalizedStaffEmail, rawIdentifier]);
+    const found = await authQuery<{
       user_id: string;
       email: string;
       full_name: string;
@@ -469,16 +482,16 @@ export async function POST(request: Request) {
               sm.pin_failed_attempts,
               sm.pin_locked_until::text AS pin_locked_until,
               CASE
-                WHEN sm.pin_hash IS NOT NULL THEN (crypt($4, sm.pin_hash) = sm.pin_hash)
+                WHEN sm.pin_hash IS NOT NULL THEN (crypt($3, sm.pin_hash) = sm.pin_hash)
                 ELSE FALSE
               END AS pin_matched
        FROM public.app_users u
        JOIN public.staff_memberships sm ON sm.user_id = u.id
-       WHERE ($5::uuid IS NULL OR sm.business_id = $5::uuid)
-         AND (LOWER(u.email) = $1 OR LOWER(u.email) = $2 OR LOWER(u.email) = $3)
+       WHERE ($4::uuid IS NULL OR sm.business_id = $4::uuid)
+         AND u.id = $1 AND LOWER(u.email) = ANY($2::text[])
        ORDER BY sm.is_active DESC, sm.created_at ASC
        LIMIT 1`,
-      [rawIdentifier, scopedStaffEmail, normalizedStaffEmail, staffPin, targetBusinessId]
+      [identity, [scopedStaffEmail, normalizedStaffEmail, rawIdentifier], staffPin, targetBusinessId], identity
     );
 
     const acc = found.rows[0];
@@ -535,15 +548,15 @@ export async function POST(request: Request) {
         acc.pin_locked_until && new Date(acc.pin_locked_until).getTime() <= Date.now()
       );
       const nextAttempts = (pinLockExpired ? 0 : acc.pin_failed_attempts) + 1;
-      await dbQuery(
+      await authQuery(
         `UPDATE public.staff_memberships
          SET pin_failed_attempts = $1,
              pin_locked_until = CASE WHEN $1 >= 5 THEN NOW() + INTERVAL '15 minutes' ELSE NULL END
          WHERE id = $2`,
-        [nextAttempts, acc.membership_id]
+        [nextAttempts, acc.membership_id], acc.user_id
       );
       if (nextAttempts >= 5) {
-        await dbQuery(
+        await authQuery(
           `INSERT INTO public.audit_logs (business_id, actor_id, actor_role, action, entity_name, entity_id, new_data)
            VALUES ($1, $2, $3, 'STAFF_LOGIN_LOCKOUT', 'staff_memberships', $4, $5::jsonb)`,
           [
@@ -562,18 +575,18 @@ export async function POST(request: Request) {
       );
     }
 
-    await dbQuery(
+    await authQuery(
       `UPDATE public.staff_memberships
        SET pin_failed_attempts = 0, pin_locked_until = NULL
        WHERE id = $1`,
-      [acc.membership_id]
+      [acc.membership_id], acc.user_id
     );
-    await dbQuery("UPDATE public.app_users SET last_login_at = NOW() WHERE id = $1", [
+    await authQuery("UPDATE public.app_users SET last_login_at = NOW() WHERE id = $1", [
       acc.user_id,
     ]);
 
     // Single-Session Enforcement (1 Akun Kasir = 1 Perangkat Aktif): cabut sesi lama akun ini
-    const revokedOldStaff = await dbQuery<{ id: string }>(
+    const revokedOldStaff = await authQuery<{ id: string }>(
       `UPDATE public.active_sessions
        SET is_revoked = TRUE
        WHERE user_id = $1 AND is_revoked = FALSE
@@ -584,7 +597,7 @@ export async function POST(request: Request) {
       markSessionRevoked(r.id);
     }
 
-    const sesRow = await dbQuery<{ id: string }>(
+    const sesRow = await authQuery<{ id: string }>(
       `INSERT INTO public.active_sessions
          (business_id, user_id, outlet_id, device_fingerprint, device_name, ip_address, user_agent)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -601,7 +614,7 @@ export async function POST(request: Request) {
     );
     const sessionId = sesRow.rows[0]?.id ?? null;
 
-    await dbQuery(
+    await authQuery(
       `INSERT INTO public.audit_logs
          (business_id, actor_id, actor_role, action, entity_name, entity_id, ip_address, new_data)
        VALUES ($1, $2, $3, 'STAFF_LOGIN_SUCCESS', 'active_sessions', $4, $5, $6::jsonb)`,

@@ -1,6 +1,6 @@
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
 
-const globalForPg = globalThis as unknown as { __lumaposPgPool?: Pool };
+const globalForPg = globalThis as unknown as { __lumaposPgPool?: Pool; __lumaposAuthPool?: Pool };
 
 export function getDbPool(): Pool {
   if (!globalForPg.__lumaposPgPool) {
@@ -26,9 +26,9 @@ export function getDbPool(): Pool {
  */
 export async function withUserDbContext<T>(
   userId: string,
-  fn: (client: PoolClient) => Promise<T>
+  fn: (client: PoolClient) => Promise<T>,
+  pool = getDbPool()
 ): Promise<T> {
-  const pool = getDbPool();
   const client = await pool.connect();
 
   // Satu koneksi pg hanya boleh menjalankan satu query sekaligus (Promise.all di route
@@ -70,4 +70,26 @@ export async function dbQuery<T extends QueryResultRow = QueryResultRow>(
 ): Promise<QueryResult<T>> {
   const pool = getDbPool();
   return pool.query<T>(text, params);
+}
+
+// Only identity, session and subscription queries run before a user context
+// exists. A restricted application role keeps its existing RLS policies.
+export async function authQuery<T extends QueryResultRow = QueryResultRow>(
+  text: string,
+  params?: unknown[],
+  userId?: string
+): Promise<QueryResult<T>> {
+  const connectionString = process.env.AUTH_DATABASE_URL;
+  if (!connectionString) return dbQuery<T>(text, params);
+  globalForPg.__lumaposAuthPool ??= new Pool({
+    connectionString,
+    max: 5,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: 15_000,
+  });
+  const pool = globalForPg.__lumaposAuthPool;
+  return userId
+    ? withUserDbContext(userId, client => client.query<T>(text, params), pool)
+    : pool.query<T>(text, params);
 }

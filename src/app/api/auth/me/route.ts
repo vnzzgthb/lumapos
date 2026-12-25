@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { dbQuery } from "@/lib/db/pool";
+import { authQuery } from "@/lib/db/pool";
 import {
   getServerSession,
   getSessionCookieOptions,
@@ -22,7 +22,7 @@ export async function GET(request: Request) {
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
   if (!demoMode && session.sessionId && process.env.DATABASE_URL) {
     try {
-      const check = await dbQuery<{ is_revoked: boolean }>(
+      const check = await authQuery<{ is_revoked: boolean }>(
         "SELECT is_revoked FROM public.active_sessions WHERE id = $1 LIMIT 1",
         [session.sessionId]
       );

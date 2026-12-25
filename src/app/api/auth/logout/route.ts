@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { dbQuery } from "@/lib/db/pool";
+import { authQuery } from "@/lib/db/pool";
 import {
   getServerSession,
   LAST_ACTIVE_COOKIE_NAME,
@@ -14,7 +14,7 @@ export async function POST() {
 
   if (!demoMode && session?.sessionId && process.env.DATABASE_URL) {
     try {
-      await dbQuery(
+      await authQuery(
         `UPDATE public.active_sessions
          SET is_revoked = TRUE, revoked_at = NOW()
          WHERE id = $1`,

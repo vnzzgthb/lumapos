@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { dbQuery } from "@/lib/db/pool";
+import { authQuery } from "@/lib/db/pool";
 
 export interface TenantAccessResult {
   ok: boolean;
@@ -78,7 +78,7 @@ export async function checkTenantAccessByBusinessId(
   }
 
   try {
-    const res = await dbQuery<{
+    const res = await authQuery<{
       owner_email: string | null;
       status: "active" | "suspended" | null;
       max_outlets: number | null;

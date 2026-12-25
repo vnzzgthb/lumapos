@@ -185,11 +185,11 @@ export async function POST(request: Request) {
             [session.businessId, outletId, docCode("JRN-ACC"), accountId, `Saldo Awal Akun: ${name}`, session.userId]
           );
           await client.query(
-            `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+            `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo, financial_account_id)
              VALUES
-               ($1, $2, $3, $4, 0.00, 'Saldo awal akun'),
-               ($1, $2, '3101', 0.00, $4, 'Modal disetor')`,
-            [jRes.rows[0].id, session.businessId, coaCode, openingBalance.toFixed(2)]
+               ($1, $2, $3, $4, 0.00, 'Saldo awal akun', $5),
+               ($1, $2, '3101', 0.00, $4, 'Modal disetor', NULL)`,
+            [jRes.rows[0].id, session.businessId, coaCode, openingBalance.toFixed(2), accountId]
           );
         }
 
@@ -269,11 +269,11 @@ export async function POST(request: Request) {
           [session.businessId, fromAcc.outlet_id ?? toAcc.outlet_id, docCode("JRN-TRF"), toAcc.id, `${description} (${fromAcc.name} -> ${toAcc.name})`, session.userId]
         );
         await client.query(
-          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo, financial_account_id)
            VALUES
-             ($1, $2, $3, $5, 0.00, 'Dana masuk transfer'),
-             ($1, $2, $4, 0.00, $5, 'Dana keluar transfer')`,
-          [jRes.rows[0].id, session.businessId, toAcc.coa_code, fromAcc.coa_code, amtStr]
+             ($1, $2, $3, $5, 0.00, 'Dana masuk transfer', $6),
+             ($1, $2, $4, 0.00, $5, 'Dana keluar transfer', $7)`,
+          [jRes.rows[0].id, session.businessId, toAcc.coa_code, fromAcc.coa_code, amtStr, toAcc.id, fromAcc.id]
         );
 
         return { journalEntryId: jRes.rows[0].id, amount: amtStr };
@@ -363,11 +363,11 @@ export async function POST(request: Request) {
         const debitCode = isInflow ? acc.coa_code : coaCode;
         const creditCode = isInflow ? coaCode : acc.coa_code;
         await client.query(
-          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo, financial_account_id)
            VALUES
-             ($1, $2, $3, $5, 0.00, $6),
-             ($1, $2, $4, 0.00, $5, $6)`,
-          [jRes.rows[0].id, session.businessId, debitCode, creditCode, amtStr, description]
+             ($1, $2, $3, $5, 0.00, $6, $7),
+             ($1, $2, $4, 0.00, $5, $6, $8)`,
+          [jRes.rows[0].id, session.businessId, debitCode, creditCode, amtStr, description, isInflow ? acc.id : null, isInflow ? null : acc.id]
         );
 
         return { id: expenseId };
@@ -446,11 +446,11 @@ export async function POST(request: Request) {
             [session.businessId, resolvedOutletId, docCode("JRN-AST"), purchaseDate, assetId, `Pembelian Aset: ${assetName}`, session.userId]
           );
           await client.query(
-            `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+            `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo, financial_account_id)
              VALUES
-               ($1, $2, '1301', $4, 0.00, 'Perolehan aset tetap'),
-               ($1, $2, $3, 0.00, $4, 'Pembayaran aset tetap')`,
-            [jRes.rows[0].id, session.businessId, payAcc.coa_code, amtStr]
+               ($1, $2, '1301', $4, 0.00, 'Perolehan aset tetap', NULL),
+               ($1, $2, $3, 0.00, $4, 'Pembayaran aset tetap', $5)`,
+            [jRes.rows[0].id, session.businessId, payAcc.coa_code, amtStr, payAcc.id]
           );
         }
 
@@ -536,10 +536,10 @@ export async function POST(request: Request) {
           ]
         );
         await client.query(
-          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo, financial_account_id)
            VALUES
-             ($1, $2, $3, $5, 0.00, $6),
-             ($1, $2, $4, 0.00, $5, $6)`,
+             ($1, $2, $3, $5, 0.00, $6, $7),
+             ($1, $2, $4, 0.00, $5, $6, $8)`,
           [
             jRes.rows[0].id,
             session.businessId,
@@ -547,6 +547,8 @@ export async function POST(request: Request) {
             isAp ? acc.coa_code : "1105",
             amtStr,
             isAp ? "Pelunasan AP supplier" : "Penerimaan AR pelanggan",
+            isAp ? null : acc.id,
+            isAp ? acc.id : null,
           ]
         );
 

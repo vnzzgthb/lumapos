@@ -60,7 +60,7 @@ export default function PosShiftPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // State Buka Shift
-  const [openAmount, setOpenAmount] = useState<number>(500000);
+  const [openAmount, setOpenAmount] = useState<number | "">(demoMode ? 500000 : "");
   const [openDenoms, setOpenDenoms] = useState<Record<string, number>>({});
   const [openSelfie, setOpenSelfie] = useState<string | null>(null);
   const [openSelfieFile, setOpenSelfieFile] = useState<File | null>(null);
@@ -193,6 +193,10 @@ export default function PosShiftPage() {
     e.preventDefault();
     setErrorMsg(null);
 
+    if (openAmount === "") {
+      setErrorMsg("Isi modal awal laci. Ketik 0 jika laci kosong.");
+      return;
+    }
     if (demoMode) {
       demoStore.openShift({
         openingCash: Math.max(0, openAmount),
@@ -227,6 +231,8 @@ export default function PosShiftPage() {
       });
 
       setLiveClosingResult(null);
+      setOpenAmount("");
+      setOpenDenoms({});
       setOpenSelfieFile(null);
       invalidatePos();
       setActiveTab("status");
@@ -556,10 +562,13 @@ export default function PosShiftPage() {
                   <input
                     type="number"
                     min={0}
+                    aria-label="Modal Awal Laci (Rp)"
+                    required
+                    placeholder="Isi 0 jika laci kosong"
                     value={openAmount}
                     onChange={(e) => {
                       setOpenDenoms({});
-                      setOpenAmount(Math.max(0, Number(e.target.value) || 0));
+                      setOpenAmount(e.target.value === "" ? "" : Math.max(0, Number(e.target.value)));
                     }}
                     className="h-12 w-full rounded-control border border-pastel-lavender bg-white px-4 text-base font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                   />
@@ -984,7 +993,7 @@ export default function PosShiftPage() {
 
                 <button
                   type="submit"
-                  disabled={status !== "open" || busy}
+                  disabled={status !== "open" || busy || waiting}
                   className="cta-pastel-gradient flex h-12 w-full items-center justify-center gap-2 rounded-control text-sm font-bold shadow-bento disabled:opacity-45"
                 >
                   <Lock className="h-4 w-4" strokeWidth={2} />
