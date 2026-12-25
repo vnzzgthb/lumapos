@@ -70,7 +70,7 @@ export default function OwnerStaffPage() {
 
   const { selectedOutletId } = useOwnerFilterStore();
   const staffQuery = useQuery({
-    queryKey: ["owner-staff", payrollMonth, selectedOutletId],
+    queryKey: ["owner-staff", payrollMonth, selectedOutletId, me?.businessId, me?.userId, me?.outletId],
     queryFn: () =>
       lumaposApi.getOwnerStaff(
         payrollMonth,
@@ -295,8 +295,10 @@ export default function OwnerStaffPage() {
         baseSalary: stBaseSalary,
       });
       await queryClient.invalidateQueries({ queryKey: ["owner-staff"] });
+      const destination = activeOutlets.find(o => o.id === activeOutletId);
+      const hidden = selectedOutletId && selectedOutletId !== activeOutletId;
       setFeedback(
-        `Akun pegawai "${cleanName}" (${cleanLogin}) berhasil dibuat di PostgreSQL. Pegawai hanya dapat masuk ke Panel Kasir.`
+        `Akun ${cleanName} dibuat di ${destination?.name}.${hidden ? " Ganti filter cabang untuk melihat pegawai ini." : ""}`
       );
       setInvOutletId("");
       setStFullName("");
@@ -709,6 +711,7 @@ export default function OwnerStaffPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-staff"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-staff-outlets"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-finance"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
       ]);

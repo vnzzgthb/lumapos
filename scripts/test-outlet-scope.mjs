@@ -1,4 +1,4 @@
-// Only for an ephemeral database initialized with db/init/01 through 04.
+// Only for an ephemeral database initialized with db/init/01 through 06.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -154,6 +154,101 @@ try {
   assert.equal(receivedTransfer.status,"received");
   assert.deepEqual(await query(owner,"SELECT qty_on_hand::int qty FROM inventory_balances WHERE product_id=$1 ORDER BY qty_on_hand",[pB]),[{qty:1},{qty:4}]);
   check("transfer stok melalui API gudang dan penerimaan pusat");
+  // Use actual product and staff handlers. Only login and subscription limits are simulated.
+  const outletApi = loadTs("api/outletScope");
+  const modules = {
+    "@/lib/api/outletScope": outletApi,
+    "./outletScope": outletApi,
+    "@/lib/db/pool": {withUserDbContext,dbQuery},
+    "@/lib/auth/platformAdmin": {checkTenantAccessByBusinessId: async () => ({maxStaff:25,maxOutlets:5})},
+    "@/lib/auth/session": {},
+  };
+  const resolve = name => modules[name] ?? require(name);
+  modules["@/lib/api/routeHelpers"] = {
+    ...loadTs("api/routeHelpers",resolve),
+    requireRole: async () => ({session:admin}),
+    pgErrorResponse: err => { throw err; },
+  };
+  const products = loadTs("../app/api/owner/products/route",resolve);
+  const staff = loadTs("../app/api/owner/staff/route",resolve);
+  const send = async (handler,body) => {
+    const response = await handler(new Request("http://localhost/api",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),
+    }));
+    const data = await response.json();
+    assert.ok(response.ok,JSON.stringify(data));
+    return data.data;
+  };
+  const create = extra => send(products.POST,{sku:randomUUID(),name:"Produk uji",sellPrice:20000,
+    stockQty:5,directHpp:10000,outletId:a,outletOverrides:{allowed_outlet_ids:[z]},...extra});
+  const add = (productId,extra={})=>send(products.POST,{action:"quick_restock",productId,
+    outletId:z,qtyAdd:2,unitCost:13500,...extra});
+  const balances = productId=>query(owner,`SELECT outlet_id,variant_id,qty_on_hand,avg_cost
+    FROM inventory_balances WHERE product_id=$1 ORDER BY outlet_id,variant_id`,[productId]);
+  const {id:all} = await create({outletId:undefined,outletOverrides:{allowed_outlet_ids:[]}});
+  const both = await balances(all);
+  assert.deepEqual(both.map(row=>row.outlet_id).sort(),[a,z].sort());
+  assert.ok(both.every(row=>row.qty_on_hand==="5.0000"));
+  await send(products.PATCH,{id:all,stockQty:5,outletOverrides:{allowed_outlet_ids:[]}});
+  assert.deepEqual(await balances(all),both);
+  assert.equal(await scalar(owner,"SELECT count(*)::int r FROM stock_movements WHERE product_id=$1 AND movement_type='initial'",[all]),2);
+  check("semua cabang aktif mendapat saldo awal satu kali");
+  const {id:average} = await create({stockQty:5});
+  await add(average);
+  await add(average,{unitCost:undefined,qtyAdd:"0.01"});
+  assert.equal((await balances(average))[0].avg_cost,"11000.0000");
+  assert.equal(await scalar(owner,"SELECT count(*)::int r FROM inventory_batches WHERE product_id=$1",[average]),0);
+  assert.equal(await scalar(owner,"SELECT count(*)::int r FROM stock_movements WHERE product_id=$1",[average]),3);
+  await assert.rejects(create({productType:"variant",variants:[]}),{code:"P0001"});
+  check("HPP rata-rata tanpa batch, biaya opsional dan penolakan varian kosong");
+  await query(owner,"UPDATE businesses SET costing_method='fifo' WHERE id=$1",[b]);
+  const {id:item} = await create({});
+  assert.deepEqual(await balances(item),[{outlet_id:z,variant_id:null,qty_on_hand:"5.0000",avg_cost:"10000.0000"}]);
+  const catalogPage = async id => (await (await products.GET(new Request("http://localhost/api/owner/products?outletId="+id))).json()).data;
+  const catalogAtA = await catalogPage(a);
+  assert.deepEqual(catalogAtA.outlets.map(o=>o.id).sort(),[a,z].sort());
+  assert.ok(!catalogAtA.products.some(row=>row.id===item));
+  assert.ok((await catalogPage(z)).products.some(row=>row.id===item));
+  assert.deepEqual(await add(item),{qtyAfter:7,avgCost:11000});
+  const ledger = productId=>query(owner,`SELECT m.movement_type,m.qty_change,m.qty_after,m.unit_cost,
+    l.remaining_qty FROM stock_movements m JOIN inventory_batches l ON m.batch_id=l.id
+    AND m.product_id=l.product_id AND m.outlet_id=l.outlet_id AND m.variant_id IS NOT DISTINCT FROM l.variant_id
+    WHERE m.product_id=$1 ORDER BY m.id`,[productId]);
+  await send(products.PATCH,{id:item,name:"Diperbarui",stockQty:5});
+  assert.deepEqual(await ledger(item),[
+    {movement_type:"initial",qty_change:"5.0000",qty_after:"5.0000",unit_cost:"10000.0000",remaining_qty:"5.0000"},
+    {movement_type:"adjustment_in",qty_change:"2.0000",qty_after:"7.0000",unit_cost:"13500.0000",remaining_qty:"2.0000"},
+  ]);
+  check("stok awal B, HPP rata-rata, kartu stok, batch dan edit tanpa mutasi ulang");
+  const {id:fresh} = await create({stockQty:0,directHpp:undefined});
+  assert.equal((await balances(fresh)).length,0);
+  await Promise.all([add(fresh,{qtyAdd:"0.125"}),add(fresh,{qtyAdd:"0.375"})]);
+  assert.equal((await balances(fresh))[0].qty_on_hand,"0.5000");
+  assert.equal((await ledger(fresh)).length,2);
+  await assert.rejects(add(fresh,{outletId:a}),{code:"P0001"});
+  check("dua tambah stok pecahan serentak tanpa saldo sebelumnya");
+  const {id:varProduct} = await create({productType:"variant",variants:[
+    {sku:"UJI-S",variantName:"S",sellPrice:23000},{sku:"UJI-L",variantName:"L",sellPrice:25000},
+  ]});
+  const parts=await balances(varProduct);
+  assert.equal(parts.length,2);
+  assert.ok(parts.every(row=>row.outlet_id===z && row.variant_id && row.qty_on_hand==="5.0000"));
+  await add(varProduct,{variantId:parts[0].variant_id});
+  await assert.rejects(add(varProduct),{code:"P0001"});
+  assert.deepEqual((await balances(varProduct)).map(r=>r.qty_on_hand),["7.0000","5.0000"]);
+  assert.equal((await ledger(varProduct)).length,3);
+  check("saldo dan mutasi per varian");
+  const page = async outletId => (await (await staff.GET(new Request("http://localhost/api/owner/staff?outletId="+outletId))).json()).data;
+  const list=await page(a);
+  assert.deepEqual(list.outlets.map(o=>o.id).sort(),[a,z].sort());
+  await send(staff.POST,{action:"create_staff_account",fullName:"Staf uji",loginId:"stafbaru",
+    pin:"157239",role:"cashier",outletId:z});
+  assert.equal((await page(a)).staffMemberships.filter(m=>m.role==="cashier").length,1);
+  assert.equal((await page(z)).staffMemberships.filter(m=>m.role==="cashier").length,1);
+  await assert.rejects(send(staff.POST,{action:"create_staff_account",fullName:"Staf uji",loginId:"stafbaru",
+    pin:"157239",role:"cashier",outletId:a}),{code:"P0001"});
+  assert.equal(await scalar(owner,"SELECT count(*)::int r FROM audit_logs WHERE business_id=$1 AND action='STAFF_ACCOUNT_CREATED' AND new_data->>'outlet_id'=$2",[b,z]),1);
+  check("pemilik melihat semua cabang aktif dan menempatkan pegawai di B saat filter A");
   await query(owner,"UPDATE staff_memberships SET outlet_id=$1 WHERE user_id=$2 AND business_id=$3",[z,clerk,b]);
   assert.equal(await withUserDbContext(clerk,c=>hasCurrentAssignment(c,scope)),false);
   assert.deepEqual(await branchList(clerk),["B"]);

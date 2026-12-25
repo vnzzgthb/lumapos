@@ -27,7 +27,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
-import { useOwnerFilterStore, useOwnerSession, type LiveStaffPayload } from "@/hooks/useOwnerLiveData";
+import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { NumericInput } from "@/components/ui/NumericInput";
 import { bentoCardVariants, bentoContainerVariants, modalVariants } from "@/lib/motion/presets";
@@ -97,6 +97,7 @@ interface OwnerProductItem {
 }
 
 interface LiveProductsPayload {
+  outlets: { id: string; name: string }[];
   categories?: {
     id: string;
     name: string;
@@ -118,7 +119,7 @@ interface LiveProductsPayload {
     has_bom_recipe: boolean;
     is_active?: boolean;
     outlet_overrides?: { allowed_outlet_ids?: string[] } | null;
-    inventory_balances: { qty_on_hand: string | number; avg_cost: string | number }[];
+    inventory_balances: { outlet_id: string; variant_id: string | null; qty_on_hand: string | number; avg_cost: string | number }[];
     recipes_bom: {
       id: string;
       component_product_id: string;
@@ -443,22 +444,26 @@ export default function OwnerProductsPage() {
   };
 
   const productsQuery = useQuery({
-    queryKey: ["owner-products", selectedOutletId],
+    queryKey: ["owner-products", selectedOutletId, me?.businessId, me?.userId, me?.outletId],
     queryFn: () =>
       lumaposApi.getOwnerProducts(selectedOutletId || undefined) as Promise<LiveProductsPayload>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
-  const outletsQuery = useQuery({
-    queryKey: ["owner-staff-outlets"],
-    queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
-    enabled: !demoMode && Boolean(me?.businessId),
-    staleTime: 60_000,
-  });
-  const businessOutlets = useMemo(
-    () => (outletsQuery.data?.outlets ?? []).filter((o) => o.is_active !== false),
-    [outletsQuery.data?.outlets]
+  const businessOutlets = productsQuery.data?.outlets ?? [];
+  const restockOutlets = businessOutlets.filter(o =>
+    (!selectedOutletId || selectedOutletId === o.id) &&
+    (!restockTarget?.allowedOutletIds?.length || restockTarget.allowedOutletIds.includes(o.id))
   );
+  const targetOutlet = restockOutlets.length === 1 ? restockOutlets[0].id
+    : restockOutlets.find(o => o.id === restockOutletId)?.id ?? "";
+  const targetBalance = productsQuery.data?.products.find(p => p.id === restockTarget?.id)
+    ?.inventory_balances.find(b => b.outlet_id === targetOutlet && (b.variant_id ?? "") === restockVariantId);
+  const initialOutlets = businessOutlets.filter(o =>
+    !editing?.allowedOutletIds?.length || editing.allowedOutletIds.includes(o.id)
+  );
+  const initialTargets = initialOutlets.some(o => o.id === selectedOutletId)
+    ? initialOutlets.filter(o => o.id === selectedOutletId) : initialOutlets;
 
   const products: OwnerProductItem[] = useMemo(() => {
     if (demoMode) return demoProducts;
@@ -478,8 +483,8 @@ export default function OwnerProductsPage() {
 
     return rawList.map((r) => {
       const stockSum = (r.inventory_balances ?? []).reduce(
-        (s, b) => s + Number(b.qty_on_hand ?? 0),
-        0
+        (s, b) => s.plus(b.qty_on_hand ?? 0),
+        new Decimal(0)
       );
       const directCost = Number(r.inventory_balances?.[0]?.avg_cost ?? 0);
       const pType: OwnerProductItem["productType"] =
@@ -504,7 +509,7 @@ export default function OwnerProductsPage() {
         sellPrice: Number(r.sell_price),
         ojolPrice: r.ojol_price !== null ? Number(r.ojol_price) : 0,
         directHpp: directCost,
-        stockQty: Number(stockSum.toFixed(2)),
+        stockQty: stockSum.toNumber(),
         hasBom: r.has_bom_recipe,
         bomItems: (r.recipes_bom ?? []).map((b) => {
           const comp = costByProductId.get(b.component_product_id);
@@ -601,7 +606,6 @@ export default function OwnerProductsPage() {
       setRestockTarget(null);
       return;
     }
-    const targetOutlet = selectedOutletId || restockOutletId || (businessOutlets.length === 1 ? businessOutlets[0].id : "");
     if (!targetOutlet) {
       setErrorMsg("Pilih cabang tujuan stok masuk terlebih dahulu.");
       return;
@@ -783,6 +787,17 @@ export default function OwnerProductsPage() {
       return;
     }
 
+    const variants = editing.variants ?? [];
+    if ((editing.productType === "variant" && !variants.length) ||
+        variants.some(v => !v.variantName.trim() || !v.sku.trim())) {
+      setEditorTab("variants");
+      setErrorMsg("Lengkapi nama dan SKU untuk setiap varian produk.");
+      return;
+    }
+    if (editing.isNew && editing.productType !== "service" && !initialTargets.length) {
+      setErrorMsg("Pilih cabang aktif untuk stok awal.");
+      return;
+    }
     const recipesBom = editing.hasBom
       ? editing.bomItems
           .map((b) => {
@@ -818,9 +833,10 @@ export default function OwnerProductsPage() {
       ojolPrice: editing.ojolPrice > 0 ? editing.ojolPrice : null,
       trackInventory: editing.productType !== "service",
       hasBomRecipe: editing.hasBom && recipesBom.length > 0,
-      directHpp: editing.directHpp,
+      ...(editing.isNew || editing.directHpp !== products.find(p => p.id === editing.id)?.directHpp
+        ? { directHpp: editing.directHpp } : {}),
       ...(editing.isNew ? { stockQty: editing.stockQty } : {}),
-      outletId: selectedOutletId || undefined,
+      outletId: initialTargets.length === 1 ? initialTargets[0].id : undefined,
       outletOverrides: {
         allowed_outlet_ids: editing.allowedOutletIds ?? [],
       },
@@ -858,6 +874,9 @@ export default function OwnerProductsPage() {
         queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
         queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
       ]);
+      if (editing.isNew && selectedOutletId && editing.allowedOutletIds?.length && !editing.allowedOutletIds.includes(selectedOutletId)) {
+        setFeedback(`Produk disimpan di ${initialTargets.map(o => o.name).join(", ")}. Ganti filter cabang untuk melihatnya.`);
+      }
       setEditing(null);
     } catch (err) {
       setErrorMsg((err as Error).message || "Gagal menyimpan produk.");
@@ -1137,19 +1156,16 @@ export default function OwnerProductsPage() {
                       </td>
                       <td className="whitespace-nowrap px-3.5 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
-                          {p.productType !== "service" && p.isActive !== false && (
+                          {(demoMode || me?.role === "owner") && p.productType !== "service" && p.isActive !== false && (
                             <button
                               type="button"
                               onClick={() => {
                                 setErrorMsg(null);
                                 setRestockTarget(p);
                                 setRestockQty(10);
-                                setRestockCost(p.directHpp || 0);
-                                setRestockOutletId(
-                                  selectedOutletId ||
-                                    (businessOutlets.length === 1 ? businessOutlets[0].id : "")
-                                );
-                                setRestockVariantId(p.variants?.[0]?.id ?? "");
+                                setRestockCost(0);
+                                setRestockOutletId("");
+                                setRestockVariantId(p.variants?.length === 1 ? p.variants[0].id ?? "" : "");
                               }}
                               title="Tambah stok masuk cepat (Quick Restock)"
                               className="inline-flex h-8 items-center gap-1 rounded-control border border-semantic-up/30 bg-semantic-upBg px-2 text-[11px] font-bold text-semantic-up hover:brightness-95"
@@ -1226,7 +1242,10 @@ export default function OwnerProductsPage() {
                 <div>
                   <h3 className="text-sm font-bold text-ink-primary">Stok Masuk Cepat</h3>
                   <p className="text-[11px] text-ink-secondary">
-                    {restockTarget.name} (Stok saat ini: {restockTarget.stockQty})
+                    {restockTarget.name}
+                    {demoMode ? ` · Stok ${restockTarget.stockQty}` :
+                      targetOutlet && (!restockTarget.variants?.length || restockVariantId)
+                        ? ` · Stok ${Number(targetBalance?.qty_on_hand ?? 0)}` : ""}
                   </p>
                 </div>
                 <button
@@ -1249,19 +1268,22 @@ export default function OwnerProductsPage() {
                   <span>{errorMsg}</span>
                 </div>
               )}
-              {!demoMode && !selectedOutletId && businessOutlets.length > 1 && (
+              {!demoMode && restockOutlets.length === 1 && (
+                <p className="text-xs font-semibold text-ink-primary">Cabang tujuan · {restockOutlets[0].name}</p>
+              )}
+              {!demoMode && restockOutlets.length !== 1 && (
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-ink-secondary">
                     Cabang Tujuan Stok Masuk
                   </label>
                   <select
                     required
-                    value={restockOutletId}
+                    value={targetOutlet}
                     onChange={(e) => setRestockOutletId(e.target.value)}
                     className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
                   >
                     <option value="">-- Pilih Cabang --</option>
-                    {businessOutlets.map((o) => (
+                    {restockOutlets.map((o) => (
                       <option key={o.id} value={o.id}>
                         {o.name}
                       </option>
@@ -1314,7 +1336,7 @@ export default function OwnerProductsPage() {
               </div>
               <button
                 type="submit"
-                disabled={busy || restockQty <= 0}
+                disabled={busy || restockQty <= 0 || (!demoMode && !targetOutlet)}
                 className="cta-pastel-gradient h-10 w-full rounded-control text-xs font-bold disabled:opacity-55"
               >
                 {busy ? "Menyimpan..." : `Tambah +${restockQty} ke Stok`}
@@ -1753,7 +1775,7 @@ export default function OwnerProductsPage() {
                     {editing.isNew && editing.productType !== "service" && (
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                          Saldo Stok Awal
+                          Saldo Stok Awal{editing.variants?.length ? " per Varian" : ""}
                         </label>
                         <NumericInput
                           allowDecimal
@@ -1762,6 +1784,12 @@ export default function OwnerProductsPage() {
                           placeholder="Contoh: 50"
                           className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                         />
+                        {!demoMode && (
+                          <p className="mt-1 text-xs text-ink-secondary">
+                            {initialTargets.length > 1 ? "Jumlah berlaku di setiap cabang" : "Tujuan stok"}
+                            {" · "}{initialTargets.map(o => o.name).join(", ") || "Pilih cabang aktif"}
+                          </p>
+                        )}
                       </div>
                     )}
                     {businessOutlets.length > 0 && (

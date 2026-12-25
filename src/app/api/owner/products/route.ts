@@ -135,6 +135,35 @@ async function resolveUnitId(
   return upserted.rows[0]?.id ?? null;
 }
 
+// Same transaction as the balance. A receipt covering a deficit only leaves
+// the positive remainder available for a future FIFO sale.
+async function recordStockIn(
+  client: PoolClient,
+  entry: {
+    businessId: string; outletId: string; productId: string; variantId: string | null;
+    kind: "initial" | "adjustment_in"; qty: Decimal; after: Decimal; cost: Decimal; notes: string;
+  }
+) {
+  const { businessId, outletId, productId, variantId, kind, qty, after, cost, notes } = entry;
+  await client.query(
+    `WITH layer AS (
+       INSERT INTO public.inventory_batches
+         (business_id, outlet_id, product_id, variant_id, batch_no, initial_qty, remaining_qty, unit_cost)
+       SELECT b.id, $2::uuid, $3::uuid, $4::uuid, $9::text || '-' || gen_random_uuid()::text,
+              $5::numeric, LEAST($5::numeric, GREATEST(0, $6::numeric)), $7::numeric
+       FROM public.businesses b WHERE b.id=$1::uuid AND b.costing_method='fifo'
+       RETURNING id
+     )
+     INSERT INTO public.stock_movements
+       (business_id, outlet_id, product_id, variant_id, batch_id, movement_type,
+        qty_change, qty_after, unit_cost, reference_type, notes, created_by)
+     VALUES ($1, $2, $3, $4, (SELECT id FROM layer), $8::public.stock_movement_type,
+             $5, $6, $7, $9, $10, public.current_app_user_id())`,
+    [businessId, outletId, productId, variantId, qty.toFixed(4), after.toFixed(4), cost.toFixed(4),
+      kind, kind === "initial" ? "initial_stock" : "quick_restock", notes]
+  );
+}
+
 async function syncDirectHpp(
   client: PoolClient,
   businessId: string,
@@ -150,45 +179,25 @@ async function syncDirectHpp(
   const hasHpp = body.directHpp !== undefined && body.directHpp !== null && body.directHpp !== "";
   if (options.isUpdate && !hasHpp && !body.outletOverrides && !body.variants) return;
   const avgCost = hasHpp ? parseDecimal(body.directHpp, { maxDecimals: 4 }) : null;
-  const initQty =
-    !options.isUpdate && body.stockQty !== undefined && body.stockQty !== null && body.stockQty !== ""
-      ? parseDecimal(body.stockQty, { maxDecimals: 4 }) ?? new Decimal(0)
-      : new Decimal(0);
+  const hasQty = !options.isUpdate && body.stockQty != null && body.stockQty !== "";
+  const initQty = hasQty ? parseDecimal(body.stockQty, { maxDecimals: 4 }) : new Decimal(0);
+  if (!initQty || (hasHpp && !avgCost)) {
+    throw { code: "P0001", message: "Stok awal dan HPP harus nonnegatif dengan maksimal 4 desimal." };
+  }
 
   // CREATE tanpa stok awal dan tanpa HPP: tidak ada yang perlu di-seed.
   if (!options.isUpdate && !avgCost && initQty.lte(0)) return;
   const safeCost = avgCost ?? new Decimal(0);
 
-  // Cabang eksplisit hanya dari body.outletId (filter cabang yang sedang dipilih pemilik).
+  // Use the stored product scope, including for partial edits with no overrides.
   const explicitOutletId = isUuid(body.outletId) ? body.outletId : null;
-
-  // Resolusi daftar cabang tujuan stok: stok terisolasi per cabang (A/B/C).
-  // Berlaku sama untuk CREATE (seed initQty) maupun EDIT (pastikan baris stok ada, qty 0).
-  // - Cabang eksplisit (body.outletId) => hanya cabang itu.
-  // - "Khusus cabang terpilih" => setiap cabang di allowed_outlet_ids.
-  // - "Semua cabang" (allowed kosong) => seluruh cabang aktif (sinkron ke semua).
-  let outletIds: string[];
-  if (explicitOutletId) {
-    outletIds = [explicitOutletId];
-  } else {
-    const allowedIds =
-      body.outletOverrides &&
-      typeof body.outletOverrides === "object" &&
-      Array.isArray((body.outletOverrides as { allowed_outlet_ids?: unknown[] }).allowed_outlet_ids)
-        ? (body.outletOverrides as { allowed_outlet_ids: unknown[] }).allowed_outlet_ids.filter(
-            (x): x is string => isUuid(x)
-          )
-        : [];
-    if (allowedIds.length > 0) {
-      outletIds = allowedIds;
-    } else {
-      const outRes = await client.query<{ id: string }>(
-        "SELECT id FROM public.outlets WHERE business_id = $1 AND is_active = TRUE ORDER BY created_at ASC",
-        [businessId]
-      );
-      outletIds = outRes.rows.map((r) => r.id);
-    }
-  }
+  const outRes = await client.query<{ id: string }>(
+    `SELECT o.id FROM public.outlets o JOIN public.products p ON p.business_id=o.business_id
+     WHERE o.business_id=$1 AND p.id=$2 AND o.is_active AND ($3::uuid IS NULL OR o.id=$3)
+       AND public.product_at_outlet(p.outlet_overrides,o.id) ORDER BY o.id`,
+    [businessId, productId, explicitOutletId]
+  );
+  const outletIds = outRes.rows.map((r) => r.id);
   if (!outletIds.length) throw { code: "P0001", message: "Tidak ada cabang aktif untuk stok produk." };
 
   const targetVariants: (string | null)[] =
@@ -224,6 +233,12 @@ async function syncDirectHpp(
             safeCost.toFixed(4),
           ]
         );
+        if (qtyForInsert.gt(0)) {
+          await recordStockIn(client, {
+            businessId, outletId, productId, variantId, kind: "initial",
+            qty: qtyForInsert, after: qtyForInsert, cost: safeCost, notes: "Saldo stok awal",
+          });
+        }
       }
     }
   }
@@ -239,6 +254,7 @@ async function syncProductRelations(
 
   if (Array.isArray(body.variants)) {
     const keptIds: string[] = [];
+    const seenSkus = new Set<string>();
     for (const raw of body.variants) {
       if (!raw || typeof raw !== "object") {
         return { error: "Format varian tidak valid.", activeVariantIds };
@@ -258,6 +274,8 @@ async function syncProductRelations(
         };
       }
 
+      if (seenSkus.has(sku)) return { error: "SKU tiap varian harus berbeda.", activeVariantIds };
+      seenSkus.add(sku);
       const skuConflict = await client.query<{ id: string; product_id: string }>(
         "SELECT id, product_id FROM public.product_variants WHERE business_id = $1 AND sku = $2 LIMIT 1",
         [businessId, sku]
@@ -295,10 +313,9 @@ async function syncProductRelations(
             productId,
           ]
         );
-        if (upd.rows[0]) {
-          keptIds.push(upd.rows[0].id);
-          if (v.isActive !== false) activeVariantIds.push(upd.rows[0].id);
-        }
+        if (!upd.rowCount) return { error: "Varian tidak ditemukan pada produk ini.", activeVariantIds };
+        keptIds.push(upd.rows[0].id);
+        if (v.isActive !== false) activeVariantIds.push(upd.rows[0].id);
       } else {
         const ins = await client.query<{ id: string }>(
           `INSERT INTO public.product_variants
@@ -336,6 +353,7 @@ async function syncProductRelations(
            EXISTS (SELECT 1 FROM public.order_items WHERE variant_id = $1)
            OR EXISTS (SELECT 1 FROM public.po_items WHERE variant_id = $1)
            OR EXISTS (SELECT 1 FROM public.stock_movements WHERE variant_id = $1)
+           OR EXISTS (SELECT 1 FROM public.inventory_balances WHERE variant_id = $1 AND qty_on_hand <> 0)
          ) AS used`,
         [rem.id]
       );
@@ -497,7 +515,11 @@ export async function GET(request: Request) {
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
-      const [products, categories, units] = await Promise.all([
+      const [outlets, products, categories, units] = await Promise.all([
+        client.query(
+          "SELECT id, name FROM public.outlets WHERE business_id=$1 AND is_active ORDER BY created_at,id",
+          [session.businessId]
+        ),
         client.query(
           `SELECT
              p.id, p.category_id, c.name AS category_name, p.base_unit_id, u.short_name AS base_unit_short,
@@ -578,6 +600,7 @@ export async function GET(request: Request) {
       ]);
 
       return {
+        outlets: outlets.rows,
         products: products.rows,
         categories: categories.rows,
         units: units.rows,
@@ -667,13 +690,18 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "quick_restock") {
+    if (session.role !== "owner") {
+      return NextResponse.json({ error: "Tambah stok cepat memerlukan akses pemilik." }, { status: 403 });
+    }
     const qtyAdd = parseDecimal(body.qtyAdd, { maxDecimals: 4, allowZero: false });
     const unitCost =
       body.unitCost !== undefined && body.unitCost !== null && body.unitCost !== ""
         ? parseDecimal(body.unitCost, { maxDecimals: 4 })
         : null;
+    const productId = body.productId;
     const variantId = isUuid(body.variantId) ? body.variantId : null;
-    if (!isUuid(body.productId) || !qtyAdd || (body.unitCost && !unitCost)) {
+    if (!isUuid(productId) || !qtyAdd || (body.variantId && !variantId) ||
+        (body.unitCost != null && body.unitCost !== "" && !unitCost)) {
       return NextResponse.json(
         { error: "productId dan qtyAdd > 0 wajib diisi." },
         { status: 400 }
@@ -681,104 +709,52 @@ export async function POST(request: Request) {
     }
     try {
       const data = await withUserDbContext(session.userId, async (client) => {
-        const prodCheck = await client.query<{ id: string; product_type: string; track_inventory: boolean }>(
-          "SELECT id, product_type, track_inventory FROM public.products WHERE id = $1 AND business_id = $2",
-          [body.productId, session.businessId]
-        );
-        if (!prodCheck.rows[0]) {
-          throw { code: "P0001", message: "Produk tidak ditemukan." };
-        }
-        if (!prodCheck.rows[0].track_inventory || prodCheck.rows[0].product_type === "service") {
-          throw { code: "P0001", message: "Produk jasa (non-stok) tidak dapat ditambah stoknya." };
-        }
-        if (variantId) {
-          const vCheck = await client.query<{ id: string }>(
-            "SELECT id FROM public.product_variants WHERE id = $1 AND product_id = $2 AND business_id = $3 AND is_active = TRUE",
-            [variantId, body.productId, session.businessId]
-          );
-          if (!vCheck.rows[0]) {
-            throw { code: "P0001", message: "Varian produk tidak valid." };
-          }
-        }
-
         const outletId = await writeOutlet(client, session, body.outletId);
-        const available = await client.query(
-          "SELECT 1 FROM public.products WHERE id=$1 AND business_id=$2 AND is_active AND public.product_at_outlet(outlet_overrides,$3)",
-          [body.productId, session.businessId, outletId]
+        const product = await client.query<{ product_type: string; track_inventory: boolean; has_variants: boolean; valid_variant: boolean }>(
+          `SELECT p.product_type, p.track_inventory,
+             EXISTS (SELECT FROM public.product_variants v WHERE v.product_id=p.id AND v.is_active) AS has_variants,
+             EXISTS (SELECT FROM public.product_variants v WHERE v.product_id=p.id AND v.business_id=p.business_id
+                     AND v.id=$4 AND v.is_active) AS valid_variant
+           FROM public.products p WHERE p.id=$1 AND p.business_id=$2 AND p.is_active
+             AND public.product_at_outlet(p.outlet_overrides,$3) FOR SHARE OF p`,
+          [body.productId, session.businessId, outletId, variantId]
         );
-        if (!available.rowCount) throw { code: "P0001", message: "Produk tidak tersedia di cabang ini." };
-
-        const balRes = await client.query<{ id: string; qty_on_hand: string; avg_cost: string }>(
-          `SELECT id, qty_on_hand, avg_cost FROM public.inventory_balances
-           WHERE business_id = $1 AND outlet_id = $2 AND product_id = $3
-             AND COALESCE(variant_id, $4::uuid) = COALESCE($5::uuid, $4::uuid)
-           FOR UPDATE`,
-          [session.businessId, outletId, body.productId, NIL_UUID, variantId]
-        );
-
-        let qtyAfter: Decimal;
-        let finalCost: Decimal;
-        if (balRes.rows[0]) {
-          const curQty = new Decimal(balRes.rows[0].qty_on_hand);
-          const curCost = new Decimal(balRes.rows[0].avg_cost);
-          qtyAfter = curQty.plus(qtyAdd);
-          if (unitCost && unitCost.gt(0) && qtyAfter.gt(0)) {
-            const effPrevQty = Decimal.max(0, curQty);
-            finalCost = effPrevQty
-              .times(curCost)
-              .plus(qtyAdd.times(unitCost))
-              .div(effPrevQty.plus(qtyAdd));
-          } else {
-            finalCost = curCost;
-          }
-          await client.query(
-            `UPDATE public.inventory_balances
-             SET qty_on_hand = $1,
-                 avg_cost = $2,
-                 last_purchase_cost = COALESCE($3, last_purchase_cost),
-                 negative_stock_flag = ($1 < 0)
-             WHERE id = $4`,
-            [
-              qtyAfter.toFixed(4),
-              finalCost.toFixed(4),
-              unitCost ? unitCost.toFixed(4) : null,
-              balRes.rows[0].id,
-            ]
-          );
-        } else {
-          qtyAfter = qtyAdd;
-          finalCost = unitCost ?? new Decimal(0);
-          await client.query(
-            `INSERT INTO public.inventory_balances
-               (business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost)
-             VALUES ($1, $2, $3, $4, $5, $6, $6)`,
-            [
-              session.businessId,
-              outletId,
-              body.productId,
-              variantId,
-              qtyAfter.toFixed(4),
-              finalCost.toFixed(4),
-            ]
-          );
+        const prod = product.rows[0];
+        if (!prod) throw { code: "P0001", message: "Produk tidak tersedia di cabang ini." };
+        if (!prod.track_inventory || prod.product_type === "service") {
+          throw { code: "P0001", message: "Produk non-stok tidak dapat ditambah stoknya." };
+        }
+        if (variantId ? !prod.valid_variant : prod.has_variants || prod.product_type === "variant") {
+          throw { code: "P0001", message: "Pilih varian aktif milik produk ini." };
         }
 
-        await client.query(
-          `INSERT INTO public.stock_movements
-             (business_id, outlet_id, product_id, variant_id, movement_type, qty_change, qty_after, unit_cost, reference_type, notes, created_by)
-           VALUES ($1, $2, $3, $4, 'adjustment_in', $5, $6, $7, 'quick_restock', $8, $9)`,
-          [
-            session.businessId,
-            outletId,
-            body.productId,
-            variantId,
-            qtyAdd.toFixed(4),
-            qtyAfter.toFixed(4),
-            (unitCost ?? finalCost).toFixed(4),
-            strField(body.notes, 200) || "Stok masuk cepat (Quick Restock)",
-            session.userId,
-          ]
+        // The unique balance index also covers a NULL variant. A concurrent first
+        // receipt waits here and then adds to the committed row in the same statement.
+        const result = await client.query<{ qty_on_hand: string; avg_cost: string }>(
+          `INSERT INTO public.inventory_balances AS bal
+             (business_id, outlet_id, product_id, variant_id, qty_on_hand, avg_cost, last_purchase_cost)
+           VALUES ($1, $2, $3, $4, $5::numeric, COALESCE($6::numeric,0), COALESCE($6::numeric,0))
+           ON CONFLICT (outlet_id, product_id, COALESCE(variant_id, '00000000-0000-0000-0000-000000000000'::uuid))
+           DO UPDATE SET
+             qty_on_hand = bal.qty_on_hand + EXCLUDED.qty_on_hand,
+             negative_stock_flag = bal.qty_on_hand + EXCLUDED.qty_on_hand < 0,
+             avg_cost = CASE WHEN $6::numeric IS NULL THEN bal.avg_cost
+               ELSE (GREATEST(bal.qty_on_hand,0) * bal.avg_cost + EXCLUDED.qty_on_hand * EXCLUDED.avg_cost)
+                    / (GREATEST(bal.qty_on_hand,0) + EXCLUDED.qty_on_hand) END,
+             last_purchase_cost = COALESCE($6::numeric,bal.last_purchase_cost),
+             updated_at = NOW()
+           WHERE bal.business_id=EXCLUDED.business_id
+           RETURNING qty_on_hand, avg_cost`,
+          [session.businessId, outletId, productId, variantId, qtyAdd.toFixed(4), unitCost?.toFixed(4) ?? null]
         );
+        if (!result.rowCount) throw { code: "P0001", message: "Saldo stok tidak sesuai dengan usaha." };
+        const qtyAfter = new Decimal(result.rows[0].qty_on_hand);
+        const finalCost = new Decimal(result.rows[0].avg_cost);
+        await recordStockIn(client, {
+          businessId: session.businessId, outletId, productId, variantId, kind: "adjustment_in",
+          qty: qtyAdd, after: qtyAfter, cost: unitCost ?? finalCost,
+          notes: strField(body.notes, 200) || "Stok masuk cepat",
+        });
         return { qtyAfter: qtyAfter.toNumber(), avgCost: finalCost.toNumber() };
       });
       return NextResponse.json({ data }, { status: 201 });
@@ -942,6 +918,9 @@ export async function POST(request: Request) {
       const trackInv = productType !== "service" && body.trackInventory !== false;
       const syncRes = await syncProductRelations(client, session.businessId, productId, body);
       if (syncRes.error) throw { code: "P0001", message: syncRes.error };
+      if (productType === "variant" && !syncRes.activeVariantIds.length) {
+        throw { code: "P0001", message: "Produk varian memerlukan minimal satu varian aktif." };
+      }
       await syncDirectHpp(client, session.businessId, productId, body, {
         isUpdate: false,
         trackInventory: trackInv,
@@ -1056,6 +1035,10 @@ export async function PATCH(request: Request) {
         "SELECT track_inventory, product_type FROM public.products WHERE id = $1 AND business_id = $2",
         [productId, session.businessId]
       );
+      if (prodMeta.rows[0]?.product_type === "variant" && !syncRes.activeVariantIds.length &&
+          (body.variants !== undefined || body.productType !== undefined)) {
+        throw { code: "P0001", message: "Produk varian memerlukan minimal satu varian aktif." };
+      }
       const trackInv =
         Boolean(prodMeta.rows[0]?.track_inventory) && prodMeta.rows[0]?.product_type !== "service";
       await syncDirectHpp(client, session.businessId, productId, body, {

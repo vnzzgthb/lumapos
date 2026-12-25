@@ -1,3 +1,4 @@
+import { writeOutlet } from "@/lib/api/outletScope";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
@@ -588,7 +589,7 @@ export async function POST(request: Request) {
         : /^[a-z0-9._-]{3,40}$/.test(rawLogin)
         ? `${rawLogin}.${bizTag}@staff.lumapos.local`
         : "";
-      const pin = strField(body.pin, 6);
+      const pin = strField(body.pin, 7);
       const role = body.role as StaffRole;
       const maxDiscountPct = parseDecimal(body.maxDiscountPct ?? 5, { max: new Decimal(100) });
       const baseSalary = parseDecimal(body.baseSalary ?? 0);
@@ -627,95 +628,12 @@ export async function POST(request: Request) {
           };
         }
 
-        // Cek ketat: tolak jika username/email sudah dipakai akun mana pun (usaha lain, cabang lain, cabang ini, maupun Owner)
-        const existingUser = await client.query<{
-          id: string;
-          full_name: string | null;
-          business_id: string | null;
-          outlet_name: string | null;
-          role: string | null;
-        }>(
-          `SELECT u.id, u.full_name, sm.business_id, o.name AS outlet_name, sm.role
-           FROM public.app_users u
-           LEFT JOIN public.staff_memberships sm ON sm.user_id = u.id
-           LEFT JOIN public.outlets o ON o.id = sm.outlet_id
-           WHERE LOWER(u.email) = $1
-           LIMIT 1`,
-          [loginEmail]
+        const outletId = await writeOutlet(client, session, body.outletId);
+        const result = await client.query<{ id: string }>(
+          "SELECT public.create_outlet_staff($1,$2,$3,$4,$5,$6,$7,$8) AS id",
+          [session.businessId, outletId, loginEmail, fullName, role, pin, maxDiscountPct.toFixed(2), baseSalary.toFixed(2)]
         );
-        if (existingUser.rows[0]) {
-          const ex = existingUser.rows[0];
-          if (ex.business_id === session.businessId) {
-            const loc = ex.outlet_name ? `Cabang ${ex.outlet_name}` : ex.role === "owner" ? "Admin Utama" : "usaha ini";
-            throw {
-              code: "P0001",
-              message: `Username "${rawLogin}" sudah digunakan oleh ${ex.full_name || "akun lain"} (${loc}). Gunakan username yang berbeda.`,
-            };
-          }
-          throw {
-            code: "P0001",
-            message: `Username/Email "${rawLogin}" sudah terdaftar pada akun/usaha lain. Gunakan username yang berbeda.`,
-          };
-        }
-
-        const uRes = await client.query<{ id: string; email: string; full_name: string }>(
-          `INSERT INTO public.app_users (email, full_name, is_email_verified)
-           VALUES ($1, $2, TRUE)
-           RETURNING id, email, full_name`,
-          [loginEmail, fullName]
-        );
-        const targetUser = uRes.rows[0];
-
-        const mRes = await client.query(
-          `INSERT INTO public.staff_memberships
-             (business_id, outlet_id, user_id, role, pin_hash, max_discount_pct, base_salary, is_active)
-           VALUES ($1, $2, $3, $4::public.staff_role, crypt($5, gen_salt('bf', 10)), $6, $7, TRUE)
-           ON CONFLICT (business_id, user_id) DO UPDATE
-           SET outlet_id = EXCLUDED.outlet_id,
-               role = EXCLUDED.role,
-               pin_hash = crypt($5, gen_salt('bf', 10)),
-               pin_failed_attempts = 0,
-               pin_locked_until = NULL,
-               max_discount_pct = EXCLUDED.max_discount_pct,
-               base_salary = EXCLUDED.base_salary,
-               is_active = TRUE,
-               updated_at = NOW()
-           RETURNING id, user_id, role, is_active`,
-          [
-            session.businessId,
-            isUuid(body.outletId) ? body.outletId : null,
-            targetUser.id,
-            role,
-            pin,
-            maxDiscountPct.toFixed(2),
-            baseSalary.toFixed(2),
-          ]
-        );
-
-        await client.query(
-          `INSERT INTO public.audit_logs
-             (business_id, actor_id, actor_role, action, entity_name, entity_id, new_data)
-           VALUES ($1, $2, $3, 'STAFF_ACCOUNT_CREATED', 'staff_memberships', $4, $5::jsonb)`,
-          [
-            session.businessId,
-            session.userId,
-            session.role,
-            mRes.rows[0].id,
-            JSON.stringify({
-              full_name: fullName,
-              login: loginEmail,
-              role,
-              max_discount_pct: maxDiscountPct.toFixed(2),
-            }),
-          ]
-        );
-
-        return {
-          membershipId: mRes.rows[0].id,
-          email: targetUser.email,
-          fullName: targetUser.full_name,
-          role,
-        };
+        return { membershipId: result.rows[0].id, email: loginEmail, fullName, role };
       });
 
       return NextResponse.json({ data }, { status: 201 });
@@ -757,7 +675,7 @@ export async function POST(request: Request) {
            RETURNING *`,
           [
             session.businessId,
-            isUuid(body.outletId) ? body.outletId : null,
+            await writeOutlet(client, session, body.outletId),
             email,
             role,
             maxDiscountPct.toFixed(2),
