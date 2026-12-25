@@ -31,7 +31,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { MOTION_SPRINGS } from "@/lib/motion/presets";
-import { lumaposApi } from "@/lib/api/client";
+import { approvalRefreshDelay, lumaposApi } from "@/lib/api/client";
 import { useRealtimeSync, type LiveOwnerAlert } from "@/hooks/useRealtimeSync";
 import {
   useOwnerFilterStore,
@@ -102,8 +102,11 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     queryKey: ["owner-security"],
     queryFn: () =>
       lumaposApi.getOwnerSecurity() as Promise<{
-        approvals: { id: string; status: string }[];
+        approvals: { id: string; status: string; expires_at: string }[];
       }>,
+    refetchInterval: (q) => approvalRefreshDelay(
+      q.state.data?.approvals?.filter((a) => a.status === "pending").map((a) => a.expires_at) ?? []
+    ),
     enabled: !demoMode && Boolean(me?.businessId) && !isWarehouseStaff,
   });
 

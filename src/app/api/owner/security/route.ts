@@ -18,23 +18,34 @@ export async function GET(request: Request) {
   if ("response" in auth) return auth.response;
   const { session } = auth;
   const rawOutletId = new URL(request.url).searchParams.get("outletId");
-  const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
+  if (rawOutletId && !isUuid(rawOutletId)) {
+    return NextResponse.json({ error: "Cabang tidak valid." }, { status: 400 });
+  }
+  const filterOutletId = rawOutletId || null;
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
+      await client.query("SELECT public.expire_due_approvals($1,$2)", [session.businessId, filterOutletId]);
       const [approvals, activeSessions, auditLogs, cartCancellations] = await Promise.all([
         client.query(
-          `SELECT ar.id, ar.outlet_id, o.name AS outlet_name, ar.request_type,
+          `WITH queue AS (
+             SELECT id FROM public.approval_requests
+             WHERE business_id = $1 AND ($2::uuid IS NULL OR outlet_id = $2)
+               AND status = 'pending'
+             UNION ALL
+             (SELECT id FROM public.approval_requests
+              WHERE business_id = $1 AND ($2::uuid IS NULL OR outlet_id = $2)
+                AND status <> 'pending'
+              ORDER BY decided_at DESC NULLS LAST, created_at DESC, id DESC LIMIT 100)
+           )
+           SELECT ar.id, ar.outlet_id, o.name AS outlet_name, ar.request_type,
                   ar.reference_id, ar.payload, ar.reason, ar.status,
                   ar.requested_by, up.full_name AS requested_by_name,
                   ar.decided_by, ar.decision_notes, ar.decided_at, ar.expires_at, ar.created_at
-           FROM public.approval_requests ar
+           FROM queue JOIN public.approval_requests ar ON ar.id = queue.id
            LEFT JOIN public.outlets o ON o.id = ar.outlet_id
            LEFT JOIN public.users_profile up ON up.id = ar.requested_by
-           WHERE ar.business_id = $1
-             AND ($2::uuid IS NULL OR ar.outlet_id = $2::uuid)
-           ORDER BY ar.created_at DESC
-           LIMIT 100`,
+           ORDER BY (ar.status = 'pending') DESC, COALESCE(ar.decided_at,ar.created_at) DESC, ar.id DESC`,
           [session.businessId, filterOutletId]
         ),
         client.query(
@@ -117,6 +128,10 @@ export async function POST(request: Request) {
         );
         return res.rows[0]?.result;
       });
+      // Report the refusal after commit so PostgreSQL retains the expiration.
+      if (data?.status === "expired") {
+        return NextResponse.json({ error: "Permintaan sudah kedaluwarsa. Silakan ajukan ulang.", data }, { status: 409 });
+      }
       return NextResponse.json({ data });
     } catch (err) {
       return pgErrorResponse(err, "POST /api/owner/security decide_approval");

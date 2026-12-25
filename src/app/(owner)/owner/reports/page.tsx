@@ -18,7 +18,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { computeSakEmkmStatements, useFinanceStore } from "@/stores/useFinanceStore";
-import { lumaposApi } from "@/lib/api/client";
+import { approvalRefreshDelay, lumaposApi } from "@/lib/api/client";
 import {
   computeLiveSakEmkmStatements,
   useOwnerFilterStore,
@@ -157,6 +157,7 @@ interface LivePurchasesForReport {
 
 interface LiveSecurityForReport {
   approvals?: {
+    expires_at: string;
     id: string;
     outlet_name?: string | null;
     request_type: string;
@@ -304,6 +305,9 @@ export default function OwnerReportsPage() {
     queryKey: ["owner-security", selectedOutletId],
     queryFn: () =>
       lumaposApi.getOwnerSecurity(selectedOutletId || undefined) as Promise<LiveSecurityForReport>,
+    refetchInterval: (q) => approvalRefreshDelay(
+      q.state.data?.approvals?.filter((a) => a.status === "pending").map((a) => a.expires_at) ?? []
+    ),
     enabled: canQueryLive && selectedReport.no === 14,
   });
 
@@ -746,7 +750,7 @@ export default function OwnerReportsPage() {
         const rows: (string | number)[][] = [
           ...approvals.map((a) => [
             toWibDateTime(a.created_at),
-            `Approval: ${a.request_type}`,
+            `Approval: ${a.request_type} (${a.status})`,
             a.outlet_name || "Cabang",
             a.requested_by_name || "Kasir",
             a.reason || "-",

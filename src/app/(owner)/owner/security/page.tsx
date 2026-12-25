@@ -26,13 +26,14 @@ import {
 import { useFinanceStore } from "@/stores/useFinanceStore";
 import { useOperationsStore } from "@/stores/useOperationsStore";
 import { getActiveStorageScope } from "@/lib/storage/tenantStorage";
-import { lumaposApi } from "@/lib/api/client";
+import { approvalRefreshDelay, lumaposApi } from "@/lib/api/client";
 import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
 
 interface LiveSecurityResponse {
   approvals?: {
+    expires_at: string;
     id: string;
     outlet_name?: string | null;
     request_type: ApprovalRequestItem["requestType"];
@@ -89,6 +90,9 @@ export default function OwnerSecurityPage() {
     queryKey: ["owner-security", selectedOutletId],
     queryFn: () =>
       lumaposApi.getOwnerSecurity(selectedOutletId || undefined) as Promise<LiveSecurityResponse>,
+    refetchInterval: (q) => approvalRefreshDelay(
+      q.state.data?.approvals?.filter((a) => a.status === "pending").map((a) => a.expires_at) ?? []
+    ),
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
@@ -278,6 +282,7 @@ export default function OwnerSecurityPage() {
 
   const handleDecideApproval = async (id: string, decision: "approved" | "rejected") => {
     setErrorMsg(null);
+    setFeedback(null);
     if (demoMode) {
       demoStore.decideApproval(id, decision);
       return;
@@ -303,6 +308,7 @@ export default function OwnerSecurityPage() {
       );
     } catch (err) {
       setErrorMsg((err as Error).message);
+      await queryClient.invalidateQueries({ queryKey: ["owner-security"] });
     } finally {
       setBusyId(null);
     }
@@ -503,7 +509,7 @@ export default function OwnerSecurityPage() {
                         : "bg-semantic-downBg text-semantic-down"
                     }`}
                   >
-                    {apr.status === "approved" ? "Disetujui" : "Ditolak"}
+                    {apr.status === "approved" ? "Disetujui" : apr.status === "expired" ? "Kedaluwarsa" : "Ditolak"}
                   </span>
                 )}
               </div>

@@ -1,3 +1,4 @@
+import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
 // Only for an ephemeral database initialized with db/init/01 through 07.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
@@ -270,8 +271,10 @@ try {
   modules["@/lib/api/client"]={};
   modules["@/lib/utils"]={};
   const {computeLiveSakEmkmStatements}=loadTs("../hooks/useOwnerLiveData",resolve);
-  await checkCashFlow({query,scalar,withUserDbContext,owner:other,b:b2,o:x,drawer:drawerX,
+  const order=await checkCashFlow({query,scalar,withUserDbContext,owner:other,b:b2,o:x,drawer:drawerX,
     check,postFinance,requestVoid,statements:computeLiveSakEmkmStatements});
+  const security=loadTs("../app/api/owner/security/route",resolve);
+  await checkApprovalExpiry({owner:other,b:b2,o:x,order,query,scalar,requestVoid,operations,security,check});
   await checkReportPeriods({...reports,admin:{...admin,userId:reportOwner,businessId:reportBiz,outletId:reports.o},
     modules,loadTs,resolve,statements:computeLiveSakEmkmStatements,check});
 } finally {

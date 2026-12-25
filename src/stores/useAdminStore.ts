@@ -85,7 +85,7 @@ export interface ApprovalRequestItem {
   amount: number;
   disposition?: "restock" | "write_off";
   reason: string;
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "expired";
   createdAt: string;
 }
 

@@ -2,7 +2,7 @@
 
 import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { lumaposApi } from "@/lib/api/client";
+import { approvalRefreshDelay, lumaposApi } from "@/lib/api/client";
 import { isDemoPreviewEnabled } from "@/lib/utils";
 import { useOwnerFilterStore } from "@/hooks/useOwnerLiveData";
 
@@ -115,6 +115,7 @@ export interface LivePosOrderRow {
     kitchen_station: string | null;
   }[];
   pending_void: {
+    expires_at: string;
     id: string;
     reason: string;
     disposition: "restock" | "write_off";
@@ -199,6 +200,7 @@ export function usePosLiveData() {
       lumaposApi.getPosOperations({
         outletId: requestedOutletId,
       }) as Promise<LivePosOperationsData>,
+    refetchInterval: (q) => approvalRefreshDelay(q.state.data?.orders.map((o) => o.pending_void?.expires_at) ?? []),
     enabled: !demoMode && Boolean(me?.businessId),
   });
 

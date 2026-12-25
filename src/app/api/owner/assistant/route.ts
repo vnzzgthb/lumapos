@@ -467,7 +467,7 @@ export async function POST(request: Request) {
         client.query<{ cnt: number }>(
           `SELECT COUNT(*)::int AS cnt
            FROM public.approval_requests
-           WHERE business_id = $1 AND status = 'pending'
+           WHERE business_id = $1 AND status = 'pending' AND expires_at > statement_timestamp()
              AND ($2::uuid IS NULL OR outlet_id = $2::uuid)`,
           [session.businessId, filterOutletId]
         ),

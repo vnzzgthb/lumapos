@@ -164,13 +164,14 @@ export async function GET(request: Request) {
                       SELECT jsonb_build_object(
                         'id', ar.id,
                         'reason', ar.reason,
+                        'expires_at', ar.expires_at,
                         'disposition', COALESCE(ar.payload->>'stock_disposition', 'restock')
                       )
                       FROM public.approval_requests ar
                       WHERE ar.business_id = o.business_id
                         AND ar.reference_id = o.id
                         AND ar.request_type = 'void_order'
-                        AND ar.status = 'pending'
+                        AND ar.status = 'pending' AND ar.expires_at > statement_timestamp()
                       ORDER BY ar.created_at DESC
                       LIMIT 1
                     ) AS pending_void
@@ -514,9 +515,11 @@ export async function POST(request: Request) {
           throw { code: "P0001", message: "Kasbon sudah menerima cicilan atau pelunasan. Hubungi Admin Utama untuk rekonsiliasi." };
         }
 
+        await client.query("SELECT public.expire_due_approvals($1,$2)", [session.businessId, ord.outlet_id]);
         const dup = await client.query(
           `SELECT 1 FROM public.approval_requests
-           WHERE business_id = $1 AND reference_id = $2 AND request_type = 'void_order' AND status = 'pending'`,
+           WHERE business_id = $1 AND reference_id = $2 AND request_type = 'void_order' AND status = 'pending'
+             AND expires_at > statement_timestamp()`,
           [session.businessId, ord.id]
         );
         if ((dup.rowCount ?? 0) > 0) {

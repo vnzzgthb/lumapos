@@ -117,6 +117,15 @@ async function collectPages<T extends { id: string }>(
   return rows;
 }
 
+// Refresh once the first pending approval is due, even without an SSE event.
+export function approvalRefreshDelay(expiries: (string | undefined)[]) {
+  let earliest = Infinity;
+  for (const expiry of expiries) {
+    if (expiry && Date.parse(expiry) < earliest) earliest = Date.parse(expiry);
+  }
+  return Number.isFinite(earliest) ? Math.max(1000, earliest - Date.now() + 100) : false;
+}
+
 export const lumaposApi = {
   getMe: () => apiFetch<ApiSessionUser>("/api/auth/me"),
   completeOnboarding: (payload: Record<string, unknown>) =>

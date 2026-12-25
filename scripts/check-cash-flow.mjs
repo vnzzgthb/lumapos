@@ -151,4 +151,6 @@ export async function checkCashFlow({query,scalar,withUserDbContext,owner,b,o,dr
   assert.deepEqual(statements(prior).cashFlow,{operatingIn:0,operatingOut:0,netOperating:0,
     netInvesting:-3500,netFinancing:20000,netChange:16500});
   check("batas periode, investasi, modal dan konsolidasi antar cabang");
+  const sale=await checkout(payload({items:[{product_id:ingredient,variant_id:variant,qty:1}]}));
+  return sale.order_id;
 }
