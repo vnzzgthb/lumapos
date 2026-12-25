@@ -147,15 +147,15 @@ export const lumaposApi = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  getOwnerInventory: (outletId?: string) =>
-    apiFetch(`/api/owner/inventory${queryStr({ outletId })}`),
+  getOwnerInventory: (outletId?: string, startDate?: string, endDate?: string, report = false) =>
+    apiFetch(`/api/owner/inventory${queryStr({ outletId, startDate, endDate, view: report ? "report" : undefined })}`),
   mutateOwnerInventory: (payload: Record<string, unknown>) =>
     apiFetch("/api/owner/inventory", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getOwnerPurchases: (outletId?: string) =>
-    apiFetch(`/api/owner/purchases${queryStr({ outletId })}`),
+  getOwnerPurchases: (outletId?: string, startDate?: string, endDate?: string, report = false) =>
+    apiFetch(`/api/owner/purchases${queryStr({ outletId, startDate, endDate, view: report ? "report" : undefined })}`),
   mutateOwnerPurchases: (payload: Record<string, unknown>) =>
     apiFetch("/api/owner/purchases", {
       method: "POST",
@@ -170,8 +170,8 @@ export const lumaposApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getOwnerFinance: (outletId?: string) =>
-    apiFetch(`/api/owner/finance${queryStr({ outletId })}`),
+  getOwnerFinance: (outletId?: string, startDate?: string, endDate?: string) =>
+    apiFetch(`/api/owner/finance${queryStr({ outletId, startDate, endDate })}`),
   mutateOwnerFinance: (payload: Record<string, unknown>) =>
     apiFetch("/api/owner/finance", {
       method: "POST",
@@ -200,8 +200,9 @@ export const lumaposApi = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  getOwnerSecurity: (outletId?: string) =>
-    apiFetch(`/api/owner/security${queryStr({ outletId })}`),
+  getOwnerSecurity: (outletId?: string, options?: {
+    startDate?: string; endDate?: string; view?: "pending" | "report"; page?: string; section?: string;
+  }) => apiFetch(`/api/owner/security${queryStr({ outletId, ...options })}`),
   mutateOwnerSecurity: (payload: Record<string, unknown>) =>
     apiFetch("/api/owner/security", {
       method: "POST",

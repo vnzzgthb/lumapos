@@ -12,28 +12,49 @@ import {
 } from "@/stores/useFinanceStore";
 
 interface OwnerFilterState {
-  selectedOutletId: string; // "" = Semua Cabang
+  selectedOutletId: string;
   startDate: string;
   endDate: string;
+  today: string;
+  followMonth: boolean;
   setSelectedOutletId: (outletId: string) => void;
   setDateRange: (startDate: string, endDate: string) => void;
+  selectMonth: (month: string) => void;
+  syncToday: (now: Date) => void;
 }
 
-function defaultRange() {
-  const end = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
-  const start = `${end.slice(0, 7)}-01`;
-  return { start, end };
+const wib = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" });
+export function monthPeriod(month: string) {
+  const [year, number] = month.split("-").map(Number);
+  return {
+    startDate: month + "-01",
+    endDate: new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10),
+  };
 }
 
-export const useOwnerFilterStore = create<OwnerFilterState>((set) => {
-  const initial = defaultRange();
+export const useOwnerFilterStore = create<OwnerFilterState>((set, get) => {
+  const today = wib.format(new Date());
   return {
     selectedOutletId: "",
-    startDate: initial.start,
-    endDate: initial.end,
+    today,
+    followMonth: true,
+    startDate: today.slice(0, 7) + "-01",
+    endDate: today,
     setSelectedOutletId: (selectedOutletId) => set({ selectedOutletId }),
-    setDateRange: (startDate, endDate) =>
-      set(startDate <= endDate ? { startDate, endDate } : { startDate: endDate, endDate: startDate }),
+    setDateRange: (start, end) => set({
+      startDate: start <= end ? start : end, endDate: start <= end ? end : start, followMonth: false,
+    }),
+    selectMonth: (month) => {
+      const today = get().today;
+      if (!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(month) || month > today.slice(0, 7)) return;
+      const followMonth = month === today.slice(0, 7);
+      set({ ...(followMonth ? { startDate: month + "-01", endDate: today } : monthPeriod(month)), followMonth });
+    },
+    syncToday: (now) => {
+      const today = wib.format(now);
+      if (today === get().today) return;
+      set(get().followMonth ? { today, startDate: today.slice(0, 7) + "-01", endDate: today } : { today });
+    },
   };
 });
 

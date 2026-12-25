@@ -5,7 +5,7 @@ import { withUserDbContext } from "@/lib/db/pool";
 import {
   docCode,
   isDateStr,
-  isUuid,
+  isUuid, ownerPeriod,
   parseDecimal,
   pgErrorResponse,
   readJson,
@@ -39,7 +39,13 @@ export async function GET(request: Request) {
   const auth = await requireRole(FINANCE_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
-  const rawOutletId = new URL(request.url).searchParams.get("outletId");
+  const { searchParams } = new URL(request.url);
+  const period = ownerPeriod(searchParams);
+  if (!period) return NextResponse.json({ error: "Rentang tanggal tidak valid." }, { status: 400 });
+  const rawOutletId = searchParams.get("outletId");
+  if (rawOutletId && !isUuid(rawOutletId)) {
+    return NextResponse.json({ error: "Cabang tidak valid." }, { status: 400 });
+  }
   const filterOutletId = isUuid(rawOutletId) ? rawOutletId : null;
 
   try {
@@ -62,9 +68,9 @@ export async function GET(request: Request) {
            LEFT JOIN public.outlets o ON o.id = e.outlet_id
            WHERE e.business_id = $1
              AND ($2::uuid IS NULL OR e.outlet_id = $2::uuid)
-           ORDER BY e.expense_date DESC, e.created_at DESC
-           LIMIT 100`,
-          [session.businessId, filterOutletId]
+             AND e.expense_date BETWEEN $3::date AND $4::date
+           ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC`,
+          [session.businessId, filterOutletId, period.start, period.end]
         ),
         client.query(
           `SELECT fa.*,
@@ -88,8 +94,7 @@ export async function GET(request: Request) {
            LEFT JOIN public.customers c ON l.ledger_type = 'ar_customer' AND c.id = l.party_id
            WHERE l.business_id = $1
              AND ($2::uuid IS NULL OR l.outlet_id = $2::uuid)
-           ORDER BY l.status ASC, l.due_date ASC
-           LIMIT 150`,
+           ORDER BY l.status ASC, l.due_date ASC, l.id`,
           [session.businessId, filterOutletId]
         ),
       ]);

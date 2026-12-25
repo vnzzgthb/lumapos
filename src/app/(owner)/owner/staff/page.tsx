@@ -58,17 +58,16 @@ export default function OwnerStaffPage() {
   const { demoMode, me } = useOwnerSession();
   const queryClient = useQueryClient();
 
-  const now = new Date();
-  const [payrollMonth, setPayrollMonth] = useState(
-    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`
-  );
+  const { selectedOutletId, today } = useOwnerFilterStore();
+  const [selectedPayrollMonth, setPayrollMonth] = useState("");
+  const payrollMonth = selectedPayrollMonth || today.slice(0, 7);
   const [adjModalStaff, setAdjModalStaff] = useState<{ id: string; fullName: string } | null>(null);
   const [adjType, setAdjType] = useState<"deduction" | "bonus" | "commission">("deduction");
   const [adjAmount, setAdjAmount] = useState<number>(0);
   const [adjReason, setAdjReason] = useState("");
   const [selfiePreview, setSelfiePreview] = useState<{ name: string; url: string; subtitle: string } | null>(null);
 
-  const { selectedOutletId } = useOwnerFilterStore();
+
   const staffQuery = useQuery({
     queryKey: ["owner-staff", payrollMonth, selectedOutletId, me?.businessId, me?.userId, me?.outletId],
     queryFn: () =>
@@ -1142,7 +1141,7 @@ export default function OwnerStaffPage() {
                 <input
                   type="month"
                   value={payrollMonth}
-                  onChange={(e) => setPayrollMonth(e.target.value)}
+                  onChange={(e) => setPayrollMonth(e.target.value === today.slice(0, 7) ? "" : e.target.value)}
                   className="h-9 rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                 />
               </div>

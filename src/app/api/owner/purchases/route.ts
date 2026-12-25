@@ -5,7 +5,7 @@ import { withUserDbContext } from "@/lib/db/pool";
 import {
   docCode,
   isDateStr,
-  isUuid,
+  isUuid, ownerPeriod,
   parseDecimal,
   pgErrorResponse,
   readJson,
@@ -20,8 +20,14 @@ export async function GET(request: Request) {
   const auth = await requireRole(GET_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
+  const { searchParams } = new URL(request.url);
+  const period = ownerPeriod(searchParams);
+  if (!period) return NextResponse.json({ error: "Rentang tanggal tidak valid." }, { status: 400 });
   const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
-  const outletId = new URL(request.url).searchParams.get("outletId");
+  const outletId = searchParams.get("outletId");
+  if (outletId && !isUuid(outletId)) {
+    return NextResponse.json({ error: "Cabang tidak valid." }, { status: 400 });
+  }
   const filterOutletId = canSwitchOutlet
     ? isUuid(outletId)
       ? outletId
@@ -59,9 +65,11 @@ export async function GET(request: Request) {
            JOIN public.suppliers s ON s.id = po.supplier_id
            JOIN public.outlets o ON o.id = po.outlet_id
            WHERE po.business_id = $1 AND ($2::uuid IS NULL OR po.outlet_id = $2::uuid)
-           ORDER BY po.created_at DESC
-           LIMIT 100`,
-          [session.businessId, filterOutletId]
+             AND ((po.created_at >= ($3::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+                   AND po.created_at < (($4::date+1)::timestamp AT TIME ZONE 'Asia/Jakarta'))
+                  OR ($5::boolean AND po.status IN ('draft','ordered','partial')))
+           ORDER BY po.created_at DESC, po.id DESC`,
+          [session.businessId, filterOutletId, period.start, period.end, searchParams.get("view") !== "report"]
         ),
       ]);
 

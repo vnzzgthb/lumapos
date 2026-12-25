@@ -88,8 +88,8 @@ export async function GET(request: Request) {
                         FROM public.cashier_shifts cs
                         WHERE cs.business_id = sm.business_id
                           AND cs.cashier_id = sm.user_id
-                          AND cs.opened_at >= ($2::date)
-                          AND cs.opened_at < ($2::date + INTERVAL '1 month')
+                          AND cs.opened_at >= ($2::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+                          AND cs.opened_at < (($2::date + INTERVAL '1 month') AT TIME ZONE 'Asia/Jakarta')
                       ) AS shifts_this_month,
                       EXISTS (
                         SELECT 1
@@ -130,8 +130,8 @@ export async function GET(request: Request) {
                           AND cs.status = 'closed'
                           AND cs.cash_variance < 0
                           AND COALESCE(cs.variance_waived, FALSE) = FALSE
-                          AND cs.opened_at >= ($2::date)
-                          AND cs.opened_at < ($2::date + INTERVAL '1 month')
+                          AND cs.opened_at >= ($2::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+                          AND cs.opened_at < (($2::date + INTERVAL '1 month') AT TIME ZONE 'Asia/Jakarta')
                       ), 0) AS auto_shortage_deduction,
                       COALESCE((
                         SELECT SUM(pa.amount)
@@ -182,9 +182,11 @@ export async function GET(request: Request) {
                LEFT JOIN public.users_profile up ON up.id = cs.cashier_id
                WHERE cs.business_id = $1
                  AND ($2::uuid IS NULL OR cs.outlet_id = $2::uuid)
-               ORDER BY cs.opened_at DESC
-               LIMIT 50`,
-              [session.businessId, filterOutletId]
+                 AND (cs.status='open' OR (
+                   cs.closed_at >= ($3::date::timestamp AT TIME ZONE 'Asia/Jakarta') AND
+                   cs.closed_at < (($3::date + INTERVAL '1 month') AT TIME ZONE 'Asia/Jakarta')))
+               ORDER BY (cs.status='open') DESC, cs.opened_at DESC, cs.id DESC`,
+              [session.businessId, filterOutletId, monthStart]
             ),
             // Seluruh shift di bulan payroll (tanpa LIMIT 50) agar potongan telat akurat
             client.query<{ outlet_id: string; cashier_id: string; opened_at: string | Date }>(

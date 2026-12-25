@@ -1,6 +1,7 @@
 import { checkOwnerRecords } from "./test-owner-records.mjs";
 import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
+import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
 // Only for an ephemeral database initialized with db/init/01 through 07.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
@@ -63,6 +64,7 @@ const po = async (o,prod) => {
 };
 await po(a,p);
 const docB=await po(z,pB);
+const monthAdmin = await seedMonthlyHistory({dbQuery,id,person,business,outlet});
 const reportOwner=await person(), reportBiz=await business(reportOwner);
 const reports=await seedReportPeriods({dbQuery,b:reportBiz,owner:reportOwner,
   o:await outlet(reportBiz,"Report"),otherOutlet:await outlet(reportBiz,"Other")});
@@ -128,6 +130,8 @@ try {
   // Exercise inventory handlers with a synthetic authenticated session and real RLS.
   const session = {userId:warehouse, businessId:b, outletId:z, role:"warehouse_staff"};
   const helpers = {
+    ownerPeriod: loadTs("api/routeHelpers", name => name.startsWith("@/") ? {} :
+      name === "./outletScope" ? loadTs("api/outletScope") : require(name)).ownerPeriod,
     requireRole: async () => ({session}),
     readJson: async req => req.json(),
     strField: v => String(v ?? ""),
@@ -272,7 +276,7 @@ try {
   modules["@/stores/useFinanceStore"]=loadTs("../stores/useFinanceStore",resolve);
   modules["@/lib/api/client"]={};
   modules["@/lib/utils"]={};
-  const {computeLiveSakEmkmStatements}=loadTs("../hooks/useOwnerLiveData",resolve);
+  const {computeLiveSakEmkmStatements,useOwnerFilterStore}=loadTs("../hooks/useOwnerLiveData",resolve);
   const order=await checkCashFlow({query,scalar,withUserDbContext,owner:other,b:b2,o:x,drawer:drawerX,
     check,postFinance,requestVoid,statements:computeLiveSakEmkmStatements});
   const security=loadTs("../app/api/owner/security/route",resolve);
@@ -282,6 +286,7 @@ try {
   await checkOwnerRecords({admin,clerk,query,scalar,send,records,modules,check,b,a,z,p,draw,transfer,financeRoute});
   await checkReportPeriods({...reports,admin:{...admin,userId:reportOwner,businessId:reportBiz,outletId:reports.o},
     modules,loadTs,resolve,statements:computeLiveSakEmkmStatements,check});
+  await checkMonthlyHistory({admin:monthAdmin,modules,loadTs,resolve,store:useOwnerFilterStore,scalar,check});
 } finally {
   await getDbPool().end();
   delete globalThis.__lumaposPgPool;

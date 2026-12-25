@@ -109,13 +109,13 @@ const wibTodayStr = () =>
 export default function OwnerFinancePage() {
   const demoStore = useFinanceStore();
   const { demoMode, me } = useOwnerSession();
-  const { selectedOutletId } = useOwnerFilterStore();
+  const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
   const queryClient = useQueryClient();
 
   const financeQuery = useQuery({
-    queryKey: ["owner-finance", selectedOutletId],
+    queryKey: ["owner-finance", me?.businessId, startDate, endDate, selectedOutletId],
     queryFn: () =>
-      lumaposApi.getOwnerFinance(selectedOutletId || undefined) as Promise<LiveFinanceResponse>,
+      lumaposApi.getOwnerFinance(selectedOutletId || undefined, startDate, endDate) as Promise<LiveFinanceResponse>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 

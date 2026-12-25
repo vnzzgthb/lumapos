@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
 import {
   docCode,
-  isUuid,
+  isUuid, ownerPeriod,
   parseDecimal,
   pgErrorResponse,
   readJson,
@@ -20,8 +20,14 @@ export async function GET(request: Request) {
   const auth = await requireRole(GET_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
+  const { searchParams } = new URL(request.url);
+  const period = ownerPeriod(searchParams);
+  if (!period) return NextResponse.json({ error: "Rentang tanggal tidak valid." }, { status: 400 });
   const canSwitchOutlet = session.role === "owner" || session.role === "co_owner_finance";
-  const outletId = new URL(request.url).searchParams.get("outletId");
+  const outletId = searchParams.get("outletId");
+  if (outletId && !isUuid(outletId)) {
+    return NextResponse.json({ error: "Cabang tidak valid." }, { status: 400 });
+  }
   const filterOutletId = canSwitchOutlet
     ? isUuid(outletId)
       ? outletId
@@ -78,9 +84,11 @@ export async function GET(request: Request) {
            LEFT JOIN public.transfer_outlets($1) o2 ON o2.id = st.to_outlet_id
            WHERE st.business_id = $1
              AND ($2::uuid IS NULL OR st.from_outlet_id = $2::uuid OR st.to_outlet_id = $2::uuid)
-           ORDER BY st.created_at DESC
-           LIMIT 100`,
-          [session.businessId, filterOutletId]
+             AND ((st.created_at >= ($3::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+                   AND st.created_at < (($4::date+1)::timestamp AT TIME ZONE 'Asia/Jakarta'))
+                  OR st.status IN ('draft','in_transit'))
+           ORDER BY st.created_at DESC, st.id DESC`,
+          [session.businessId, filterOutletId, period.start, period.end]
         ),
         client.query(
           `SELECT so.*, o.name AS outlet_name,
@@ -98,9 +106,11 @@ export async function GET(request: Request) {
            FROM public.stock_opnames so
            JOIN public.outlets o ON o.id = so.outlet_id
            WHERE so.business_id = $1 AND ($2::uuid IS NULL OR so.outlet_id = $2::uuid)
-           ORDER BY so.created_at DESC
-           LIMIT 100`,
-          [session.businessId, filterOutletId]
+             AND ((so.created_at >= ($3::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+                   AND so.created_at < (($4::date+1)::timestamp AT TIME ZONE 'Asia/Jakarta'))
+                  OR ($5::boolean AND so.status IN ('in_progress','pending_approval')))
+           ORDER BY so.created_at DESC, so.id DESC`,
+          [session.businessId, filterOutletId, period.start, period.end, searchParams.get("view") !== "report"]
         ),
       ]);
 

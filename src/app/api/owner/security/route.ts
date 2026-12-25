@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
 import {
   isUuid,
+  ownerPeriod,
   markSessionRevoked,
   pgErrorResponse,
   readJson,
@@ -17,7 +18,16 @@ export async function GET(request: Request) {
   const auth = await requireRole(GET_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
-  const rawOutletId = new URL(request.url).searchParams.get("outletId");
+  const params = new URL(request.url).searchParams;
+  const period = ownerPeriod(params);
+  const view = params.get("view") || "hub";
+  const page = Number(params.get("page") ?? 1);
+  const section = params.get("section");
+  const limit = 100;
+  if (!period || !["hub","pending","report"].includes(view) || !Number.isSafeInteger(page) || page < 1) {
+    return NextResponse.json({ error: "Periode atau halaman tidak valid." }, { status: 400 });
+  }
+  const rawOutletId = params.get("outletId");
   if (rawOutletId && !isUuid(rawOutletId)) {
     return NextResponse.json({ error: "Cabang tidak valid." }, { status: 400 });
   }
@@ -26,28 +36,47 @@ export async function GET(request: Request) {
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
       await client.query("SELECT public.expire_due_approvals($1,$2)", [session.businessId, filterOutletId]);
+      const scope = [session.businessId, filterOutletId];
+      const range = [...scope, period.start, period.end];
+      const offset = (tab: string) => section === tab ? (page - 1) * limit : 0;
+      if (view === "pending") {
+        const pending = await client.query(
+          `SELECT id,status,expires_at FROM public.approval_requests
+           WHERE business_id=$1 AND ($2::uuid IS NULL OR outlet_id=$2)
+             AND status='pending' AND expires_at>statement_timestamp()`, scope);
+        return { approvals: pending.rows };
+      }
+
+      // Pending requests stay actionable across month boundaries. The event report
+      // uses request creation time, while decision history uses the decision time.
+      const report = view === "report";
+      const queue = report
+        ? `SELECT id FROM public.approval_requests
+           WHERE business_id=$1 AND ($2::uuid IS NULL OR outlet_id=$2)
+             AND created_at >= ($3::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+             AND created_at < (($4::date+1)::timestamp AT TIME ZONE 'Asia/Jakarta')`
+        : `SELECT id FROM public.approval_requests
+           WHERE business_id=$1 AND ($2::uuid IS NULL OR outlet_id=$2) AND status='pending'
+           UNION ALL
+           (SELECT id FROM public.approval_requests
+            WHERE business_id=$1 AND ($2::uuid IS NULL OR outlet_id=$2) AND status<>'pending'
+              AND COALESCE(decided_at,created_at) >= ($3::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+              AND COALESCE(decided_at,created_at) < (($4::date+1)::timestamp AT TIME ZONE 'Asia/Jakarta')
+            ORDER BY COALESCE(decided_at,created_at) DESC,id DESC LIMIT $5 OFFSET $6)`;
       const [approvals, activeSessions, auditLogs, cartCancellations] = await Promise.all([
         client.query(
-          `WITH queue AS (
-             SELECT id FROM public.approval_requests
-             WHERE business_id = $1 AND ($2::uuid IS NULL OR outlet_id = $2)
-               AND status = 'pending'
-             UNION ALL
-             (SELECT id FROM public.approval_requests
-              WHERE business_id = $1 AND ($2::uuid IS NULL OR outlet_id = $2)
-                AND status <> 'pending'
-              ORDER BY decided_at DESC NULLS LAST, created_at DESC, id DESC LIMIT 100)
-           )
+          `WITH queue AS (${queue})
            SELECT ar.id, ar.outlet_id, o.name AS outlet_name, ar.request_type,
                   ar.reference_id, ar.payload, ar.reason, ar.status,
                   ar.requested_by, up.full_name AS requested_by_name,
                   ar.decided_by, ar.decision_notes, ar.decided_at, ar.expires_at, ar.created_at
            FROM queue JOIN public.approval_requests ar ON ar.id = queue.id
-           LEFT JOIN public.outlets o ON o.id = ar.outlet_id
+           LEFT JOIN public.outlets o ON o.id = ar.outlet_id AND o.business_id=ar.business_id
            LEFT JOIN public.users_profile up ON up.id = ar.requested_by
            ORDER BY (ar.status = 'pending') DESC, COALESCE(ar.decided_at,ar.created_at) DESC, ar.id DESC`,
-          [session.businessId, filterOutletId]
+          report ? range : [...range, limit+1, offset("approvals")]
         ),
+        report ? { rows: [] } :
         client.query(
           `SELECT s.id, s.user_id, up.full_name, up.email, s.outlet_id, o.name AS outlet_name,
                   COALESCE(sm.role::text, 'cashier') AS user_role,
@@ -64,14 +93,23 @@ export async function GET(request: Request) {
            LIMIT 100`,
           [session.businessId, filterOutletId]
         ),
-        client.query(
+        report ? { rows: [] } : client.query(
           `SELECT a.*, up.full_name AS actor_name
            FROM public.audit_logs a
            LEFT JOIN public.users_profile up ON up.id = a.actor_id
            WHERE a.business_id = $1
-           ORDER BY a.created_at DESC
-           LIMIT 150`,
-          [session.businessId]
+             AND a.created_at >= ($3::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+             AND a.created_at < (($4::date+1)::timestamp AT TIME ZONE 'Asia/Jakarta')
+             AND ($2::uuid IS NULL OR COALESCE(
+               a.new_data->>'outlet_id', a.old_data->>'outlet_id',
+               CASE a.entity_name
+                 WHEN 'orders' THEN (SELECT outlet_id::text FROM public.orders
+                   WHERE business_id=a.business_id AND id=CASE WHEN pg_input_is_valid(a.entity_id, 'uuid') THEN a.entity_id::uuid END)
+                 WHEN 'cashier_shifts' THEN (SELECT outlet_id::text FROM public.cashier_shifts
+                   WHERE business_id=a.business_id AND id=CASE WHEN pg_input_is_valid(a.entity_id, 'uuid') THEN a.entity_id::uuid END)
+               END) = $2::uuid::text)
+           ORDER BY a.created_at DESC, a.id DESC LIMIT $5 OFFSET $6`,
+          [...range, limit+1, offset("audit")]
         ),
         client.query(
           `SELECT c.*, o.name AS outlet_name, up.full_name AS cashier_name
@@ -80,17 +118,25 @@ export async function GET(request: Request) {
            LEFT JOIN public.users_profile up ON up.id = c.cashier_id
            WHERE c.business_id = $1
              AND ($2::uuid IS NULL OR c.outlet_id = $2::uuid)
-           ORDER BY c.created_at DESC
-           LIMIT 150`,
-          [session.businessId, filterOutletId]
+             AND c.created_at >= ($3::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+             AND c.created_at < (($4::date+1)::timestamp AT TIME ZONE 'Asia/Jakarta')
+           ORDER BY c.created_at DESC, c.id DESC LIMIT $5 OFFSET $6`,
+          [...range, report ? null : limit+1, offset("fraud")]
         ),
       ]);
 
+      if (report) return { approvals: approvals.rows, cartCancellations: cartCancellations.rows };
+      const pending = approvals.rows.filter(r => r.status === "pending").length;
       return {
-        approvals: approvals.rows,
+        more: {
+          approvals: approvals.rows.length > pending + limit,
+          audit: auditLogs.rows.length > limit,
+          fraud: cartCancellations.rows.length > limit,
+        },
+        approvals: approvals.rows.slice(0, pending + limit),
         activeSessions: activeSessions.rows,
-        auditLogs: auditLogs.rows,
-        cartCancellations: cartCancellations.rows,
+        auditLogs: auditLogs.rows.slice(0, limit),
+        cartCancellations: cartCancellations.rows.slice(0, limit),
       };
     });
 

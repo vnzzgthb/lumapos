@@ -61,6 +61,18 @@ export function isDateStr(raw: unknown): raw is string {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === raw;
 }
 
+// End dates are inclusive in the UI. SQL uses [start WIB, midnight after end WIB).
+export function ownerPeriod(params: URLSearchParams, now = new Date()) {
+  const start = params.get("startDate");
+  const end = params.get("endDate");
+  if (start === null && end === null) {
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(now);
+    return { start: today.slice(0, 7) + "-01", end: today };
+  }
+  if (!isDateStr(start) || !isDateStr(end) || start > end) return null;
+  return { start, end };
+}
+
 export function docCode(prefix: string): string {
   const day = new Date().toISOString().slice(0, 10).replace(/-/g, "");
   return `${prefix}-${day}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;

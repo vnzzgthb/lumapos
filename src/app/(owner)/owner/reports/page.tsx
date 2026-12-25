@@ -234,15 +234,6 @@ export default function OwnerReportsPage() {
     : new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }).slice(0, 7);
   const canQueryLive = !demoMode && Boolean(me?.businessId);
 
-  const inSelectedRange = (iso?: string | null): boolean => {
-    if (!iso) return true;
-    const d = toWibDate(iso);
-    if (!d) return true;
-    if (startDate && d < startDate) return false;
-    if (endDate && d > endDate) return false;
-    return true;
-  };
-
   const details = selectedReport.no === 15;
   const accountingQuery = useQuery({
     queryKey: ["owner-accounting", me?.businessId, startDate, endDate, selectedOutletId, details],
@@ -257,7 +248,7 @@ export default function OwnerReportsPage() {
   });
 
   const financeQuery = useQuery({
-    queryKey: ["owner-finance", selectedOutletId],
+    queryKey: ["owner-finance", "report", me?.businessId, selectedOutletId],
     queryFn: () =>
       lumaposApi.getOwnerFinance(selectedOutletId || undefined) as Promise<LiveFinanceForReport>,
     enabled: canQueryLive && [5, 22].includes(selectedReport.no),
@@ -275,21 +266,21 @@ export default function OwnerReportsPage() {
   });
 
   const inventoryQuery = useQuery({
-    queryKey: ["owner-inventory", selectedOutletId],
+    queryKey: ["owner-inventory", "report", me?.businessId, selectedOutletId, startDate, endDate],
     queryFn: () =>
-      lumaposApi.getOwnerInventory(selectedOutletId || undefined) as Promise<LiveInventoryForReport>,
+      lumaposApi.getOwnerInventory(selectedOutletId || undefined, startDate, endDate, true) as Promise<LiveInventoryForReport>,
     enabled: canQueryLive && [8, 9, 10, 11].includes(selectedReport.no),
   });
 
   const purchasesQuery = useQuery({
-    queryKey: ["owner-purchases", selectedOutletId],
+    queryKey: ["owner-purchases", "report", me?.businessId, selectedOutletId, startDate, endDate],
     queryFn: () =>
-      lumaposApi.getOwnerPurchases(selectedOutletId || undefined) as Promise<LivePurchasesForReport>,
+      lumaposApi.getOwnerPurchases(selectedOutletId || undefined, startDate, endDate, true) as Promise<LivePurchasesForReport>,
     enabled: canQueryLive && selectedReport.no === 12,
   });
 
   const staffQuery = useQuery({
-    queryKey: ["owner-staff", currentMonth, selectedOutletId],
+    queryKey: ["owner-staff", me?.businessId, currentMonth, selectedOutletId],
     queryFn: () =>
       lumaposApi.getOwnerStaff(currentMonth, selectedOutletId || undefined) as Promise<LiveStaffPayload>,
     enabled: canQueryLive && selectedReport.no === 6,
@@ -302,9 +293,9 @@ export default function OwnerReportsPage() {
   });
 
   const securityQuery = useQuery({
-    queryKey: ["owner-security", selectedOutletId],
+    queryKey: ["owner-security", "report", me?.businessId, selectedOutletId, startDate, endDate],
     queryFn: () =>
-      lumaposApi.getOwnerSecurity(selectedOutletId || undefined) as Promise<LiveSecurityForReport>,
+      lumaposApi.getOwnerSecurity(selectedOutletId || undefined, { startDate, endDate, view: "report" }) as Promise<LiveSecurityForReport>,
     refetchInterval: (q) => approvalRefreshDelay(
       q.state.data?.approvals?.filter((a) => a.status === "pending").map((a) => a.expires_at) ?? []
     ),
@@ -312,7 +303,7 @@ export default function OwnerReportsPage() {
   });
 
   const crmQuery = useQuery({
-    queryKey: ["owner-crm"],
+    queryKey: ["owner-crm", me?.businessId],
     queryFn: () => lumaposApi.getOwnerCrm() as Promise<LiveCrmForReport>,
     enabled: canQueryLive && selectedReport.no === 7,
   });
@@ -329,7 +320,9 @@ export default function OwnerReportsPage() {
     (r) => groupFilter === "Semua" || r.group === groupFilter
   );
 
-  const periodSubtitle = demoMode
+  const periodSubtitle = !demoMode && [5,8,9,10,22].includes(selectedReport.no)
+    ? `Posisi saat ini • ${selectedOutletId ? "Filter Cabang Aktif" : "Seluruh Cabang"}`
+    : demoMode
     ? "Periode Simulasi • Seluruh Cabang"
     : `Periode ${startDate} s/d ${endDate} • ${selectedOutletId ? "Filter Cabang Aktif" : "Seluruh Cabang"}`;
 
@@ -551,7 +544,7 @@ export default function OwnerReportsPage() {
           : crmQuery.data?.vouchers ?? [];
         return {
           title,
-          subtitle: `${periodSubtitle} • Total Diskon Periode: ${formatIDR(st.pnl.salesDiscounts)}`,
+          subtitle: `${periodSubtitle} • Pemakaian kupon kumulatif • Total Diskon Periode: ${formatIDR(st.pnl.salesDiscounts)}`,
           headers: ["Kode Voucher", "Nama Promo", "Nilai Diskon", "Jumlah Klaim", "Status"],
           numericColumns: [3],
           rows: [
@@ -673,7 +666,7 @@ export default function OwnerReportsPage() {
                 status: "posted",
               },
             ]
-          : (inventoryQuery.data?.opnames ?? []).filter((o) => inSelectedRange(o.created_at));
+          : inventoryQuery.data?.opnames ?? [];
         return {
           title,
           subtitle: `${periodSubtitle} • Riwayat Stock Opname`,
@@ -703,7 +696,7 @@ export default function OwnerReportsPage() {
                 total_amount: 2396000,
               },
             ]
-          : (purchasesQuery.data?.purchaseOrders ?? []).filter((po) => inSelectedRange(po.created_at));
+          : purchasesQuery.data?.purchaseOrders ?? [];
         return {
           title,
           subtitle: `${periodSubtitle} • Rekap Purchase Order Supplier`,
@@ -733,7 +726,7 @@ export default function OwnerReportsPage() {
       case 14: {
         const approvals = demoMode
           ? []
-          : (securityQuery.data?.approvals ?? []).filter((a) => inSelectedRange(a.created_at));
+          : securityQuery.data?.approvals ?? [];
         const cancels = demoMode
           ? [
               {
@@ -746,7 +739,7 @@ export default function OwnerReportsPage() {
                 cancelled_value: 25000,
               },
             ]
-          : (securityQuery.data?.cartCancellations ?? []).filter((c) => inSelectedRange(c.created_at));
+          : securityQuery.data?.cartCancellations ?? [];
         const rows: (string | number)[][] = [
           ...approvals.map((a) => [
             toWibDateTime(a.created_at),
@@ -1092,8 +1085,12 @@ export default function OwnerReportsPage() {
   const periodDetail = [13, 15].includes(selectedReport.no);
   const preview = useReportPages(activePayload.rows,
     [me?.businessId, selectedReport.no, selectedOutletId, startDate, endDate].join("/"), periodDetail);
-  const loadingPeriod = !demoMode && [13, 15, 16, 17].includes(selectedReport.no) &&
-    (!canQueryLive || accountingQuery.isPending || (selectedReport.no === 13 && shiftQuery.isPending));
+  const no = selectedReport.no;
+  const loadingPeriod = !demoMode && (!canQueryLive || accountingQuery.isPending ||
+    (no <= 4 && overviewQuery.isPending) || ([5, 22].includes(no) && financeQuery.isPending) ||
+    (no === 6 && staffQuery.isPending) || (no === 7 && crmQuery.isPending) ||
+    (no >= 8 && no <= 11 && inventoryQuery.isPending) || (no === 12 && purchasesQuery.isPending) ||
+    (no === 13 && shiftQuery.isPending) || (no === 14 && securityQuery.isPending));
   const exportDisabled = Boolean(activeQueryError) || loadingPeriod;
 
   return (
@@ -1242,7 +1239,7 @@ export default function OwnerReportsPage() {
           )}
           {preview.controls}
           <div key={preview.page} className="mt-4 min-h-0 flex-1 overflow-auto">
-            {activeQueryError && [13, 15, 16, 17].includes(selectedReport.no) ? null : loadingPeriod ? (
+            {activeQueryError ? null : loadingPeriod ? (
               <p className="text-xs text-ink-secondary">Memuat periode laporan…</p>
             ) : activePayload.rows.length === 0 ? (
               <div className="flex h-48 flex-col items-center justify-center rounded-2xl border border-dashed border-pastel-lavender/70 bg-white/60 px-4 text-center">

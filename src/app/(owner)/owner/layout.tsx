@@ -79,7 +79,34 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     endDate,
     setSelectedOutletId,
     setDateRange,
+    today,
+    followMonth,
+    selectMonth,
+    syncToday,
   } = useOwnerFilterStore();
+
+  useEffect(() => {
+    if (demoMode) return;
+    let alarm: number;
+    const sync = () => {
+      window.clearTimeout(alarm);
+      const now = new Date();
+      syncToday(now);
+      const date = useOwnerFilterStore.getState().today;
+      const nextMidnight = Date.parse(date + "T00:00:00+07:00") + 86_400_000;
+      alarm = window.setTimeout(sync, nextMidnight - now.getTime() + 100);
+    };
+    sync();
+    window.addEventListener("pageshow", sync);
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.clearTimeout(alarm);
+      window.removeEventListener("pageshow", sync);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [demoMode, syncToday]);
 
   const [dateOpen, setDateOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState("");
@@ -93,15 +120,15 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     : OWNER_NAV_ITEMS;
 
   const staffQuery = useQuery({
-    queryKey: ["owner-staff"],
+    queryKey: ["owner-staff", "directory", me?.businessId, today.slice(0, 7)],
     queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
     enabled: !demoMode && Boolean(me?.businessId) && !isWarehouseStaff,
   });
 
   const securityQuery = useQuery({
-    queryKey: ["owner-security"],
+    queryKey: ["owner-security", me?.businessId, "pending", selectedOutletId, today],
     queryFn: () =>
-      lumaposApi.getOwnerSecurity() as Promise<{
+      lumaposApi.getOwnerSecurity(selectedOutletId || undefined, { view: "pending" }) as Promise<{
         approvals: { id: string; status: string; expires_at: string }[];
       }>,
     refetchInterval: (q) => approvalRefreshDelay(
@@ -188,8 +215,8 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     const now = new Date();
     const end = fmtWib(now);
     if (days === "month") {
-      const start = `${end.slice(0, 7)}-01`;
-      setDateRange(start, end);
+      syncToday(now);
+      selectMonth(end.slice(0, 7));
     } else {
       const start = fmtWib(new Date(now.getTime() - (days - 1) * 86_400_000));
       setDateRange(start, end);
@@ -514,9 +541,10 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                 )}
               </Link>
 
-              <div className="relative">
+              <div className="relative w-full sm:w-auto">
                 <button
                   type="button"
+                  aria-expanded={dateOpen}
                   onClick={() => setDateOpen((v) => !v)}
                   className="flex h-10 items-center gap-2 rounded-full border border-white/90 bg-white/80 px-3.5 text-xs font-medium text-ink-primary transition hover:border-pastel-lavender"
                 >
@@ -528,7 +556,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                 </button>
 
                 {dateOpen && (
-                  <div className="absolute right-0 top-12 z-40 w-72 space-y-3 rounded-2xl border border-pastel-lilac bg-white/95 p-4 shadow-shell backdrop-blur-md">
+                  <div className="absolute left-0 top-12 z-40 w-72 max-w-full space-y-3 sm:left-auto sm:right-0 sm:max-w-none rounded-2xl border border-pastel-lilac bg-white/95 p-4 shadow-shell backdrop-blur-md">
                     <div className="flex gap-1.5">
                       <button
                         type="button"
@@ -552,6 +580,17 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                         30 Hari
                       </button>
                     </div>
+                    {!demoMode && (
+                      <label className="block text-[11px] font-semibold text-ink-secondary">
+                        Riwayat bulanan · WIB
+                        <input type="month" min="1000-01" max={today.slice(0, 7)} value={startDate.slice(0, 7)}
+                          onChange={(e) => { if (e.target.value) { selectMonth(e.target.value); setDateOpen(false); } }}
+                          className="mt-1 block h-9 w-full rounded-control border border-pastel-lilac bg-white px-2 text-xs tabular-nums" />
+                        <span className="mt-1 block font-normal">
+                          {followMonth ? "Bulan ini diperbarui otomatis." : "Rentang tetap. Pilih Bulan Ini untuk kembali otomatis."}
+                        </span>
+                      </label>
+                    )}
                     <div className="grid grid-cols-2 gap-2 text-[11px]">
                       <div>
                         <label className="mb-1 block font-semibold text-ink-secondary">Mulai</label>

@@ -78,7 +78,7 @@ interface LiveInventoryPayload {
 
 export default function OwnerInventoryPage() {
   const { demoMode, me } = useOwnerSession();
-  const { selectedOutletId } = useOwnerFilterStore();
+  const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
   const queryClient = useQueryClient();
   const demoStore = useOperationsStore();
 
@@ -88,9 +88,9 @@ export default function OwnerInventoryPage() {
   const [opnameFeedback, setOpnameFeedback] = useState<string | null>(null);
 
   const invQuery = useQuery({
-    queryKey: ["owner-inventory", selectedOutletId, me?.businessId, me?.userId, me?.role, me?.outletId],
+    queryKey: ["owner-inventory", startDate, endDate, selectedOutletId, me?.businessId, me?.userId, me?.role, me?.outletId],
     queryFn: () =>
-      lumaposApi.getOwnerInventory(selectedOutletId || undefined) as Promise<LiveInventoryPayload>,
+      lumaposApi.getOwnerInventory(selectedOutletId || undefined, startDate, endDate) as Promise<LiveInventoryPayload>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 

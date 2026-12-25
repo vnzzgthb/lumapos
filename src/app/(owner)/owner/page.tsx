@@ -36,6 +36,7 @@ const DONUT_SWATCHES = ["#7C5CBF", "#C8A8E9", "#C3C7F4", "#E3AADD", "#F6BCBA"];
 const WATCHLIST_SWATCHES = ["#C8A8E9", "#E3AADD", "#C3C7F4", "#F6BCBA", "#F2DDDC"];
 
 interface RawOverviewResponse {
+  has_transactions?: boolean;
   kpis?: {
     total_balance?: number | string;
     net_sales?: number | string;
@@ -363,7 +364,7 @@ export default function OwnerOverviewPage() {
         </div>
       )}
       {/* Panduan Mulai Cepat untuk UMKM baru yang belum memiliki transaksi */}
-      {!demoMode && !quickStartDismissed && data.recent_transactions.length === 0 && (
+      {!demoMode && !quickStartDismissed && overviewQuery.data?.has_transactions === false && (
         <motion.div
           variants={bentoCardVariants}
           className="bento-card border border-pastel-lavender/80 bg-gradient-to-r from-pastel-lilac/65 via-white/90 to-pastel-rose/50 p-4"
@@ -577,7 +578,7 @@ export default function OwnerOverviewPage() {
           <div className="flex max-h-[250px] flex-col gap-2 overflow-y-auto pr-1">
             {data.recent_transactions.length === 0 ? (
               <p className="py-8 text-center text-xs text-ink-muted">
-                Transaksi baru dari POS akan tampil real-time di sini.
+                Belum ada transaksi selesai pada periode ini.
               </p>
             ) : (
               data.recent_transactions.map((tx) => (

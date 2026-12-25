@@ -33,6 +33,7 @@ import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
 
 interface LiveSecurityResponse {
+  more?: Record<"approvals" | "audit" | "fraud", boolean>;
   approvals?: {
     expires_at: string;
     id: string;
@@ -43,6 +44,7 @@ interface LiveSecurityResponse {
     reason?: string | null;
     status: ApprovalRequestItem["status"];
     requested_by_name?: string | null;
+    decided_at?: string | null;
     created_at?: string | null;
   }[];
   activeSessions?: {
@@ -84,13 +86,18 @@ interface LiveSecurityResponse {
 export default function OwnerSecurityPage() {
   const demoStore = useAdminStore();
   const { demoMode, me } = useOwnerSession();
-  const { selectedOutletId } = useOwnerFilterStore();
+  const [tab, setTab] = useState<"approvals" | "devices" | "audit" | "fraud" | "backup" | "archive">("approvals");
+  const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
+  const section = tab === "audit" || tab === "approvals" || tab === "fraud" ? tab : undefined;
+  const scope = [me?.businessId, selectedOutletId, startDate, endDate, section].join("/");
+  const [position, setPosition] = useState({ scope, page: 1 });
+  const page = scope === position.scope ? position.page : 1;
   const queryClient = useQueryClient();
 
   const securityQuery = useQuery({
-    queryKey: ["owner-security", selectedOutletId],
+    queryKey: ["owner-security", me?.businessId, selectedOutletId, startDate, endDate, page, page > 1 ? section : "all"],
     queryFn: () =>
-      lumaposApi.getOwnerSecurity(selectedOutletId || undefined) as Promise<LiveSecurityResponse>,
+      lumaposApi.getOwnerSecurity(selectedOutletId || undefined, { startDate, endDate, section, page: String(page) }) as Promise<LiveSecurityResponse>,
     refetchInterval: (q) => approvalRefreshDelay(
       q.state.data?.approvals?.filter((a) => a.status === "pending").map((a) => a.expires_at) ?? []
     ),
@@ -114,7 +121,9 @@ export default function OwnerSecurityPage() {
         amount: Number(p.amount ?? p.net_amount ?? p.refund_amount ?? 0),
         reason: r.reason || "-",
         requestedBy: r.requested_by_name || "Kasir",
-        createdAt: r.created_at ? new Date(r.created_at).toLocaleString("id-ID") : "-",
+        createdAt: r.decided_at
+          ? "Diputuskan " + new Date(r.decided_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })
+          : r.created_at ? "Diajukan " + new Date(r.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "-",
         status: r.status,
         disposition:
           disp === "restock" || disp === "write_off"
@@ -152,7 +161,7 @@ export default function OwnerSecurityPage() {
       entityName: a.entity_name,
       entityId: a.entity_id ? String(a.entity_id).slice(0, 8) : "-",
       ipAddress: a.ip_address || "-",
-      createdAt: a.created_at ? new Date(a.created_at).toLocaleString("id-ID") : "-",
+      createdAt: a.created_at ? new Date(a.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "-",
       oldData: a.old_data ?? null,
       newData: a.new_data ?? null,
     }));
@@ -168,11 +177,10 @@ export default function OwnerSecurityPage() {
       productName: c.product_name_snapshot,
       cancelledQty: Number(c.cancelled_qty ?? 0),
       cancelledValue: Number(c.cancelled_value ?? 0),
-      createdAt: c.created_at ? new Date(c.created_at).toLocaleString("id-ID") : "-",
+      createdAt: c.created_at ? new Date(c.created_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) : "-",
     }));
   }, [demoMode, demoStore.cartCancellations, securityQuery.data?.cartCancellations]);
 
-  const [tab, setTab] = useState<"approvals" | "devices" | "audit" | "fraud" | "backup" | "archive">("approvals");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -443,12 +451,33 @@ export default function OwnerSecurityPage() {
         ))}
       </div>
 
+      {!demoMode && section && (
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-ink-secondary">
+          <span className="tabular-nums">
+            {tab === "approvals" ? "Riwayat keputusan" : "Riwayat"} {startDate} – {endDate} WIB
+            {tab === "approvals" && " · Pengajuan aktif tetap ditampilkan."}
+            {tab === "audit" && selectedOutletId && " · Log tanpa cabang tersedia di Semua Cabang."}
+          </span>
+          {securityQuery.isPending ? <span role="status">Memuat riwayat…</span> :
+            securityQuery.isError ? <span role="alert">{securityQuery.error.message}</span> :
+            (page > 1 || securityQuery.data.more?.[section]) && (
+              <nav aria-label="Halaman riwayat" className="flex items-center gap-3 font-semibold">
+                <button disabled={page === 1} className="text-accent-violet disabled:opacity-40"
+                  onClick={() => setPosition({ scope, page: page - 1 })}>Sebelumnya</button>
+                <span className="tabular-nums">Halaman {page}</span>
+                <button disabled={!securityQuery.data.more?.[section]} className="text-accent-violet disabled:opacity-40"
+                  onClick={() => setPosition({ scope, page: page + 1 })}>Berikutnya</button>
+              </nav>
+            )}
+        </div>
+      )}
+
       {/* TAB 1: REMOTE APPROVAL QUEUE */}
       {tab === "approvals" && (
         <div className="max-h-[calc(100vh-340px)] space-y-3 overflow-y-auto pr-1">
-          {approvals.length === 0 && (
+          {approvals.length === 0 && (demoMode || securityQuery.isSuccess) && (
             <div className="bento-card p-6 text-center text-xs text-ink-muted">
-              Tidak ada permintaan persetujuan void/refund.
+              Tidak ada pengajuan aktif atau keputusan pada periode ini.
             </div>
           )}
           {approvals.map((apr) => (
@@ -616,7 +645,10 @@ export default function OwnerSecurityPage() {
             </span>
           </div>
 
-          <div className="max-h-[480px] space-y-3 overflow-y-auto pr-1">
+          <div key={scope + page} className="max-h-[480px] space-y-3 overflow-y-auto pr-1">
+            {!auditLogs.length && securityQuery.isSuccess && (
+              <p className="bento-card p-5 text-xs text-ink-secondary">Belum ada catatan audit untuk periode dan cabang ini.</p>
+            )}
             {auditLogs.map((log) => (
             <motion.div key={log.id} variants={bentoCardVariants} className="bento-card p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">

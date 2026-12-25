@@ -67,7 +67,7 @@ const normalizeWa = (raw: string) => {
 
 export default function OwnerPurchasesPage() {
   const { demoMode, me } = useOwnerSession();
-  const { selectedOutletId } = useOwnerFilterStore();
+  const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
   const queryClient = useQueryClient();
   const demoStore = useOperationsStore();
 
@@ -83,9 +83,9 @@ export default function OwnerPurchasesPage() {
   const canReadFinance = me?.role === "owner" || me?.role === "co_owner_finance";
 
   const purchasesQuery = useQuery({
-    queryKey: ["owner-purchases", selectedOutletId],
+    queryKey: ["owner-purchases", me?.businessId, startDate, endDate, selectedOutletId],
     queryFn: () =>
-      lumaposApi.getOwnerPurchases(selectedOutletId || undefined) as Promise<LivePurchasesPayload>,
+      lumaposApi.getOwnerPurchases(selectedOutletId || undefined, startDate, endDate) as Promise<LivePurchasesPayload>,
     enabled: !demoMode && Boolean(me?.businessId),
   });
 
@@ -106,7 +106,7 @@ export default function OwnerPurchasesPage() {
   });
 
   const financeQuery = useQuery({
-    queryKey: ["owner-finance", "all-for-po"],
+    queryKey: ["owner-finance", "all-for-po", me?.businessId],
     queryFn: () =>
       lumaposApi.getOwnerFinance() as Promise<{
         accounts: {

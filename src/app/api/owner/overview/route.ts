@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isDateStr, isUuid, pgErrorResponse, requireRole } from "@/lib/api/routeHelpers";
+import { isUuid, ownerPeriod, pgErrorResponse, requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 const OWNER_ROLES = ["owner", "co_owner_finance"] as const;
@@ -9,24 +9,20 @@ export async function GET(request: Request) {
   if ("response" in auth) return auth.response;
   const { session } = auth;
   const { searchParams } = new URL(request.url);
+  const period = ownerPeriod(searchParams);
+  if (!period) return NextResponse.json({ error: "Rentang tanggal tidak valid." }, { status: 400 });
   const rawOutletId = searchParams.get("outletId");
-  const rawStart = searchParams.get("startDate");
-  const rawEnd = searchParams.get("endDate");
   if (rawOutletId && !isUuid(rawOutletId)) {
     return NextResponse.json({ error: "Format outletId tidak valid." }, { status: 400 });
   }
-  if ((rawStart && !isDateStr(rawStart)) || (rawEnd && !isDateStr(rawEnd))) {
-    return NextResponse.json({ error: "Format tanggal wajib YYYY-MM-DD." }, { status: 400 });
-  }
   const outletId = rawOutletId || null;
-  const startDate = rawStart || null;
-  const endDate = rawEnd || null;
+  const { start: startDate, end: endDate } = period;
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
       const [ovRes, kdsRes, jobsRes, activeShiftsRes, abcProductsRes] = await Promise.all([
         client.query(
-          "SELECT public.get_owner_dashboard_overview($1, $2, COALESCE($3::date, (NOW() AT TIME ZONE 'Asia/Jakarta')::date - 6), COALESCE($4::date, (NOW() AT TIME ZONE 'Asia/Jakarta')::date)) AS overview",
+          "SELECT public.get_owner_dashboard_overview($1, $2, $3::date, $4::date) AS overview",
           [session.businessId, outletId, startDate, endDate]
         ),
         client.query<{
@@ -141,11 +137,10 @@ export async function GET(request: Request) {
              AND o.status = 'completed'
              AND ($2::uuid IS NULL OR o.outlet_id = $2::uuid)
              AND (o.created_at AT TIME ZONE 'Asia/Jakarta')::date
-                 BETWEEN COALESCE($3::date, (NOW() AT TIME ZONE 'Asia/Jakarta')::date - 6)
-                     AND COALESCE($4::date, (NOW() AT TIME ZONE 'Asia/Jakarta')::date)
+                 BETWEEN $3::date
+                     AND $4::date
            GROUP BY oi.product_id
-           ORDER BY revenue DESC
-           LIMIT 200`,
+           ORDER BY revenue DESC, oi.product_id`,
           [session.businessId, outletId, startDate, endDate]
         ),
       ]);

@@ -393,7 +393,10 @@ test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PD
 
   // C11: Reports tidak lagi pakai -Math.abs() dan memfilter periode + ABC >5
   assert.equal(reportsPage.includes("-Math.abs("), false, "Reports tidak boleh pakai -Math.abs() yang membalik tanda saldo negatif");
-  assert.equal(reportsPage.includes("inSelectedRange("), true, "Reports #11-#14 wajib menerapkan filter tanggal");
+  for (const method of ["getOwnerInventory", "getOwnerPurchases", "getShiftReport", "getOwnerSecurity"]) {
+    const call = reportsPage.split("lumaposApi." + method + "(")[1]?.split(")")[0];
+    assert.ok(call?.includes("startDate") && call.includes("endDate"), method + " wajib mengirim periode ke server");
+  }
   assert.equal(reportsPage.includes("abc_products"), true, "Report #3 ABC wajib membaca abc_products bukan LIMIT 5");
 
   // D11: Gemini alternating roles & SQL window totals tanpa terpotong LIMIT 10
