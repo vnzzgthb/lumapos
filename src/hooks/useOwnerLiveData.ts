@@ -144,6 +144,12 @@ export interface LiveStaffPayload {
 }
 
 export interface LiveAccountingResponse {
+  cash_flow?: {
+    operating_in: string | number;
+    operating_out: string | number;
+    net_investing: string | number;
+    net_financing: string | number;
+  };
   trial_balance?: {
     code: string;
     name: string;
@@ -255,11 +261,12 @@ export function computeLiveSakEmkmStatements(
   const totalLiabilitiesAndEquity = totalLiabilities.plus(endingEquity);
   const balanceSheetDiff = totalAssets.minus(totalLiabilitiesAndEquity);
 
-  const cashOperatingIn = grossSales.minus(salesDiscounts).minus(bal("1105")).plus(bal("2102"));
-  const cashOperatingOut = totalOpex.minus(bal("6106"));
+  // Period totals from the same cash journal entries as the dashboard.
+  const cashOperatingIn = new Decimal(live?.cash_flow?.operating_in ?? 0);
+  const cashOperatingOut = new Decimal(live?.cash_flow?.operating_out ?? 0);
   const netCashOperating = cashOperatingIn.minus(cashOperatingOut);
-  const netCashInvesting = fixedAssetsGross.negated();
-  const netCashFinancing = prive.negated();
+  const netCashInvesting = new Decimal(live?.cash_flow?.net_investing ?? 0);
+  const netCashFinancing = new Decimal(live?.cash_flow?.net_financing ?? 0);
 
   const dbTax = live?.pph_final_umkm_estimate;
   const taxEntityType = overrideTaxType ?? dbTax?.tax_entity_type ?? "individual";

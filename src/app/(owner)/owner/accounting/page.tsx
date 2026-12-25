@@ -417,8 +417,8 @@ export default function OwnerAccountingPage() {
           <div className="space-y-2.5">
             <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-4">
               <p className="font-bold text-accent-violet">1. Arus Kas dari Aktivitas Operasional</p>
-              <div className="mt-2 flex justify-between"><span>Penerimaan Kas dari Pelanggan (Tunai, Bank &amp; Settlement)</span><span className="font-semibold text-semantic-up tabular-nums">+{formatIDR(st.cashFlow.operatingIn)}</span></div>
-              <div className="mt-1 flex justify-between"><span>Pengeluaran Beban Operasional &amp; MDR (Non-Penyusutan)</span><span className="font-semibold text-semantic-down tabular-nums">({formatIDR(st.cashFlow.operatingOut)})</span></div>
+              <div className="mt-2 flex justify-between"><span>Penerimaan kas, bank dan pelunasan piutang</span><span className="font-semibold text-semantic-up tabular-nums">+{formatIDR(st.cashFlow.operatingIn)}</span></div>
+              <div className="mt-1 flex justify-between"><span>Pembayaran pembelian, beban dan pengembalian dana</span><span className="font-semibold text-semantic-down tabular-nums">({formatIDR(st.cashFlow.operatingOut)})</span></div>
               <div className="mt-2 flex justify-between border-t border-pastel-lilac pt-2 font-bold"><span>Arus Kas Bersih Operasional</span><span className="tabular-nums">{formatIDR(st.cashFlow.netOperating)}</span></div>
             </div>
 
@@ -429,7 +429,7 @@ export default function OwnerAccountingPage() {
 
             <div className="rounded-2xl border border-pastel-lilac bg-white/90 p-4">
               <p className="font-bold text-accent-violet">3. Arus Kas dari Aktivitas Pendanaan</p>
-              <div className="mt-2 flex justify-between text-semantic-down"><span>Pengambilan Prive Pemilik</span><span className="tabular-nums">{formatIDR(st.cashFlow.netFinancing)}</span></div>
+              <div className="mt-2 flex justify-between text-ink-primary"><span>Setoran modal dan penarikan pemilik</span><span className="tabular-nums">{formatIDR(st.cashFlow.netFinancing)}</span></div>
             </div>
 
             <div className="flex justify-between rounded-2xl bg-semantic-upBg px-4 py-3.5 text-sm font-bold text-semantic-up">

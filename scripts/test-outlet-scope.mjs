@@ -1,4 +1,4 @@
-// Only for an ephemeral database initialized with db/init/01 through 06.
+// Only for an ephemeral database initialized with db/init/01 through 07.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -47,7 +47,7 @@ const clerk = await bind(b,a,"cashier"), manager = await bind(b,z,"outlet_manage
 const warehouse = await bind(b,z,"warehouse_staff"), finance = await bind(b,null,"co_owner_finance");
 const draw = await account(b,a), drawB = await account(b,z);
 await account(b,null);
-await account(b2,x);
+const drawerX = await account(b2,x);
 const product = async (o) => id("INSERT INTO products(business_id,sku,name,sell_price,outlet_overrides) VALUES ($1,$2,'Barang',10000,$3)",[b,randomUUID(),{allowed_outlet_ids:[o]}]);
 const p = await product(a), pB = await product(z);
 await dbQuery("INSERT INTO inventory_balances(business_id,outlet_id,product_id,qty_on_hand) VALUES ($1,$2,$3,4),($1,$4,$5,3)",[b,a,p,z,pB]);
@@ -253,6 +253,21 @@ try {
   assert.equal(await withUserDbContext(clerk,c=>hasCurrentAssignment(c,scope)),false);
   assert.deepEqual(await branchList(clerk),["B"]);
   check("perubahan penugasan dan pembaruan akses");
+  const { checkCashFlow } = await import("./check-cash-flow.mjs");
+  modules["@/lib/api/routeHelpers"].requireRole = async () => ({
+    session:{businessId:b2,outletId:x,userId:other,role:"owner"},
+  });
+  const financeRoute=loadTs("../app/api/owner/finance/route",resolve);
+  const postFinance=body=>send(financeRoute.POST,body);
+  const operations=loadTs("../app/api/pos/operations/route",resolve);
+  const requestVoid=orderId=>send(operations.POST,{action:"request_void",orderId,reason:"Uji"});
+  modules["@/lib/storage/tenantStorage"]={createScopedStorage:()=>undefined};
+  modules["@/stores/useFinanceStore"]=loadTs("../stores/useFinanceStore",resolve);
+  modules["@/lib/api/client"]={};
+  modules["@/lib/utils"]={};
+  const {computeLiveSakEmkmStatements}=loadTs("../hooks/useOwnerLiveData",resolve);
+  await checkCashFlow({query,scalar,withUserDbContext,owner:other,b:b2,o:x,drawer:drawerX,
+    check,postFinance,requestVoid,statements:computeLiveSakEmkmStatements});
 } finally {
   await getDbPool().end();
   delete globalThis.__lumaposPgPool;

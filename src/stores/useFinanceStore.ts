@@ -529,11 +529,20 @@ export function computeSakEmkmStatements(
   const balanceSheetDiff = Number((totalAssets - totalLiabilitiesAndEquity).toFixed(2));
 
   // 3. Arus Kas (Cash Flow Statement — 3 Aktivitas)
-  const cashOperatingIn = grossSales - salesDiscounts - bal("1105") + bal("2102");
-  const cashOperatingOut = totalOpex - bal("6106"); // Exclude non-cash depreciation
-  const netCashOperating = cashOperatingIn - cashOperatingOut;
-  const netCashInvesting = 0; // Pembelian aset tetap periode berjalan
-  const netCashFinancing = -prive;
+  // Demo uses the same cash, bank and activity codes as public.cash_activity.
+  let operatingIn = new Decimal(0);
+  let operatingOut = new Decimal(0);
+  let investing = new Decimal(0);
+  let financing = new Decimal(0);
+  for (const { lines } of journals) {
+    const amount = lines.reduce((net, line) => ["1101", "1102", "1103"].includes(line.accountCode)
+      ? net.plus(line.debit).minus(line.credit) : net, new Decimal(0));
+    if (lines.some(l => ["1301", "1302", "1303"].includes(l.accountCode))) investing = investing.plus(amount);
+    else if (lines.some(l => ["3101", "3102"].includes(l.accountCode))) financing = financing.plus(amount);
+    else if (amount.gt(0)) operatingIn = operatingIn.plus(amount);
+    else operatingOut = operatingOut.minus(amount);
+  }
+  const operating = operatingIn.minus(operatingOut);
 
   // 4. Estimasi PPh Final UMKM 0,5% (PP No. 55/2022)
   const ytdGrossRevenue = priorYtdGrossRevenue + grossSales;
@@ -590,12 +599,12 @@ export function computeSakEmkmStatements(
       diff: balanceSheetDiff,
     },
     cashFlow: {
-      operatingIn: cashOperatingIn,
-      operatingOut: cashOperatingOut,
-      netOperating: netCashOperating,
-      netInvesting: netCashInvesting,
-      netFinancing: netCashFinancing,
-      netChange: netCashOperating + netCashInvesting + netCashFinancing,
+      operatingIn: operatingIn.toNumber(),
+      operatingOut: operatingOut.toNumber(),
+      netOperating: operating.toNumber(),
+      netInvesting: investing.toNumber(),
+      netFinancing: financing.toNumber(),
+      netChange: operating.plus(investing).plus(financing).toNumber(),
     },
     taxEstimate: {
       taxEntityType,

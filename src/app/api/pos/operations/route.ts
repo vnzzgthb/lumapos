@@ -504,6 +504,16 @@ export async function POST(request: Request) {
           throw { code: "P0001", message: "Hanya transaksi selesai yang dapat diajukan void." };
         }
 
+        const paid = await client.query(
+          `SELECT 1 FROM public.ap_ar_ledgers
+           WHERE business_id=$1 AND outlet_id=$2 AND reference_type='pos_order' AND reference_id=$3
+             AND ledger_type='ar_customer' AND paid_amount>0 LIMIT 1`,
+          [session.businessId, ord.outlet_id, ord.id]
+        );
+        if (paid.rowCount) {
+          throw { code: "P0001", message: "Kasbon sudah menerima cicilan atau pelunasan. Hubungi Admin Utama untuk rekonsiliasi." };
+        }
+
         const dup = await client.query(
           `SELECT 1 FROM public.approval_requests
            WHERE business_id = $1 AND reference_id = $2 AND request_type = 'void_order' AND status = 'pending'`,

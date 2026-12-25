@@ -66,8 +66,12 @@ export async function GET(request: Request) {
         ),
       ]);
 
+      const statements = stmtRes.rows[0]?.statements;
+      if (!statements?.cash_flow) {
+        throw { code: "P0001", message: "Arus kas belum tersedia. Periksa migrasi database 07." };
+      }
       return {
-        ...(stmtRes.rows[0]?.statements ?? {}),
+        ...statements,
         journals: journalsRes.rows,
       };
     });

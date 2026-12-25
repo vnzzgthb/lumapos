@@ -904,11 +904,11 @@ export default function OwnerReportsPage() {
           numericColumns: [2],
           skipAutoTotal: true,
           rows: [
-            ["Arus Kas Masuk Operasional", "Penerimaan penjualan tunai/non-tunai & pajak keluaran", st.cashFlow.operatingIn],
-            ["Arus Kas Keluar Operasional", "Pembayaran beban operasional (non-penyusutan)", -st.cashFlow.operatingOut],
+            ["Arus Kas Masuk Operasional", "Kas, bank dan pelunasan piutang", st.cashFlow.operatingIn],
+            ["Arus Kas Keluar Operasional", "Pembelian dibayar, beban dan pengembalian dana", -st.cashFlow.operatingOut],
             ["Arus Kas Neto Aktivitas Operasional", "Masuk - Keluar Operasional", st.cashFlow.netOperating],
             ["Arus Kas Aktivitas Investasi", "Pembelian aset tetap / peralatan usaha", st.cashFlow.netInvesting],
-            ["Arus Kas Aktivitas Pendanaan", "Pengambilan pribadi pemilik (Prive)", st.cashFlow.netFinancing],
+            ["Arus Kas Aktivitas Pendanaan", "Setoran modal dan penarikan pemilik", st.cashFlow.netFinancing],
             ["Kenaikan / (Penurunan) Kas Bersih", "Total perubahan kas periode ini", st.cashFlow.netChange],
           ],
         };
