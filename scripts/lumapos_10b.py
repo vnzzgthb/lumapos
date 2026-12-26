@@ -27,7 +27,7 @@ BRANCH = 'main'
 SITE = 'https://lumapos.digitune.my.id'
 WEB, DB = 'lumapos-web', 'lumapos-db'
 ENV = dict(os.environ, COMPOSE_ANSI='never')
-for k in ('COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_PROFILES','COMPOSE_ENV_FILES',
+for k in ('LUMAPOS_RESTORE_SUFFIX','LUMAPOS_RESTORE_EXTERNAL','COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_PROFILES','COMPOSE_ENV_FILES',
           'DOCKER_DEFAULT_PLATFORM','NEXT_PUBLIC_SITE_URL','NEXT_PUBLIC_ENABLE_DEMO_PREVIEW',
           'PLATFORM_DATABASE_URL','LUMAPOS_REQUIRE_RLS','DATABASE_URL','AUTH_DATABASE_URL','APP_DATABASE_URL','POSTGRES_USER','POSTGRES_PASSWORD',
           'POSTGRES_DB','TRAEFIK_DOMAIN','TRAEFIK_NETWORK'):
@@ -161,8 +161,11 @@ def discover():
     need(traefik==(labels.get('traefik.enable','').lower()=='true'),'Label Traefik berbeda dari berkas Compose.')
     need(root.is_absolute() and (root/'.env.local').is_file(),'Folder project atau .env.local tidak ditemukan.')
     need(web['State']['Running'] and db['State']['Running'],'Container web dan database harus berjalan.')
-    need(volume(web,'/app/uploads')==project+'_lumapos_uploads' and
-         volume(db,'/var/lib/postgresql/data')==project+'_lumapos_pgdata','Volume berbeda dari konfigurasi repo.')
+    suffix=identity(web).get('LUMAPOS_RESTORE_SUFFIX','')
+    need(not suffix or (re.fullmatch(r'_restore_[0-9a-f]{16}',suffix) and
+         identity(web).get('LUMAPOS_RESTORE_EXTERNAL')=='true'), 'Penanda volume pemulihan tidak valid.')
+    need(volume(web,'/app/uploads')==project+'_lumapos_uploads'+suffix and
+         volume(db,'/var/lib/postgresql/data')==project+'_lumapos_pgdata'+suffix,'Volume berbeda dari konfigurasi repo.')
     print('Compose terdeteksi ·', 'Traefik' if traefik else 'tanpa Traefik', '· volume cocok.')
     return project,root,files,web,db
 

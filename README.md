@@ -455,6 +455,33 @@ rclone ls gdrive:lumapos-backups
 
 Agar jadwal yang sama ikut mengunggah backup harian, sisipkan `RCLONE_REMOTE="gdrive:lumapos-backups"` tepat sebelum `/bin/bash` di baris cron. Amankan salinan `.env.local` secara terpisah dan terenkripsi. Skrip harian tidak menyalin konfigurasi itu.
 
+#### Restore otomatis dari backup harian di VPS LumaPOS
+
+Gunakan [restore.sh](restore.sh) di VPS Docker Compose yang sama dengan [alat update](#update-vps), dengan atau tanpa Traefik. Skrip memakai PostgreSQL 16, Python 3, `flock`, Git dan konfigurasi aktif di `/root/lumapos/.env.local`. Web dan database harus masih berjalan. Jika VPS hilang, database tidak bisa dimulai atau Anda hanya ingin memulihkan satu usaha, gunakan prosedur pemulihan terpisah.
+
+**Uji dahulu.** Hanya gunakan cadangan tepercaya milik VPS ini. File SQL dapat menjalankan perintah. Pemeriksaan format tidak membuktikan asal berkas. Perintah berikut menampilkan pasangan lengkap dan menguji satu pasangan pilihan Anda tanpa menghentikan layanan. Tanggal memakai waktu server.
+
+```bash
+cd /root/lumapos
+bash restore.sh list
+bash restore.sh check
+```
+
+Untuk waktu tertentu gunakan misalnya `bash restore.sh check 2026-12-26_0200`. Skrip memeriksa `lumapos-db-*.sql.gz` dan `lumapos-uploads-*.tar.gz` dengan waktu yang sama di `~/lumapos-backups`. Arsip JSON dan folder `main-*` memakai prosedur lain. Pada salinan sementara tanpa jaringan, skrip menguji pemulihan database, migrasi skema lama mulai 03, hak akses ketiga role, RLS, agregat dan ekstraksi unggahan. Periksa perbedaan jumlah usaha, cabang, nota, produk dan file. Backup dengan shift terbuka atau pengajuan aktif ditolak. Pastikan ruang cukup untuk volume baru, cadangan dan uji pemulihan.
+
+**Pemulihan nyata mengganti data seluruh usaha.** Transaksi sesudah waktu backup tidak ikut. Akun, sandi pengguna dan status lisensi kembali ke kondisi pada waktu backup. Batasi akses publik selama pemeliharaan dan tinjau akun yang sebelumnya dicabut. Gunakan versi `main` yang sudah aktif melalui `bash update.sh`. Selesaikan antrean offline, tutup shift dan pengajuan, hentikan semua transaksi serta penulis lain. Jeda pemulihan otomatis web dan jadwal backup selama pergantian.
+
+```bash
+bash /root/lumapos/restore.sh
+```
+
+1. Pilih nomor backup. Skrip mengulangi pengujian dan meminta frasa konfirmasi berisi waktu backup. Tekan Enter tanpa mengetik apa pun untuk batal. Periksa ulang pilihan jika daftar usaha berbeda.
+2. Setelah konfirmasi, web berhenti sementara. Skrip menyimpan kondisi awal di `~/lumapos-backups/before-restore-*`, menguji pemulihan dump terbaru, lalu mengganti volume database dan unggahan. Volume lama tetap ada. Jangan jalankan pembersihan volume Docker.
+3. Skrip memperbarui `.env.local` dengan penanda volume dan rahasia sesi baru. Simpan salinan terbaru secara privat. Untuk perintah Compose manual, selalu sertakan `--env-file .env.local` dan konfigurasi Traefik yang sesuai agar volume yang dipilih benar.
+4. Setelah layanan terverifikasi, masuk ulang. Cocokkan nota, jurnal, saldo, stok tiap cabang, foto dan hak akses. Rekonsiliasi transaksi setelah waktu backup sebelum membuka kasir dan mengaktifkan kembali jadwal serta pemulihan otomatis.
+
+**Jika pergantian terputus**, hentikan transaksi. Bila skrip menandai restore tertunda dan belum ada transaksi baru, jalankan `bash /root/lumapos/restore.sh rollback` dan periksa frasa konfirmasi. Ini mengaktifkan kembali pasangan volume awal. Jika container hilang atau pemeriksaan gagal, pertahankan semua volume dan cadangan untuk pemulihan manual. Jangan menghapus penanda atau memaksa update. Setelah restore sukses, perintah rollback restore tidak berlaku lagi. Perintah `update.sh rollback` hanya mengurus versi aplikasi.
+
 #### Jika terjadi gangguan
 
 - **Web baru gagal.** Periksa pesan terakhir. Bila pergantian web gagal, alat update mencoba mengaktifkan kembali image sebelumnya. Jika migrasi gagal, tahan transaksi dan periksa kondisi database. Baca [prosedur pemulihan](docs/UPDATE.md#pemeriksaan-dan-pemulihan).

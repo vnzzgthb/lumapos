@@ -9,6 +9,7 @@ case "${1:-update}" in
 esac
 exec 9> .git/lumapos-update.lock
 flock -n 9 || { echo 'Proses update lain masih berjalan.' >&2; exit 1; }
+[[ ! -e .git/lumapos-restore.pending ]] || { echo 'Restore belum selesai. Periksa bash restore.sh rollback dahulu.' >&2; exit 1; }
 if [[ ${1:-update} == update ]]; then
   case "$(git remote get-url origin)" in
     https://github.com/vnzzgthb/lumapos|https://github.com/vnzzgthb/lumapos.git|git@github.com:vnzzgthb/lumapos.git|ssh://git@github.com/vnzzgthb/lumapos.git) ;;

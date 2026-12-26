@@ -76,4 +76,8 @@ services:
 
 volumes:
   lumapos_pgdata:
+    name: "${COMPOSE_PROJECT_NAME}_lumapos_pgdata${LUMAPOS_RESTORE_SUFFIX:-}"
+    external: ${LUMAPOS_RESTORE_EXTERNAL:-false}
   lumapos_uploads:
+    name: "${COMPOSE_PROJECT_NAME}_lumapos_uploads${LUMAPOS_RESTORE_SUFFIX:-}"
+    external: ${LUMAPOS_RESTORE_EXTERNAL:-false}
