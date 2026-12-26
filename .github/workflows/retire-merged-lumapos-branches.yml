@@ -1,0 +1,28 @@
+name: Retire the two merged LumaPOS release branches
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/retire-merged-lumapos-branches.yml]
+permissions:
+  contents: write
+jobs:
+  retire:
+    if: github.repository == 'vnzzgthb/lumapos' && github.event.before == '496d96b5e5cff86cd37db4b418a25e9e6b3b6bdc'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Delete only the two verified merged tips atomically
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git remote add origin https://github.com/vnzzgthb/lumapos.git
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor 496d96b5e5cff86cd37db4b418a25e9e6b3b6bdc FETCH_HEAD
+          git merge-base --is-ancestor bab579b77e27ca7ec8f2a48c9247019e15d6b735 FETCH_HEAD
+          git -c credential.helper='!gh auth git-credential' push --atomic \
+            --force-with-lease=refs/heads/work/lumapos-10a:496d96b5e5cff86cd37db4b418a25e9e6b3b6bdc \
+            --force-with-lease=refs/heads/work/lumapos-revisi:bab579b77e27ca7ec8f2a48c9247019e15d6b735 \
+            origin :refs/heads/work/lumapos-10a :refs/heads/work/lumapos-revisi
