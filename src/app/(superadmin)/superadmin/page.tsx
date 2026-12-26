@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -79,6 +79,10 @@ export default function SuperAdminPage() {
   const [maxOutlets, setMaxOutlets] = useState(1);
   const [maxStaff, setMaxStaff] = useState(3);
   const [notes, setNotes] = useState("");
+
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PlatformTenantRow | null>(null);
+  const [confirmation, setConfirmation] = useState("");
 
   // Modal Perpanjang / Lifetime
   const [extendTarget, setExtendTarget] = useState<PlatformTenantRow | null>(null);
@@ -225,18 +229,24 @@ export default function SuperAdminPage() {
     }
   };
 
-  const handleDelete = async (row: PlatformTenantRow) => {
-    if (row.business_id) {
-      setErrorMsg("Gunakan tombol Suspend untuk UMKM yang sudah memiliki data usaha.");
-      return;
-    }
+  const handleDelete = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy || !deleteTarget || confirmation.trim() !== deleteTarget.username) return;
+    setBusy(true);
     setErrorMsg(null);
     try {
-      await lumaposApi.deleteSuperAdminTenant(row.id);
+      const { id, username, business_id } = deleteTarget;
+      const { archived } = await lumaposApi.deleteSuperAdminTenant(id, confirmation.trim(), business_id);
+      if (issuedCred?.username === username) setIssuedCred(null);
+      deleteDialog.current?.close();
+      setFeedback(archived
+        ? `Akses "${username}" dicabut. Data usaha tetap tersimpan.`
+        : `Akun "${username}" berhasil dihapus.`);
       await queryClient.invalidateQueries({ queryKey: ["superadmin-tenants"] });
-      setFeedback(`Akun "${row.username}" berhasil dihapus.`);
     } catch (err) {
       setErrorMsg((err as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -678,16 +688,22 @@ export default function SuperAdminPage() {
                           )}
                         </button>
 
-                        {!t.business_id && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(t)}
-                            title="Hapus Akun"
-                            className="flex h-8 w-8 items-center justify-center rounded-control border border-pastel-lilac bg-white text-ink-muted hover:text-semantic-down"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-label={`Hapus Akun ${t.username}`}
+                          onClick={() => {
+                            setFeedback(null);
+                            setErrorMsg(null);
+                            setConfirmation("");
+                            setDeleteTarget(t);
+                            deleteDialog.current?.showModal();
+                          }}
+                          className="inline-flex h-8 items-center gap-1 rounded-control border border-semantic-down/30 bg-white px-2.5 text-[11px] font-bold text-semantic-down hover:bg-semantic-downBg"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          Hapus Akun
+                        </button>
                       </div>
                     </div>
                   );
@@ -696,6 +712,43 @@ export default function SuperAdminPage() {
             )}
           </motion.section>
         </div>
+
+        <dialog
+          ref={deleteDialog}
+          aria-labelledby="delete-title"
+          onCancel={(event) => { if (busy) event.preventDefault(); }}
+          onClose={() => { setDeleteTarget(null); setErrorMsg(null); setConfirmation(""); }}
+          className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-card bg-white p-6 text-ink-primary shadow-bento backdrop:bg-ink-primary/40"
+        >
+          {deleteTarget && (
+            <form onSubmit={handleDelete} className="space-y-4 break-words text-sm">
+              <h3 id="delete-title" className="font-bold">Hapus akun {deleteTarget.username}?</h3>
+              <p className="text-ink-secondary">
+                {deleteTarget.business_id
+                  ? `Akun akan diarsipkan. Pemilik dan staf ${deleteTarget.business_name} kehilangan akses. Stok dan transaksi tetap tersimpan. Username tidak bisa dipakai ulang. Untuk menutup akses sementara, pilih Suspend.`
+                  : "Akun ini belum memiliki usaha dan akan dihapus permanen. Tindakan ini tidak dapat dibatalkan."}
+              </p>
+              <label className="block">
+                Ketik <strong>{deleteTarget.username}</strong> untuk konfirmasi
+                <input
+                  required autoComplete="off" autoCapitalize="none" spellCheck={false}
+                  value={confirmation} disabled={busy}
+                  onChange={(event) => setConfirmation(event.target.value)}
+                  className="mt-2 h-11 w-full rounded-control border border-pastel-lavender px-3"
+                />
+              </label>
+              {errorMsg && <p role="alert" className="text-xs text-semantic-down">{errorMsg}</p>}
+              <div className="flex justify-end gap-2 text-xs font-bold">
+                <button type="button" disabled={busy} onClick={() => deleteDialog.current?.close()}
+                  className="rounded-control border border-pastel-lavender px-4 py-3">Batal</button>
+                <button type="submit" disabled={busy || confirmation.trim() !== deleteTarget.username}
+                  className="rounded-control bg-semantic-downBg px-4 py-3 text-semantic-down disabled:opacity-50">
+                  {busy ? "Memproses…" : deleteTarget.business_id ? "Cabut akses & arsipkan" : "Hapus permanen"}
+                </button>
+              </div>
+            </form>
+          )}
+        </dialog>
 
         {/* Modal Perpanjang Custom Hari / Set Lifetime */}
         <AnimatePresence>

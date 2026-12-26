@@ -23,7 +23,7 @@ CONNECTIONS = {'DATABASE_URL': 'lumapos_app', 'APP_DATABASE_URL': 'lumapos_app',
 PRIVATE = (*CONNECTIONS, 'PLATFORM_ADMIN_PASSWORD', 'AUTH_SECRET', 'LUMAPOS_REQUIRE_RLS')
 # Only reviewed, backward-compatible, transaction-safe migrations may be registered.
 # Example: ("15-feature.sql", "sha256-of-file"). Never infer execution from filename alone.
-MIGRATIONS = ()
+MIGRATIONS = (("15-tenant-retirement.sql", "21a79318cefc9d0cf415c2fb0812c0c63795ff7f026d585cf9aa1efe0cbf61f6"),)
 LOCAL = 'http://127.0.0.1:3200'
 
 

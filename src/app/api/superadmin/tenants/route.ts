@@ -78,6 +78,7 @@ export async function GET() {
        LEFT JOIN public.app_users u ON u.id = w.user_id OR LOWER(u.email) = LOWER(w.email)
        LEFT JOIN public.businesses b ON b.owner_user_id = u.id
        CROSS JOIN LATERAL public.platform_counts(b.id,u.id) pc
+       WHERE w.deleted_at IS NULL
        ORDER BY w.created_at DESC`
     );
 
@@ -92,7 +93,7 @@ export async function GET() {
     return NextResponse.json(
       {
         error:
-          "Gagal memuat daftar akun UMKM. Pastikan migrasi 02-saas-hardening.sql sudah dijalankan.",
+          "Gagal memuat daftar akun UMKM. Periksa migrasi database hingga SQL 15.",
       },
       { status: 500 }
     );
@@ -235,7 +236,7 @@ export async function PATCH(request: Request) {
         );
       }
       const wl = await dbQuery<{ user_id: string | null; email: string }>(
-        "SELECT user_id, email FROM public.platform_owner_whitelist WHERE id = $1 LIMIT 1",
+        "SELECT user_id, email FROM public.platform_owner_whitelist WHERE id = $1 AND deleted_at IS NULL LIMIT 1",
         [body.id]
       );
       const row = wl.rows[0];
@@ -280,7 +281,7 @@ export async function PATCH(request: Request) {
       const res = await dbQuery(
         `UPDATE public.platform_owner_whitelist
          SET expires_at = NULL, status = 'active', updated_at = NOW()
-         WHERE id = $1
+         WHERE id = $1 AND deleted_at IS NULL
          RETURNING *`,
         [body.id]
       );
@@ -304,7 +305,7 @@ export async function PATCH(request: Request) {
          SET expires_at = GREATEST(NOW(), COALESCE(expires_at, NOW())) + ($1 || ' days')::interval,
              status = 'active',
              updated_at = NOW()
-         WHERE id = $2
+         WHERE id = $2 AND deleted_at IS NULL
          RETURNING *`,
         [String(days), body.id]
       );
@@ -334,7 +335,7 @@ export async function PATCH(request: Request) {
            max_outlets = COALESCE($2, max_outlets),
            max_staff = COALESCE($3, max_staff),
            updated_at = NOW()
-       WHERE id = $4
+       WHERE id = $4 AND deleted_at IS NULL
        RETURNING *`,
       [status ?? null, maxOutlets ?? null, maxStaff ?? null, body.id]
     );
@@ -358,52 +359,35 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "Parameter id valid wajib diisi." }, { status: 400 });
   }
 
-  try {
-    // Cek terlebih dahulu apakah akun sudah onboarding / memiliki usaha aktif — dilarang hapus agar lisensi tidak lepas
-    const check = await dbQuery<{ user_id: string | null; has_business: boolean }>(
-      `SELECT w.user_id,
-              EXISTS (
-                SELECT 1 FROM public.businesses b
-                LEFT JOIN public.app_users u ON u.id = b.owner_user_id
-                WHERE (w.user_id IS NOT NULL AND b.owner_user_id = w.user_id)
-                   OR LOWER(u.email) = LOWER(w.email)
-              ) AS has_business
-       FROM public.platform_owner_whitelist w
-       WHERE w.id = $1
-       LIMIT 1`,
-      [id]
-    );
-    const target = check.rows[0];
-    if (!target) {
-      return NextResponse.json({ error: "Akun UMKM tidak ditemukan." }, { status: 404 });
-    }
-    if (target.has_business) {
-      return NextResponse.json(
-        {
-          error:
-            "Akun UMKM yang sudah memiliki usaha aktif tidak dapat dihapus dari daftar lisensi. Gunakan tombol Suspend atau biarkan masa aktif berakhir.",
-        },
-        { status: 409 }
-      );
-    }
+  const body = await readJson(request);
+  const username = strField(body?.confirmUsername, 160);
+  const business = body?.businessId;
+  if (!username || (business !== null && !isUuid(business))) {
+    return NextResponse.json({ error: "Konfirmasi nama pengguna dan usaha diperlukan." }, { status: 400 });
+  }
+  const email = normalizeOwnerLogin(username);
+  if (isPlatformAdminEmail(email) || isPlatformAdminEmail(username) ||
+      email === auth.session.email.toLowerCase()) {
+    return NextResponse.json({ error: "Akun Super Admin dilindungi." }, { status: 403 });
+  }
 
-    const wl = await dbQuery<{ user_id: string | null }>(
-      "DELETE FROM public.platform_owner_whitelist WHERE id = $1 RETURNING user_id",
-      [id]
-    );
-    const userId = wl.rows[0]?.user_id;
-    if (userId) {
-      // Hapus app_users hanya jika belum punya usaha/keanggotaan
-      await dbQuery(
-        `DELETE FROM public.app_users
-         WHERE id = $1
-           AND NOT EXISTS (SELECT 1 FROM public.businesses WHERE owner_user_id = $1)
-           AND NOT (SELECT has_membership FROM public.platform_counts(NULL,$1))`,
-        [userId]
-      );
+  try {
+    const { rows: [outcome] } = await dbQuery<{
+      result: "deleted" | "archived" | "stale" | "busy" | "linked";
+      revoked: string[] | null;
+    }>("SELECT * FROM public.retire_tenant($1, $2, $3, $4)", [id, email, business, auth.session.email]);
+    if (outcome.result === "busy") {
+      return NextResponse.json({ error: "Tutup shift dan selesaikan pengajuan aktif dahulu." }, { status: 409 });
     }
+    if (outcome.result === "linked") {
+      return NextResponse.json({ error: "Periksa hubungan akun dengan usaha dan keanggotaan lain." }, { status: 409 });
+    }
+    if (outcome.result !== "deleted" && outcome.result !== "archived") {
+      return NextResponse.json({ error: "Nama pengguna tidak cocok atau data berubah. Muat ulang daftar." }, { status: 409 });
+    }
+    for (const sid of outcome.revoked ?? []) markSessionRevoked(sid);
     invalidateTenantAccessCache();
-    return NextResponse.json({ data: { deleted: true } });
+    return NextResponse.json({ data: { deleted: true, archived: outcome.result === "archived" } });
   } catch (err) {
     console.error("DELETE /api/superadmin/tenants error:", err);
     return NextResponse.json({ error: "Gagal menghapus akun UMKM." }, { status: 500 });

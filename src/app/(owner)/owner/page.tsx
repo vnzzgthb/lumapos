@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from "react";
+import Decimal from "decimal.js";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
@@ -267,6 +268,12 @@ export default function OwnerOverviewPage() {
     };
   }, [demoMode, overviewQuery.data, me?.fullName]);
 
+  const showingProfit = chartMetric === "gross_profit";
+  const chartTotal = useMemo(
+    () => data.balance_series.reduce((sum, day) => sum.plus(day[chartMetric]), new Decimal(0)),
+    [data.balance_series, chartMetric]
+  );
+
   const safeCardIdx =
     data.financial_accounts.length > 0
       ? Math.min(activeCardIdx, data.financial_accounts.length - 1)
@@ -505,18 +512,23 @@ export default function OwnerOverviewPage() {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-ink-primary">Omzet &amp; Laba Overview</h2>
-              <div className="mt-1 flex items-center gap-2">
+              <div className="mt-1 flex flex-wrap items-center gap-2" aria-live="polite" aria-atomic="true">
                 <span className="text-xl font-bold tracking-tight text-ink-primary tabular-nums">
-                  {formatIDR(demoMode ? data.kpis.total_balance : data.kpis.net_sales)}
+                  <span className="sr-only">{showingProfit ? "Laba kotor" : "Omzet"} </span>
+                  {formatIDR(chartTotal.toNumber())}
                 </span>
-                <span className="rounded-full bg-semantic-upBg px-2 py-0.5 text-[11px] font-semibold text-semantic-up tabular-nums">
-                  {data.kpis.net_sales_delta >= 0 ? "+" : ""}
-                  {data.kpis.net_sales_delta}%
-                </span>
+                {!showingProfit && (
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    data.kpis.net_sales_delta < 0 ? "bg-semantic-downBg text-semantic-down" : "bg-semantic-upBg text-semantic-up"
+                  }`}>
+                    {data.kpis.net_sales_delta >= 0 ? "+" : ""}{data.kpis.net_sales_delta}%
+                  </span>
+                )}
               </div>
             </div>
             <div className="flex rounded-full border border-pastel-lilac bg-pastel-lilac/40 p-0.5 text-[11px] font-semibold">
               <button
+                aria-pressed={chartMetric === "revenue"}
                 onClick={() => setChartMetric("revenue")}
                 className={`rounded-full px-3 py-1 transition ${
                   chartMetric === "revenue"
@@ -527,6 +539,7 @@ export default function OwnerOverviewPage() {
                 Omzet
               </button>
               <button
+                aria-pressed={chartMetric === "gross_profit"}
                 onClick={() => setChartMetric("gross_profit")}
                 className={`rounded-full px-3 py-1 transition ${
                   chartMetric === "gross_profit"

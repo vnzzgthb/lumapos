@@ -68,6 +68,12 @@ BEGIN
  END LOOP;
 END $identity$;
 GRANT EXECUTE ON FUNCTION public.platform_counts(uuid,uuid) TO lumapos_platform;
+DO $grant$
+BEGIN
+ IF to_regprocedure('public.retire_tenant(uuid,text,uuid,text)') IS NOT NULL THEN
+   GRANT EXECUTE ON FUNCTION public.retire_tenant(uuid,text,uuid,text) TO lumapos_platform;
+ END IF;
+END $grant$;
 SET LOCAL ROLE lumapos_app;
 DO $verify$
 BEGIN

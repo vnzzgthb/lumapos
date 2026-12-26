@@ -4,7 +4,7 @@ import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 14 + db/admin/{auth-role,runtime-roles}.sql.
+// Only for an ephemeral database initialized with db/init/01 through 15 + db/admin/{auth-role,runtime-roles}.sql.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -75,6 +75,36 @@ const reports=await seedReportPeriods({dbQuery,b:reportBiz,owner:reportOwner,
 const sharedUser = await person();
 const sharedMember = await id("INSERT INTO staff_memberships(business_id,outlet_id,user_id,role) VALUES($1,$2,$3,'warehouse_staff')",[b,a,sharedUser]);
 await dbQuery("INSERT INTO staff_memberships(business_id,outlet_id,user_id,role) VALUES($1,$2,$3,'warehouse_staff')",[b2,x,sharedUser]);
+// Only disposable accounts in this isolated fixture. The platform role must
+// not be able to erase a business by supplying an empty or stale business ID.
+const retired = await person(), unused = await person();
+const retiredBiz = await business(retired), retiredOutlet = await outlet(retiredBiz,"Retire");
+const licence = async (u) => (await dbQuery(
+  "INSERT INTO platform_owner_whitelist(user_id,email) SELECT id,email FROM app_users WHERE id=$1 RETURNING id,email",[u]
+)).rows[0];
+const liveLicence = await licence(retired), emptyLicence = await licence(unused);
+const retire = (row, biz) => withUserDbContext(retired,async client => {
+  await client.query("SET LOCAL ROLE lumapos_platform");
+  return (await client.query("SELECT result FROM retire_tenant($1,$2,$3,'admin@test.invalid')",
+    [row.id,row.email,biz])).rows[0].result;
+});
+assert.equal(await retire(liveLicence,null),"linked");
+assert.equal(await retire({...liveLicence,email:emptyLicence.email},retiredBiz),"stale");
+const openId = await id("INSERT INTO cashier_shifts(business_id,outlet_id,cashier_id) VALUES($1,$2,$3)",[retiredBiz,retiredOutlet,retired]);
+assert.equal(await retire(liveLicence,retiredBiz),"busy");
+await dbQuery("UPDATE cashier_shifts SET status='closed',closed_at=now() WHERE id=$1",[openId]);
+const requestId = await id("INSERT INTO approval_requests(business_id,outlet_id,request_type,reason,requested_by) VALUES ($1,$2,'void_order','fixture',$3)",[retiredBiz,retiredOutlet,retired]);
+assert.equal(await retire(liveLicence,retiredBiz),"busy");
+await dbQuery("UPDATE approval_requests SET expires_at=now()-interval '1 minute' WHERE id=$1",[requestId]);
+const sid = await id("INSERT INTO active_sessions(business_id,user_id,device_fingerprint) VALUES($1,$2,'fixture')",[retiredBiz,retired]);
+assert.equal(await retire(liveLicence,retiredBiz),"archived");
+assert.equal(await retire(liveLicence,retiredBiz),"stale");
+assert.equal((await dbQuery("SELECT FROM cashier_shifts WHERE id=$1",[openId])).rowCount,1);
+assert.equal((await dbQuery("SELECT FROM active_sessions WHERE id=$1 AND is_revoked",[sid])).rowCount,1);
+assert.equal((await dbQuery("SELECT FROM platform_owner_whitelist WHERE id=$1 AND deleted_at IS NOT NULL AND status='suspended'",[liveLicence.id])).rowCount,1);
+assert.equal(await retire(emptyLicence,null),"deleted");
+assert.equal((await dbQuery("SELECT FROM app_users WHERE id=$1",[unused])).rowCount,0);
+check("Super Admin: cegah hapus lintas usaha, lindungi shift dan cabut sesi saat arsip");
 await getDbPool().end();
 delete globalThis.__lumaposPgPool;
 process.env.DATABASE_URL=app.href;
@@ -83,6 +113,7 @@ try {
     (SELECT relowner FROM pg_class WHERE oid='public.outlets'::regclass) AS r
     FROM pg_roles WHERE rolname=current_user`);
   assert.ok(role);
+  await assert.rejects(query(owner,"SELECT * FROM retire_tenant(NULL,NULL,NULL,NULL)"),{code:"42501"});
   const branchList = async (u) => (await query(u,"SELECT code FROM outlets ORDER BY code")).map(r=>r.code);
   assert.deepEqual(await branchList(owner),["A","B"]);
   assert.deepEqual(await branchList(finance),["A","B"]);

@@ -151,7 +151,7 @@ docker compose --env-file .env.local up -d lumapos-db
 docker compose --env-file .env.local ps
 ```
 
-Pada volume kosong, PostgreSQL menjalankan [SQL 01–14](db/init/) sesuai urutan. Tunggu sampai inisialisasi selesai dan status sehat. Jika gagal, periksa `docker logs --tail 60 lumapos-db` secara privat. Volume yang sudah berisi data tidak menjalankan ulang SQL tersebut.
+Pada volume kosong, PostgreSQL menjalankan [SQL 01–15](db/init/) sesuai urutan. Tunggu sampai inisialisasi selesai dan status sehat. Jika gagal, periksa `docker logs --tail 60 lumapos-db` secara privat. Volume yang sudah berisi data tidak menjalankan ulang SQL tersebut.
 
 Buka konsol PostgreSQL di container lalu lanjut ke [langkah 5](#5-buat-tiga-akun-database).
 
@@ -200,14 +200,16 @@ Jalankan berkas satu per satu sesuai urutan. Hentikan pada kesalahan pertama. Ja
 \i db/init/12-monthly-history.sql
 \i db/init/13-drawer-reconciliation.sql
 \i db/init/14-profit-and-qris.sql
+\i db/init/15-tenant-retirement.sql
 ```
 
 ## 5. Buat tiga akun database
 
-Semua metode kini berada di konsol `psql` pada `lumapos_db`. Pastikan kueri pertama menghasilkan `lumapos_db`, `Asia/Jakarta` dan nama fungsi `platform_counts`. Jika fungsi kosong, periksa SQL 14 sebelum melanjutkan.
+Semua metode kini berada di konsol `psql` pada `lumapos_db`. Pastikan kueri pertama menghasilkan `lumapos_db`, `Asia/Jakarta` dan nama kedua fungsi `platform_counts` dan `retire_tenant`. Jika fungsi kosong, periksa SQL 14 dan 15 sebelum melanjutkan.
 
 ```sql
-SELECT current_database(), current_setting('TimeZone'), to_regprocedure('public.platform_counts(uuid,uuid)');
+SELECT current_database(), current_setting('TimeZone'), to_regprocedure('public.platform_counts(uuid,uuid)'),
+       to_regprocedure('public.retire_tenant(uuid,text,uuid,text)');
 ```
 
 Jalankan sekali sebagai pemilik skema pada instalasi baru.
@@ -368,13 +370,13 @@ Harapkan HTTP 200, `status` bernilai `ok` dan `database` bernilai `connected`. [
 
 | Gejala | Yang perlu diperiksa |
 | --- | --- |
-| Database `not_configured` atau HTTP 503 | Cek host, sandi, ketiga role, SQL 14, izin dan `LUMAPOS_REQUIRE_RLS=true`. |
+| Database `not_configured` atau HTTP 503 | Cek host, sandi, ketiga role, SQL 14 dan 15, izin dan `LUMAPOS_REQUIRE_RLS=true`. |
 | Port sudah dipakai | Cek apakah PostgreSQL atau web lain berjalan. Hindari menjalankan metode Docker dan native bersamaan pada port yang sama. |
 | Unggahan gagal atau hilang | Periksa izin `UPLOAD_DIR` pada C/E atau volume `lumapos_uploads` pada A/B/D. |
 | Login kembali ke halaman masuk | Cek `AUTH_SECRET`, HTTPS, domain dan header proxy. |
 | Perubahan URL belum terlihat | Build ulang web setelah mengubah `NEXT_PUBLIC_*`. |
 
-**Cakupan uji.** Instalasi dependensi, build produksi, `npm start`, database kosong dengan SQL 01–14, tiga role, kesehatan web dan login Super Admin diuji di Linux dengan Node.js 24 dan PostgreSQL 16. Pengujian SQL memakai driver PostgreSQL. Langkah interaktif `psql`, Docker, proxy, systemd dan Windows perlu divalidasi di lingkungan tujuan.
+**Cakupan uji.** Instalasi dependensi, build produksi, `npm start`, database kosong dengan SQL 01–15, tiga role, kesehatan web dan login Super Admin diuji di Linux dengan Node.js 24 dan PostgreSQL 16. Pengujian SQL memakai driver PostgreSQL. Langkah interaktif `psql`, Docker, proxy, systemd dan Windows perlu divalidasi di lingkungan tujuan.
 
 ## Update VPS
 
@@ -390,7 +392,7 @@ Skrip mengambil `main` dan menampilkan commit tujuan. Untuk membaca perubahan do
 
 1. Selesaikan antrean offline di perangkat dan shift asal. Selesaikan pengajuan, tutup semua shift, hentikan transaksi dan jeda pemulihan otomatis web. Pastikan ruang cukup untuk image, cadangan dan uji pemulihan.
 2. Ketik `UPDATE` hanya saat siap menghentikan web sementara. Jika memakai HP, Anda bisa membuka `tmux new -As lumamain` sebelum menjalankan perintah. Sambung kembali dengan `tmux attach -t lumamain` bila SSH terputus.
-3. Tunggu sampai backup database dan unggahan, uji pemulihan PostgreSQL, pemeriksaan agregat, pergantian web dan verifikasi selesai. Skrip hanya memproses migrasi terdaftar. Jika berhenti, baca pesannya sebelum mencoba lagi.
+3. Tunggu sampai backup database dan unggahan, uji pemulihan PostgreSQL, pemeriksaan agregat, pergantian web dan verifikasi selesai. Skrip menerapkan [SQL 15](db/init/15-tenant-retirement.sql) untuk pengarsipan akun secara otomatis setelah uji pemulihan. Penanda skema dasar tetap 14. Tabel `lumapos_deployments` mencatat migrasi berikutnya. Jika berhenti, baca pesannya sebelum mencoba lagi.
 4. Uji login pemilik dan kasir, akses cabang, stok, saldo dan laporan. Setelah sesuai, aktifkan lagi pemulihan otomatis dan buka kasir.
 
 | Perintah di `/root/lumapos` | Kegunaan |
@@ -409,8 +411,9 @@ Jika web masih berjalan dari `/root/lumapos-releases/.../app`, ikuti [aktivasi 1
 1. Selesaikan sinkronisasi dan tutup shift. Catat commit lama dengan `git rev-parse HEAD`. Cadangkan database, unggahan dan konfigurasi privat. Siapkan pemulihan dan hentikan transaksi.
 2. Periksa `git status --short` dan `git branch --show-current`. Pada `main` yang bersih, jalankan `git fetch origin main` lalu `git diff --name-status HEAD FETCH_HEAD`. Tinjau perubahan SQL dan konfigurasi sebelum melanjutkan. Jika perlu migrasi, uji pada salinan database dan ikuti urutan rilis. Jangan menjalankan semua SQL dari awal.
 3. Hentikan web saat memasuki pemeliharaan. Jalankan `git merge --ff-only FETCH_HEAD`. Bila Git menolak, pertahankan perubahan lokal dan periksa penyebabnya.
-4. Untuk A/B/D, jalankan kembali perintah web dari langkah 6 sesuai metode. Untuk C/E, ulangi instalasi dependensi dan build, lalu hidupkan kembali proses atau layanannya. Jika memakai contoh systemd, gunakan `sudo systemctl stop lumapos` sebelum build dan `sudo systemctl start lumapos` sesudah build berhasil.
-5. Ulangi verifikasi langkah 8, cek saldo, stok, laporan dan akses cabang. Jika ada migrasi, pastikan image atau kode lama kompatibel dengan skema baru sebelum memulihkan versi sebelumnya.
+4. Jika instalasi masih di SQL 14, gunakan pemilik skema untuk menjalankan `psql -X -v ON_ERROR_STOP=1 -1 -d lumapos_db -f db/init/15-tenant-retirement.sql` dari direktori repo dengan koneksi ke database yang benar. Untuk Docker, buka konsol `psql` seperti di langkah 4 instalasi, aktifkan `\set ON_ERROR_STOP on` dan jalankan `\i /docker-entrypoint-initdb.d/15-tenant-retirement.sql` di dalam transaksi. Pastikan berkas itu tersedia di container. Gunakan jalur ini hanya untuk instalasi yang dikelola manual.
+5. Untuk A/B/D, jalankan kembali perintah web dari langkah 6 sesuai metode. Untuk C/E, ulangi instalasi dependensi dan build, lalu hidupkan kembali proses atau layanannya. Jika memakai contoh systemd, gunakan `sudo systemctl stop lumapos` sebelum build dan `sudo systemctl start lumapos` sesudah build berhasil.
+6. Ulangi verifikasi langkah 8, cek saldo, stok, laporan dan akses cabang. Jika ada migrasi, pastikan image atau kode lama kompatibel dengan skema baru sebelum memulihkan versi sebelumnya.
 
 ## Backup dan pemulihan
 
@@ -493,6 +496,8 @@ Salin juga isi `UPLOAD_DIR` dan simpan salinan `.env.local` secara terenkripsi. 
 #### Super Admin
 
 Di `/login`, pilih **Admin Utama** dan masukkan `PLATFORM_ADMIN_USERNAME` serta `PLATFORM_ADMIN_PASSWORD`. Setelah diarahkan ke `/superadmin`, isi **Buat Akun Pembeli (Owner UMKM)**, atur masa aktif serta kuota cabang dan pegawai. Pilih **Buat Akun Owner & Aktifkan Lisensi**. Sampaikan akun dan sandi sementara melalui jalur privat. Panel ini juga dipakai untuk mengubah masa aktif, menangguhkan akun atau mengatur ulang sandi.
+
+**Hapus Akun** ada di setiap baris akun usaha. Ketik username yang ditampilkan untuk konfirmasi. Akun tanpa usaha dan tanpa keanggotaan dapat dihapus permanen. Untuk akun yang memiliki usaha, pilih **Cabut akses & arsipkan**. Sistem menutup akses pemilik dan staf serta menyimpan transaksi, stok dan username. Selesaikan shift dan pengajuan aktif terlebih dahulu. Gunakan **Suspend** jika akses akan dibuka lagi.
 
 #### Admin Utama atau pemilik usaha
 

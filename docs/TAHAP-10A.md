@@ -27,4 +27,4 @@ Jika image baru aktif dan skema 14 lengkap, jalankan `python3 scripts/lumapos_10
 
 ## Uji regresi
 
-Jalankan npm test, npm run lint, tsc --noEmit dan npm run build. Untuk scripts/test-outlet-scope.mjs gunakan database sintetis branch_test_ di 127.0.0.1 dengan SQL 01–14 serta dua skrip role di atas. DATABASE_URL hanya untuk fixture pemilik skema, TEST_APP_DATABASE_URL untuk lumapos_app pada database uji yang sama. Jangan gunakan produksi.
+Jalankan npm test, npm run lint, tsc --noEmit dan npm run build. Untuk scripts/test-outlet-scope.mjs gunakan database sintetis branch_test_ di 127.0.0.1 dengan SQL 01–15 pada main saat ini serta dua skrip role di atas. DATABASE_URL hanya untuk fixture pemilik skema, TEST_APP_DATABASE_URL untuk lumapos_app pada database uji yang sama. Jangan gunakan produksi.

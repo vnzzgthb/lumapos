@@ -22,7 +22,7 @@ Skrip mencadangkan konfigurasi awal dan menyalin pengaturan privat web aktif ke 
 bash /root/lumapos/update.sh
 ```
 
-Perintah ini mengambil `main` secara fast-forward dan berhenti tanpa restart jika versi sudah aktif. Perubahan berikutnya dibangun saat web lama masih berjalan. Web berhenti sementara untuk backup database dan unggahan, uji pemulihan database di PostgreSQL sementara tanpa jaringan, pemeriksaan agregat dan pergantian web. Database utama beserta volumenya tetap digunakan. Update ini tidak menambah SQL. Skrip menolak migrasi baru yang belum terdaftar dan belum diperiksa hash-nya.
+Perintah ini mengambil `main` secara fast-forward dan berhenti tanpa restart jika versi sudah aktif. Perubahan berikutnya dibangun saat web lama masih berjalan. Web berhenti sementara untuk backup database dan unggahan, uji pemulihan database di PostgreSQL sementara tanpa jaringan, pemeriksaan agregat dan pergantian web. Database utama beserta volumenya tetap digunakan. Setelah uji pemulihan, skrip menerapkan [SQL 15](../db/init/15-tenant-retirement.sql) untuk pengarsipan akun dan mencatatnya di `lumapos_deployments`. Penanda dasar tetap 14. Skrip menolak migrasi baru yang belum terdaftar dan belum diperiksa hash-nya.
 
 Setelah selesai, uji login pemilik dan kasir, batas cabang, stok, saldo dan laporan. Aktifkan kembali pemulihan otomatis ketika layanan stabil. Jika SSH terputus, masuk dengan `tmux attach -t lumamain` sebelum mencoba lagi.
 

@@ -194,7 +194,14 @@ test("Keamanan Tahap 2 (middleware, PIN lock, change-password, superadmin DELETE
     false,
     "change-password tidak boleh menimpa pin_hash 6 digit milik owner"
   );
-  assert.equal(sa.includes("has_business"), true, "DELETE /api/superadmin/tenants wajib tolak tenant yang sudah punya usaha");
+  const retire = fs.readFileSync(path.join(root, "db/init/15-tenant-retirement.sql"), "utf8");
+  assert.match(sa, /body\?\.confirmUsername/);
+  assert.match(sa, /public\.retire_tenant/);
+  assert.doesNotMatch(sa, /DELETE FROM public\.(businesses|app_users|platform_owner_whitelist)/i);
+  assert.match(retire, /owner_user_id=u AND id IS DISTINCT FROM business/);
+  assert.match(retire, /IF business IS NULL THEN\s+DELETE FROM public\.platform_owner_whitelist/);
+  assert.match(retire, /SET status='suspended', deleted_at=now\(\)/);
+  assert.doesNotMatch(retire, /DELETE FROM public\.businesses/i);
   assert.equal(rl.includes("net.isIP"), true, "extractClientIp wajib validasi format IP agar PG INET tidak crash");
   assert.equal(
     rl.includes('return "127.0.0.1";'),

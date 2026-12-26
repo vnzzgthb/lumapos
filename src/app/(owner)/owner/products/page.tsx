@@ -20,6 +20,7 @@ import {
   AlertCircle,
   Download,
   Upload,
+  Check,
   CheckCircle2,
   ImagePlus,
   Package,
@@ -92,7 +93,8 @@ interface OwnerProductItem {
   uomConversions: UomConversion[];
   variants?: ProductVariantDraft[];
   isActive?: boolean;
-  allowedOutletIds?: string[];
+  // [] is the explicit all-outlets scope. null is an unfinished form choice.
+  allowedOutletIds?: string[] | null;
 }
 
 interface LiveProductsPayload {
@@ -458,10 +460,10 @@ export default function OwnerProductsPage() {
     : restockOutlets.find(o => o.id === restockOutletId)?.id ?? "";
   const targetBalance = productsQuery.data?.products.find(p => p.id === restockTarget?.id)
     ?.inventory_balances.find(b => b.outlet_id === targetOutlet && (b.variant_id ?? "") === restockVariantId);
-  const initialOutlets = businessOutlets.filter(o =>
+  const initialOutlets = editing?.allowedOutletIds === null ? [] : businessOutlets.filter(o =>
     !editing?.allowedOutletIds?.length || editing.allowedOutletIds.includes(o.id)
   );
-  const initialTargets = initialOutlets.some(o => o.id === selectedOutletId)
+  const initialTargets = !editing?.isNew && initialOutlets.some(o => o.id === selectedOutletId)
     ? initialOutlets.filter(o => o.id === selectedOutletId) : initialOutlets;
 
   const products: OwnerProductItem[] = useMemo(() => {
@@ -735,6 +737,11 @@ export default function OwnerProductsPage() {
       return;
     }
 
+    if (editing.allowedOutletIds === null) {
+      setEditorTab("basic");
+      setErrorMsg("Pilih cabang produk atau pilih Semua Cabang.");
+      return;
+    }
     const variants = editing.variants ?? [];
     if ((editing.productType === "variant" && !variants.length) ||
         variants.some(v => !v.variantName.trim() || !v.sku.trim())) {
@@ -1730,17 +1737,20 @@ export default function OwnerProductsPage() {
                             Ketersediaan Cabang
                           </label>
                           <span className="text-[11px] font-medium text-ink-secondary">
-                            {(editing.allowedOutletIds?.length ?? 0) === 0
-                              ? "Tampil di semua cabang"
-                              : `Khusus ${editing.allowedOutletIds?.length} cabang terpilih`}
+                            {editing.allowedOutletIds === null
+                              ? "Pilih cabang atau Semua Cabang"
+                              : editing.allowedOutletIds?.length
+                                ? `Khusus ${editing.allowedOutletIds.length} cabang terpilih`
+                                : "Tampil di semua cabang"}
                           </span>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           <button
                             type="button"
+                            aria-pressed={editing.allowedOutletIds?.length === 0}
                             onClick={() => setEditing({ ...editing, allowedOutletIds: [] })}
                             className={`rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
-                              (editing.allowedOutletIds?.length ?? 0) === 0
+                              editing.allowedOutletIds?.length === 0
                                 ? "bg-accent-violet text-white shadow-sm"
                                 : "border border-pastel-lavender/70 bg-white text-ink-secondary hover:bg-pastel-lilac/40"
                             }`}
@@ -1758,14 +1768,16 @@ export default function OwnerProductsPage() {
                                   const next = selected
                                     ? current.filter((id) => id !== o.id)
                                     : [...current, o.id];
-                                  setEditing({ ...editing, allowedOutletIds: next });
+                                  setEditing({ ...editing, allowedOutletIds: next.length ? next : null });
                                 }}
-                                className={`rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
+                                aria-pressed={selected}
+                                className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
                                   selected
-                                    ? "bg-accent-indigo text-white shadow-sm"
+                                    ? "bg-accent-violet text-white shadow-sm"
                                     : "border border-pastel-lavender/70 bg-white text-ink-secondary hover:bg-pastel-lilac/40"
                                 }`}
                               >
+                                {selected && <Check aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.75} />}
                                 {o.name}
                               </button>
                             );
@@ -2180,7 +2192,7 @@ export default function OwnerProductsPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={busy || editing.allowedOutletIds === null}
                   className="cta-pastel-gradient h-10 rounded-control px-5 text-xs font-bold disabled:opacity-55"
                 >
                   {busy ? "Menyimpan..." : "Simpan & Sinkron ke Kasir"}
