@@ -59,3 +59,21 @@ test("Daftar, hapus dan coba ulang konflik tetap di cabang dan kasir aktif", asy
   assert.deepEqual(sent, ["a"]);
   assert.deepEqual(rows.map(r => r.sync_status), ["synced", "conflict", "conflict"]);
 });
+
+test("Tutup shift hanya menunggu transaksi lokal shift, usaha, cabang dan kasir terkait", async () => {
+  const rows = [
+    row("a", { shift_id: "now" }),
+    row("b", { shift_id: "now", sync_status: "syncing" }),
+    row("c", { shift_id: "now", sync_status: "conflict", cashier_id: undefined }),
+    row("d", { shift_id: "now", sync_status: "synced" }),
+    row("e", { shift_id: "old" }),
+    row("f", { shift_id: "now", outlet_id: "B" }),
+    row("g", { shift_id: "now", cashier_id: "two" }),
+    row("h", { shift_id: "now", business_id: "other" }),
+  ];
+  const api = fixture(rows);
+  assert.deepEqual(await api.getOfflineQueueCounts(scope), { pending: 3, conflicts: 1 });
+  assert.deepEqual(await api.getOfflineQueueCounts(scope, "now"), { pending: 2, conflicts: 1 });
+  for (const order of rows.slice(0, 3)) order.sync_status = "synced";
+  assert.deepEqual(await api.getOfflineQueueCounts(scope, "now"), { pending: 0, conflicts: 0 });
+});

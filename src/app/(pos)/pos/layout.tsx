@@ -50,6 +50,7 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
   const { performanceMode, setPerformanceMode } = usePosCartStore();
   const { demoMode, me, ops, effectiveOutletId } = usePosLiveData();
   const [busyAction, setBusyAction] = useState(false);
+  const [lockFailed, setLockFailed] = useState(false);
 
   const enabledModes = ops?.outlet?.enabled_modes;
   const visibleRailItems = POS_RAIL_ITEMS.filter((item) => {
@@ -93,12 +94,13 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
   const handleLockPin = async () => {
     if (busyAction) return;
     setBusyAction(true);
+    setLockFailed(false);
     try {
-      await lumaposApi.lockShiftPinScreen();
-      router.push("/pin-lock");
+      const result = await lumaposApi.lockShiftPinScreen();
+      if (result?.ok) router.replace("/pin-lock");
+      else setLockFailed(true);
     } catch {
-      // Tetap arahkan ke halaman PIN atau biarkan sesi validasi di server
-      router.push("/pin-lock");
+      setLockFailed(true);
     } finally {
       setBusyAction(false);
     }
@@ -122,6 +124,11 @@ export default function PosLayout({ children }: { children: React.ReactNode }) {
       className="min-h-screen p-1.5 sm:p-3 lg:px-8 lg:py-4"
     >
       <SessionIdleGuard />
+      {lockFailed && (
+        <p role="alert" className="rounded-control bg-semantic-downBg px-4 py-3 text-sm font-semibold text-semantic-down">
+          Layar belum terkunci. Jangan tinggalkan kasir. Periksa koneksi dan tekan tombol kunci lagi.
+        </p>
+      )}
       <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-0.75rem)] max-w-[1360px] flex-col overflow-hidden md:h-[calc(100vh-1.5rem)] md:flex-row lg:h-[calc(100vh-2rem)]">
         <aside className="flex items-center justify-between gap-2 border-b border-white/70 bg-white/45 px-2 py-2 md:w-[64px] md:shrink-0 md:flex-col md:overflow-y-auto md:border-b-0 md:border-r md:py-3">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto md:flex-initial md:flex-col md:gap-2 md:overflow-visible">

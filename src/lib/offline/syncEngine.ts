@@ -19,12 +19,14 @@ function emitOfflineSyncUpdate() {
   }
 }
 
-export async function getOfflineQueueCounts(scope: QueueScope | null): Promise<{
+export async function getOfflineQueueCounts(scope: QueueScope | null, shiftId?: string): Promise<{
   pending: number;
   conflicts: number;
 }> {
-  if (typeof window === "undefined") return { pending: 0, conflicts: 0 };
-  const rows = scope ? await scopedOrders(scope).toArray() : [];
+  if (typeof window === "undefined" || !scope) return { pending: 0, conflicts: 0 };
+  const rows = await scopedOrders(scope)
+    .filter((r) => r.sync_status !== "synced" && (shiftId === undefined || r.shift_id === shiftId))
+    .toArray();
   let pending = 0;
   let conflicts = 0;
   for (const r of rows) {

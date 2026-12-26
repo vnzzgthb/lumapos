@@ -27,6 +27,7 @@ import {
 } from "@/stores/useShiftStore";
 import { DenominationCalculator } from "@/components/pos/DenominationCalculator";
 import { lumaposApi } from "@/lib/api/client";
+import { getOfflineQueueCounts } from "@/lib/offline/syncEngine";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
@@ -316,13 +317,25 @@ export default function PosShiftPage() {
       return;
     }
 
-    if (!liveShift?.id) {
+    if (!liveShift?.id || !me?.businessId) {
       setErrorMsg("Tidak ada shift aktif untuk ditutup.");
       return;
     }
 
     setBusy(true);
     try {
+      // Periksa saat submit, termasuk bila kasir membuka halaman shift langsung.
+      const queue = await getOfflineQueueCounts({
+        businessId: me.businessId, outletId: liveShift.outlet_id, userId: me.userId,
+      }, liveShift.id).catch(() => null);
+      if (!queue) {
+        setErrorMsg("Antrean transaksi offline tidak dapat dibaca. Shift tetap terbuka. Periksa penyimpanan browser tanpa menghapus data.");
+        return;
+      }
+      if (queue.pending || queue.conflicts) {
+        setErrorMsg("Masih ada transaksi offline di shift ini. Kembali ke Kasir POS, selesaikan sinkronisasi dan periksa transaksi yang gagal sebelum menutup shift.");
+        return;
+      }
       const res = (await lumaposApi.closeShiftBlind({
         shiftId: liveShift.id,
         actualCash: closingCash,
@@ -368,6 +381,16 @@ export default function PosShiftPage() {
     }
   };
 
+  const errorNotice = errorMsg && (
+    <div
+      role="alert"
+      className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3.5 py-2.5 text-xs font-medium text-semantic-down"
+    >
+      <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+      <span>{errorMsg}</span>
+    </div>
+  );
+
   return (
     <motion.div
       variants={bentoContainerVariants}
@@ -401,15 +424,7 @@ export default function PosShiftPage() {
       {waiting && <p role="status" className="rounded-control bg-pastel-lilac p-3 text-sm text-ink-primary">
         Kas belum berubah. Tunggu persetujuan Admin Utama sebelum memindahkan uang atau menutup shift.
       </p>}
-      {errorMsg && (
-        <div
-          role="alert"
-          className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3.5 py-2.5 text-xs font-medium text-semantic-down"
-        >
-          <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-          <span>{errorMsg}</span>
-        </div>
-      )}
+      {activeTab !== "closing" && errorNotice}
 
       {/* Tab Switcher */}
       <div className="flex w-fit rounded-full border border-pastel-lilac bg-white/80 p-1">
@@ -991,6 +1006,7 @@ export default function PosShiftPage() {
                   />
                 </div>
 
+                {errorNotice}
                 <button
                   type="submit"
                   disabled={status !== "open" || busy || waiting}
