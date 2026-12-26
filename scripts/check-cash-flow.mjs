@@ -66,6 +66,12 @@ export async function checkCashFlow({query,scalar,withUserDbContext,owner,b,o,dr
   assert.equal(await value(`SELECT sum(amount)::int r FROM shift_cash_logs
     WHERE shift_id=$1 AND journal_line_id IS NOT NULL`,[shift]),43000);
   check("Laci mencatat PO tunai, pelunasan AP dan transfer satu kali");
+  for (const account of [null,bank]) {
+    await assert.rejects(checkout(payload({payments:[{method:"qris",amount:100000,financial_account_id:account}]})),
+      /settlement QRIS|Pilih rekening pembayaran/);
+  }
+  await flow(90000,92000);
+  check("QRIS tanpa rekening atau ke bank langsung ditolak atomik");
   const settlement=await insert("INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code,mdr_rate_pct) VALUES($1,$2,'QR','qris_settlement','1104',1)",[b,o]);
   await checkout(payload({payments:[{method:"qris",amount:100000,financial_account_id:settlement}]}));
   await flow(90000,92000);

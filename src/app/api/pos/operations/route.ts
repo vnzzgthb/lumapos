@@ -566,6 +566,14 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "ledgerId, financialAccountId, dan nominal > 0 wajib valid." }, { status: 400 });
       }
       const data = await withUserDbContext(session.userId, async (client) => {
+        if (body.paymentMethod === "qris") {
+          const target = await client.query(
+            `SELECT id FROM public.financial_accounts WHERE id=$1 AND business_id=$2 AND is_active
+               AND account_type='qris_settlement' AND coa_code='1104' FOR SHARE`,
+            [body.financialAccountId, session.businessId]
+          );
+          if (!target.rowCount) throw { code: "P0001", message: "Rekening settlement QRIS tidak valid." };
+        }
         const res = await client.query<{ result: { id: string; status: string; paidAmount: string; shiftId: string | null } }>(
           "SELECT public.pay_ar_installment($1, $2, $3, $4, $5) AS result",
           [

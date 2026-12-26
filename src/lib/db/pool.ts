@@ -1,10 +1,19 @@
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
 
-const globalForPg = globalThis as unknown as { __lumaposPgPool?: Pool; __lumaposAuthPool?: Pool };
+const globalForPg = globalThis as unknown as { __lumaposPgPool?: Pool; __lumaposAuthPool?: Pool; __lumaposPlatformPool?: Pool };
+
+function runtimeUrl(key: "DATABASE_URL" | "AUTH_DATABASE_URL" | "PLATFORM_DATABASE_URL", role: string) {
+  const url = process.env[key];
+  if (process.env.LUMAPOS_REQUIRE_RLS === "true" &&
+      (!url || new URL(url).username !== role || new URL(url).search)) {
+    throw new Error(`Periksa konfigurasi role ${key}.`);
+  }
+  return url;
+}
 
 export function getDbPool(): Pool {
   if (!globalForPg.__lumaposPgPool) {
-    const connectionString = process.env.DATABASE_URL;
+    const connectionString = runtimeUrl("DATABASE_URL", "lumapos_app");
     if (!connectionString) {
       throw new Error("DATABASE_URL belum diatur pada environment variables.");
     }
@@ -79,7 +88,7 @@ export async function authQuery<T extends QueryResultRow = QueryResultRow>(
   params?: unknown[],
   userId?: string
 ): Promise<QueryResult<T>> {
-  const connectionString = process.env.AUTH_DATABASE_URL;
+  const connectionString = runtimeUrl("AUTH_DATABASE_URL", "lumapos_auth");
   if (!connectionString) return dbQuery<T>(text, params);
   globalForPg.__lumaposAuthPool ??= new Pool({
     connectionString,
@@ -92,4 +101,20 @@ export async function authQuery<T extends QueryResultRow = QueryResultRow>(
   return userId
     ? withUserDbContext(userId, client => client.query<T>(text, params), pool)
     : pool.query<T>(text, params);
+}
+
+// Only for tenant administration after requireSuperAdmin has verified the session.
+export async function platformQuery<T extends QueryResultRow = QueryResultRow>(
+  text: string, params?: unknown[]
+): Promise<QueryResult<T>> {
+  const connectionString = runtimeUrl("PLATFORM_DATABASE_URL", "lumapos_platform");
+  if (!connectionString) {
+    if (process.env.LUMAPOS_REQUIRE_RLS === "true" || process.env.AUTH_DATABASE_URL)
+      throw new Error("Koneksi administrasi belum diatur.");
+    return dbQuery<T>(text, params);
+  }
+  globalForPg.__lumaposPlatformPool ??= new Pool({
+    connectionString, max: 3, idleTimeoutMillis: 30000, connectionTimeoutMillis: 5000, statement_timeout: 15000,
+  });
+  return globalForPg.__lumaposPlatformPool.query<T>(text, params);
 }

@@ -234,7 +234,11 @@ export default function OwnerReportsPage() {
     : new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" }).slice(0, 7);
   const canQueryLive = !demoMode && Boolean(me?.businessId);
 
-  const details = selectedReport.no === 15;
+  const scope = JSON.stringify([demoMode, me?.businessId, selectedOutletId, startDate, endDate]);
+  const [bundleScope, setBundleScope] = useState("");
+  const [packing, setPacking] = useState(false);
+  const bulk = scope === bundleScope;
+  const details = bulk || selectedReport.no === 15;
   const accountingQuery = useQuery({
     queryKey: ["owner-accounting", me?.businessId, startDate, endDate, selectedOutletId, details],
     queryFn: () =>
@@ -251,7 +255,7 @@ export default function OwnerReportsPage() {
     queryKey: ["owner-finance", "report", me?.businessId, selectedOutletId],
     queryFn: () =>
       lumaposApi.getOwnerFinance(selectedOutletId || undefined) as Promise<LiveFinanceForReport>,
-    enabled: canQueryLive && [5, 22].includes(selectedReport.no),
+    enabled: canQueryLive && (bulk || [5, 22].includes(selectedReport.no)),
   });
 
   const overviewQuery = useQuery({
@@ -262,34 +266,34 @@ export default function OwnerReportsPage() {
         startDate,
         endDate,
       }) as Promise<LiveOverviewForReport>,
-    enabled: canQueryLive && [1, 2, 3, 4].includes(selectedReport.no),
+    enabled: canQueryLive && (bulk || [1, 2, 3, 4].includes(selectedReport.no)),
   });
 
   const inventoryQuery = useQuery({
     queryKey: ["owner-inventory", "report", me?.businessId, selectedOutletId, startDate, endDate],
     queryFn: () =>
       lumaposApi.getOwnerInventory(selectedOutletId || undefined, startDate, endDate, true) as Promise<LiveInventoryForReport>,
-    enabled: canQueryLive && [8, 9, 10, 11].includes(selectedReport.no),
+    enabled: canQueryLive && (bulk || [8, 9, 10, 11].includes(selectedReport.no)),
   });
 
   const purchasesQuery = useQuery({
     queryKey: ["owner-purchases", "report", me?.businessId, selectedOutletId, startDate, endDate],
     queryFn: () =>
       lumaposApi.getOwnerPurchases(selectedOutletId || undefined, startDate, endDate, true) as Promise<LivePurchasesForReport>,
-    enabled: canQueryLive && selectedReport.no === 12,
+    enabled: canQueryLive && (bulk || selectedReport.no === 12),
   });
 
   const staffQuery = useQuery({
     queryKey: ["owner-staff", me?.businessId, currentMonth, selectedOutletId],
     queryFn: () =>
       lumaposApi.getOwnerStaff(currentMonth, selectedOutletId || undefined) as Promise<LiveStaffPayload>,
-    enabled: canQueryLive && selectedReport.no === 6,
+    enabled: canQueryLive && (bulk || selectedReport.no === 6),
   });
 
   const shiftQuery = useQuery({
     queryKey: ["owner-staff", "shifts", me?.businessId, startDate, endDate, selectedOutletId],
     queryFn: () => lumaposApi.getShiftReport(startDate, endDate, selectedOutletId || undefined),
-    enabled: canQueryLive && selectedReport.no === 13,
+    enabled: canQueryLive && (bulk || selectedReport.no === 13),
   });
 
   const securityQuery = useQuery({
@@ -299,13 +303,13 @@ export default function OwnerReportsPage() {
     refetchInterval: (q) => approvalRefreshDelay(
       q.state.data?.approvals?.filter((a) => a.status === "pending").map((a) => a.expires_at) ?? []
     ),
-    enabled: canQueryLive && selectedReport.no === 14,
+    enabled: canQueryLive && (bulk || selectedReport.no === 14),
   });
 
   const crmQuery = useQuery({
     queryKey: ["owner-crm", me?.businessId],
     queryFn: () => lumaposApi.getOwnerCrm() as Promise<LiveCrmForReport>,
-    enabled: canQueryLive && selectedReport.no === 7,
+    enabled: canQueryLive && (bulk || selectedReport.no === 7),
   });
 
   const st = useMemo(
@@ -320,7 +324,7 @@ export default function OwnerReportsPage() {
     (r) => groupFilter === "Semua" || r.group === groupFilter
   );
 
-  const periodSubtitle = !demoMode && [5,8,9,10,22].includes(selectedReport.no)
+  const subtitleFor = (no: number) => !demoMode && [5,8,9,10,22].includes(no)
     ? `Posisi saat ini • ${selectedOutletId ? "Filter Cabang Aktif" : "Seluruh Cabang"}`
     : demoMode
     ? "Periode Simulasi • Seluruh Cabang"
@@ -354,10 +358,11 @@ export default function OwnerReportsPage() {
         : null)
     : null;
 
-  const buildActiveExportPayload = (): ExportTablePayload => {
-    const title = `#${selectedReport.no} ${selectedReport.title}`;
+  const buildActiveExportPayload = (report = selectedReport): ExportTablePayload => {
+    const title = `#${report.no} ${report.title}`;
+    const periodSubtitle = subtitleFor(report.no);
 
-    switch (selectedReport.no) {
+    switch (report.no) {
       case 1:
         return {
           title,
@@ -998,6 +1003,31 @@ export default function OwnerReportsPage() {
     }
   };
 
+  const sources = [accountingQuery, financeQuery, overviewQuery, inventoryQuery, purchasesQuery,
+    staffQuery, shiftQuery, securityQuery, crmQuery];
+  const bundleFailed = bulk && !demoMode && sources.some(q => q.isError);
+  const ready = demoMode || (canQueryLive && sources.every(q => q.isSuccess && !q.isFetching && q.data != null));
+  const exportBundle = async () => {
+    setExportError(null);
+    if (!bulk || bundleFailed) {
+      setBundleScope(scope);
+      if (bundleFailed) sources.forEach(q => { if (q.isError) void q.refetch(); });
+      return;
+    }
+    if (!ready || packing) return;
+    setPacking(true);
+    try {
+      const { downloadReportBundle } = await import("@/lib/exports/reportBundle");
+      await downloadReportBundle(REPORT_CATALOG_23.map(buildActiveExportPayload),
+        demoMode ? "simulasi" : `${startDate}-${endDate}-${selectedOutletId || "semua"}`);
+      setBundleScope("");
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Gagal membuat ZIP.");
+    } finally {
+      setPacking(false);
+    }
+  };
+
   const handleExportCsv = () => {
     const payload = activePayload;
     const csv = buildCsvString(payload);
@@ -1112,6 +1142,12 @@ export default function OwnerReportsPage() {
           </span>
         </div>
 
+        <button type="button" onClick={exportBundle}
+          disabled={packing || (!demoMode && !canQueryLive) || (bulk && !bundleFailed && !ready)}
+          className="mb-3 rounded-control bg-pastel-lilac px-3 py-2 text-xs font-bold text-ink-primary disabled:opacity-60">
+          {packing ? "Membuat ZIP…" : !bulk ? "Siapkan ZIP 23 laporan" : bundleFailed ? "Data gagal dimuat · Coba lagi"
+            : ready ? "Unduh ZIP (23 CSV + 23 Excel)" : "Memuat 23 laporan…"}
+        </button>
         <div className="mb-3 flex flex-wrap gap-1.5">
           {(["Semua", "Penjualan", "Inventaris", "Anti-Fraud", "Akuntansi", "AP/AR & Pajak"] as ReportGroup[]).map(
             (g) => (

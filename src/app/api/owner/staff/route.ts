@@ -403,46 +403,7 @@ export async function POST(request: Request) {
           markSessionRevoked(r.id);
         }
 
-        // 2. Hapus keanggotaan pegawai dari bisnis ini
-        await client.query(
-          "DELETE FROM public.staff_memberships WHERE id = $1 AND business_id = $2",
-          [mem.id, session.businessId]
-        );
-
-        // 3. Hapus active_sessions milik user ini lalu coba hard-delete app_users via SAVEPOINT;
-        //    jika masih terikat FK riwayat apa pun (23503) atau usaha lain, arsipkan email agar username bebas dipakai lagi.
-        await client.query(
-          "DELETE FROM public.active_sessions WHERE business_id = $1 AND user_id = $2",
-          [session.businessId, mem.user_id]
-        );
-        const refCheck = await client.query<{ has_other: boolean }>(
-          `SELECT (
-             EXISTS (SELECT 1 FROM public.staff_memberships WHERE user_id = $1)
-             OR EXISTS (SELECT 1 FROM public.businesses WHERE owner_user_id = $1)
-           ) AS has_other`,
-          [mem.user_id]
-        );
-        let hardDeleted = false;
-        if (!refCheck.rows[0]?.has_other) {
-          await client.query("SAVEPOINT sp_delete_staff_user");
-          try {
-            await client.query("DELETE FROM public.app_users WHERE id = $1", [mem.user_id]);
-            await client.query("RELEASE SAVEPOINT sp_delete_staff_user");
-            hardDeleted = true;
-          } catch (delErr) {
-            await client.query("ROLLBACK TO SAVEPOINT sp_delete_staff_user");
-            const pgCode = (delErr as { code?: string })?.code;
-            if (pgCode !== "23503") throw delErr;
-          }
-        }
-        if (!hardDeleted && !refCheck.rows[0]?.has_other) {
-          await client.query(
-            `UPDATE public.app_users
-             SET email = $1, password_hash = NULL, updated_at = NOW()
-             WHERE id = $2`,
-            [`deleted.${mem.user_id.slice(0, 8)}.${Date.now()}@archived.lumapos.local`, mem.user_id]
-          );
-        }
+        await client.query("SELECT public.remove_staff_membership($1,$2)", [session.businessId, mem.id]);
 
         return { id: mem.id, userId: mem.user_id };
       });

@@ -1,5 +1,6 @@
 'use client';
 
+import { useQrisAccount } from "@/hooks/useQrisAccount";
 import { useMemo, useState } from "react";
 import Decimal from "decimal.js";
 import { AnimatePresence, motion } from "framer-motion";
@@ -31,6 +32,7 @@ const remainingOf = (ar: CustomerReceivable) =>
 
 export default function PosReceivablesPage() {
   const { demoMode, ops, invalidatePos } = usePosLiveData();
+  const { account: qrisAccount, field: qrisField, message: qrisMessage } = useQrisAccount(ops?.financialAccounts);
   const demoStore = useOperationsStore();
 
   const [payTarget, setPayTarget] = useState<CustomerReceivable | null>(null);
@@ -90,12 +92,13 @@ export default function PosReceivablesPage() {
       payMethod === "cash"
         ? a.account_type === "cash_drawer"
         : payMethod === "qris"
-        ? a.account_type === "qris_settlement" || a.account_type === "ewallet"
+        ? a.id === qrisAccount?.id
         : a.account_type === "bank" || a.account_type === "edc_settlement"
     );
 
     if (!targetAccount) {
-      const label = payMethod === "cash" ? "Kas Laci" : payMethod === "qris" ? "QRIS / E-Wallet" : "Rekening Bank";
+      if (payMethod === "qris") return setErrorMsg(qrisMessage);
+      const label = payMethod === "cash" ? "Kas Laci" : "Rekening Bank";
       setErrorMsg(`Cabang ini belum punya akun ${label} aktif. Minta Owner menambahkannya di menu Keuangan.`);
       return;
     }
@@ -104,6 +107,7 @@ export default function PosReceivablesPage() {
     try {
       await lumaposApi.mutatePosOperations({
         action: "settle_ar",
+        paymentMethod: payMethod,
         ledgerId: payTarget.id,
         financialAccountId: targetAccount.id,
         amount: payAmount,
@@ -350,6 +354,7 @@ export default function PosReceivablesPage() {
                 </div>
               </div>
 
+              {!demoMode && payMethod === "qris" && qrisField}
               {errorMsg && (
                 <div
                   role="alert"

@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { dbQuery } from "@/lib/db/pool";
+import { platformQuery as dbQuery } from "@/lib/db/pool";
 import { getServerSession, PIN_LOCK_COOKIE_NAME } from "@/lib/auth/session";
 import {
   formatOwnerUsername,
@@ -73,11 +73,11 @@ export async function GET() {
               b.name AS business_name,
               b.store_code,
               u.last_login_at::text AS last_login_at,
-              (SELECT COUNT(*)::int FROM public.outlets o WHERE o.business_id = b.id AND o.is_active = TRUE) AS outlet_count,
-              (SELECT COUNT(*)::int FROM public.staff_memberships sm WHERE sm.business_id = b.id AND sm.is_active = TRUE AND sm.role <> 'owner') AS staff_count
+              pc.outlet_count, pc.staff_count
        FROM public.platform_owner_whitelist w
        LEFT JOIN public.app_users u ON u.id = w.user_id OR LOWER(u.email) = LOWER(w.email)
        LEFT JOIN public.businesses b ON b.owner_user_id = u.id
+       CROSS JOIN LATERAL public.platform_counts(b.id,u.id) pc
        ORDER BY w.created_at DESC`
     );
 
@@ -398,7 +398,7 @@ export async function DELETE(request: Request) {
         `DELETE FROM public.app_users
          WHERE id = $1
            AND NOT EXISTS (SELECT 1 FROM public.businesses WHERE owner_user_id = $1)
-           AND NOT EXISTS (SELECT 1 FROM public.staff_memberships WHERE user_id = $1)`,
+           AND NOT (SELECT has_membership FROM public.platform_counts(NULL,$1))`,
         [userId]
       );
     }

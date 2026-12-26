@@ -1,5 +1,6 @@
 'use client';
 
+import { useQrisAccount } from "@/hooks/useQrisAccount";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import Decimal from "decimal.js";
@@ -1037,13 +1038,7 @@ export default function PosCashierPage() {
     removeItem(item.id);
   };
 
-  const qrisAccount = useMemo(
-    () =>
-      ops?.financialAccounts.find(
-        (a) => a.account_type === "qris_settlement" || a.account_type === "ewallet"
-      ) ?? null,
-    [ops?.financialAccounts]
-  );
+  const { account: qrisAccount, field: qrisField, message: qrisMessage } = useQrisAccount(ops?.financialAccounts);
   const bankAccount = useMemo(
     () =>
       ops?.financialAccounts.find(
@@ -1271,6 +1266,10 @@ export default function PosCashierPage() {
       return;
     }
 
+    if ((payMethod === "qris" || (splitEnabled && splitMethod2 === "qris")) && !qrisAccount) {
+      setPayError(qrisMessage);
+      return;
+    }
     const resolveAccountId = (method: string) =>
       ops?.financialAccounts.find((a) =>
         method === "cash"
@@ -2951,6 +2950,7 @@ export default function PosCashierPage() {
 
                   {(payMethod === "qris" || (splitEnabled && splitMethod2 === "qris")) && (
                     <div className="mb-5 rounded-tile border border-pastel-lilac bg-white/85 p-4 text-center">
+                      {!demoMode && qrisField}
                       {/* Biaya Admin / MDR QRIS manual dibebankan ke pelanggan */}
                       <MdrSurchargeField
                         label="Biaya Admin / MDR QRIS (%)"

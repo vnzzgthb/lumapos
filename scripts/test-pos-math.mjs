@@ -321,7 +321,9 @@ test("Tahap 4 Owner Core (NumericInput desimal, produk/varian/UoM, opname/transf
   assert.equal(invRoute.includes("p.track_inventory = TRUE"), true, "Inventory wajib kecualikan produk non-stok");
   assert.equal(poRoute.includes("parseDecimal(i.unitBuyPrice, { maxDecimals: 4, allowZero: false })"), true, "PO wajib tolak harga beli 0");
   assert.equal(poRecv.includes("accRow.outlet_id !== poRow.outlet_id"), true, "Receive PO wajib cek kecocokan cabang rekening");
-  assert.equal(staffRoute.includes("SAVEPOINT sp_delete_staff_user"), true, "delete_staff wajib pakai SAVEPOINT anti-23503");
+  const membership = fs.readFileSync(path.join(root, "db/init/14-profit-and-qris.sql"), "utf8");
+  assert.match(staffRoute, /SELECT public\.remove_staff_membership/);
+  assert.match(membership, /DELETE FROM public\.app_users WHERE id=u;\s*EXCEPTION WHEN foreign_key_violation THEN\s*UPDATE public\.app_users/, "Arsipkan identitas jika riwayat masih merujuk pegawai");
   assert.equal(staffRoute.includes("FROM public.staff_memberships WHERE business_id = $1 AND is_active = TRUE AND role <> 'owner'"), true, "invite_staff wajib cek maxStaff bukan maxOutlets");
   assert.equal(staffRoute.includes("POST_ROLES"), true, "co_owner_finance wajib bisa catat payroll adjustment");
   assert.equal(crmRoute.includes("REGEXP_REPLACE"), true, "CRM wajib cegah duplikat nomor WA 08 vs 628");

@@ -138,6 +138,7 @@ export async function POST(request: Request) {
       if (
         !name ||
         !ACCOUNT_TYPES.includes(accountType) ||
+        (accountType === "qris_settlement" && coaCode !== "1104") ||
         !VALID_COA_CODE_RE.test(coaCode) ||
         !openingBalance ||
         !mdrRatePct ||

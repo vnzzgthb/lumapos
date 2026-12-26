@@ -57,6 +57,9 @@ services:
       PORT: 3000
       NODE_OPTIONS: "--max-old-space-size=512"
       DATABASE_URL: "${APP_DATABASE_URL:-postgresql://${POSTGRES_USER:-lumapos}:${POSTGRES_PASSWORD:-ganti_password_kuat_disini}@lumapos-db:5432/${POSTGRES_DB:-lumapos_db}}"
+      POSTGRES_PASSWORD: ""
+      PLATFORM_DATABASE_URL: ${PLATFORM_DATABASE_URL:-}
+      LUMAPOS_REQUIRE_RLS: ${LUMAPOS_REQUIRE_RLS:-false}
       AUTH_DATABASE_URL: ${AUTH_DATABASE_URL:-}
     volumes:
       - lumapos_uploads:/app/uploads

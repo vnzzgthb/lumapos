@@ -4,7 +4,7 @@ import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 13.
+// Only for an ephemeral database initialized with db/init/01 through 14 + db/admin/{auth-role,runtime-roles}.sql.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -72,6 +72,9 @@ const monthAdmin = await seedMonthlyHistory({dbQuery,id,person,business,outlet})
 const reportOwner=await person(), reportBiz=await business(reportOwner);
 const reports=await seedReportPeriods({dbQuery,b:reportBiz,owner:reportOwner,
   o:await outlet(reportBiz,"Report"),otherOutlet:await outlet(reportBiz,"Other")});
+const sharedUser = await person();
+const sharedMember = await id("INSERT INTO staff_memberships(business_id,outlet_id,user_id,role) VALUES($1,$2,$3,'warehouse_staff')",[b,a,sharedUser]);
+await dbQuery("INSERT INTO staff_memberships(business_id,outlet_id,user_id,role) VALUES($1,$2,$3,'warehouse_staff')",[b2,x,sharedUser]);
 await getDbPool().end();
 delete globalThis.__lumaposPgPool;
 process.env.DATABASE_URL=app.href;
@@ -88,6 +91,14 @@ try {
   assert.deepEqual(await branchList(warehouse),["B"]);
   assert.deepEqual(await branchList(other),["X"]);
   check("5 peran, 2 usaha, 3 cabang");
+  const remove="SELECT remove_staff_membership($1,$2)";
+  await assert.rejects(query(clerk,remove,[b,sharedMember]),/Khusus pemilik/);
+  await query(owner,remove,[b,sharedMember]);
+  assert.deepEqual(await branchList(sharedUser),["X"]);
+  assert.equal(await scalar(owner,"SELECT count(*)::int r FROM app_users WHERE id=$1",[sharedUser]),0);
+  await assert.rejects(query(owner,"SELECT password_hash FROM app_users"),{code:"42501"});
+  await assert.rejects(query(owner,"SELECT * FROM platform_counts(NULL,NULL)"),{code:"42501"});
+  check("Cabut staf hanya di usaha sendiri, identitas dan hak platform terisolasi");
   const directory = await query(warehouse,"SELECT * FROM transfer_outlets($1) ORDER BY name",[b]);
   assert.deepEqual(directory,[{id:a,name:"A"},{id:z,name:"B"}]);
   assert.deepEqual(await query(clerk,"SELECT * FROM transfer_outlets($1)",[b]),[]);
@@ -293,6 +304,14 @@ try {
   await checkMonthlyHistory({admin:monthAdmin,modules,loadTs,resolve,store:useOwnerFilterStore,scalar,check});
   await checkDrawerReconciliation({admin:financeAdmin,drawer:testDrawer,clerk:testCashier,
     scalar,postFinance,requestVoid,modules,check});
+  const fa=[financeBiz,financeOutlet];
+  const dash=await scalar(financeOwner,"SELECT get_owner_dashboard_overview($1,$2,current_date,current_date) r",fa);
+  const stmt=await scalar(financeOwner,"SELECT get_financial_statements($1,current_date,current_date,$2) r",fa);
+  const calc=computeLiveSakEmkmStatements(stmt);
+  assert.equal(dash.kpis.net_profit,210000);
+  assert.equal(dash.kpis.net_profit,calc.pnl.netProfit);
+  assert.equal(dash.kpis.net_cash_flow,calc.cashFlow.netChange);
+  check("Laba dasbor sama dengan laporan termasuk 4201, pembelian aset tetap arus investasi");
 } finally {
   await getDbPool().end();
   delete globalThis.__lumaposPgPool;
