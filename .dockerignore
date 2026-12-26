@@ -10,3 +10,13 @@ uploads
 *.tar.gz
 npm-debug.log
 *.zip
+__pycache__/
+*.pyc
+*.tar
+release.image.json
+rollback.image.json
+qris-private.csv
+lumapos-backups/
+lumapos-releases/
+PRD-v4-PosgreSQL.md
+PRD-v4-PostgreSQL.md.txt

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LumaPOS 10B • PostgreSQL 16, Linux, Docker Compose v2. Pakai salinan dengan SHA terkunci.
+"""LumaPOS 10B • PostgreSQL 16, Linux, Docker Compose v2. Untuk skema 14 gunakan bash update.sh.
 check       Periksa tanpa mengubah layanan
 deploy 13   Rilis dari skema 13 setelah konfirmasi
 verify      Periksa image dan koneksi aplikasi
@@ -7,6 +7,8 @@ rollback    Kembali ke image sebelumnya dengan role terbatas dan skema 14
 Jangan bagikan berkas konfigurasi, laporan QRIS atau cadangan.
 """
 import argparse
+import getpass
+import warnings
 import fcntl
 import json
 import os
@@ -19,9 +21,9 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-REV = '@COMMIT@'
-TREE = '@TREE@'
-BRANCH = 'work/lumapos-10a'
+REV = '496d96b5e5cff86cd37db4b418a25e9e6b3b6bdc'
+TREE = 'f413595ad35f621f17271e819339666575ebbfd1'
+BRANCH = 'main'
 SITE = 'https://lumapos.digitune.my.id'
 WEB, DB = 'lumapos-web', 'lumapos-db'
 ENV = dict(os.environ, COMPOSE_ANSI='never')
@@ -164,7 +166,109 @@ def discover():
     print('Compose terdeteksi ·', 'Traefik' if traefik else 'tanpa Traefik', '· volume cocok.')
     return project,root,files,web,db
 
-def check():
+# Never report values or arbitrary user-controlled keys. Do not relax the
+# final substring check, including for short or shared passwords.
+WEB_KEYS = set("""
+AUTH_SECRET PLATFORM_ADMIN_PASSWORD PLATFORM_ADMIN_USERNAME PLATFORM_ADMIN_EMAILS
+NEXT_PUBLIC_SITE_URL NEXT_PUBLIC_ENABLE_DEMO_PREVIEW NEXT_PUBLIC_ADMIN_WHATSAPP
+NODE_OPTIONS NODE_ENV PORT HOSTNAME PG_POOL_MAX UPLOAD_DIR GEMINI_API_KEY GEMINI_MODEL
+DATABASE_URL AUTH_DATABASE_URL APP_DATABASE_URL PLATFORM_DATABASE_URL LUMAPOS_REQUIRE_RLS
+POSTGRES_PASSWORD
+""".split())
+REPLACED = {'DATABASE_URL','AUTH_DATABASE_URL','APP_DATABASE_URL','PLATFORM_DATABASE_URL',
+            'POSTGRES_PASSWORD','LUMAPOS_REQUIRE_RLS'}
+AUX_KEYS = {'PGPASSWORD','PGUSER','PGDATABASE','PGHOST','PGPORT','POSTGRES_USER','POSTGRES_DB',
+            'POSTGRES_URL','POSTGRES_URL_NON_POOLING','DIRECT_URL','DB_PASSWORD','DEMO_ADMIN_PASSWORD'}
+
+def conflicts(conf,secret):
+    need(secret,'Kredensial DB tidak dapat diperiksa. Tahan rilis.')
+    return {k for k,v in conf.items() if secret in str(v)}
+
+def describe(keys):
+    names=sorted(keys & (WEB_KEYS | AUX_KEYS))
+    if keys - WEB_KEYS - AUX_KEYS:
+        names.append('variabel tambahan ('+str(len(keys - WEB_KEYS - AUX_KEYS))+')')
+    return ', '.join(names)
+
+def diagnose(info):
+    project,root,files,web,db=info
+    secret=identity(db).get('POSTGRES_PASSWORD')
+    # The old web legitimately has the old connection. Prefer the resolved
+    # environment of the last interrupted preparation, after role overrides.
+    conf=identity(web)
+    source='web aktif, di luar variabel yang akan diganti'
+    hits=conflicts(conf,secret)-REPLACED
+    parent=Path.home()/'lumapos-releases'
+    for folder in sorted(parent.glob('????????-??????-'+REV[:8]),reverse=True):
+        app=folder/'app'
+        override=folder/'release.image.json'
+        log=folder/'progress.txt'
+        if folder.is_symlink() or not log.is_file() or not override.is_file() or (folder/'state.json').exists():
+            continue
+        if 'target '+REV+' |' not in log.read_text() or not (app/'.env.local').is_file():
+            continue
+        if (app/'.env.local').resolve()!=(root/'.env.local').resolve():
+            continue
+        if not json.loads(override.read_text())['services'][WEB].get('environment',{}).get('LUMAPOS_REQUIRE_RLS'):
+            continue
+        cmd=['docker','compose','--project-directory',str(app),'-p',project,'--env-file',str((app/'.env.local').resolve())]
+        for f in [app/file for file in files]+[override]:
+            cmd+=['-f',str(f)]
+        conf=json.loads(run(*cmd,'config','--format','json',label='Diagnosis Compose privat'))['services'][WEB]['environment']
+        hits=conflicts(conf,secret)
+        source='konfigurasi rilis tertunda '+folder.name
+        break
+    print('Sumber pemeriksaan:',source)
+    print('Kecocokan kredensial:',describe(hits) if hits else 'tidak ditemukan')
+    if hits:
+        for key in ('AUTH_SECRET','PLATFORM_ADMIN_PASSWORD'):
+            if key in hits:
+                print(key,'memerlukan pemisahan dengan persetujuan saat deploy.')
+        if hits & AUX_KEYS:
+            print('Variabel tambahan database/demo yang cocok akan dikosongkan hanya pada web baru.')
+        if hits - AUX_KEYS - {'AUTH_SECRET','PLATFORM_ADMIN_PASSWORD'}:
+            raise Halt('Perlu tinjauan konfigurasi. Jangan bagikan nilai variabel.')
+    return bool(hits)
+
+def separate_credentials(target,secret,env):
+    hits=conflicts(target,secret)-REPLACED
+    if not hits:
+        return
+    print('Kecocokan sebelum build:',describe(hits))
+    unsupported=hits-AUX_KEYS-{'AUTH_SECRET','PLATFORM_ADMIN_PASSWORD'}
+    need(not unsupported,'Periksa variabel yang tidak bisa diganti otomatis: '+describe(unsupported))
+    for key in hits & AUX_KEYS:
+        env[key]=''
+    if 'AUTH_SECRET' in hits:
+        print('Mengganti AUTH_SECRET hanya di web baru membatalkan sesi lama. Semua pengguna harus login lagi.')
+        need(input('Ketik GANTI SESI untuk menyetujui atau Enter untuk batal: ').strip()=='GANTI SESI',
+             'Dibatalkan, sesi lama tetap berlaku.')
+        env['AUTH_SECRET']=secrets.token_hex(48)
+    if 'PLATFORM_ADMIN_PASSWORD' in hits:
+        print('Kata sandi Super Admin web baru harus berbeda dari admin database.')
+        print('Simpan kata sandi baru di pengelola sandi. Jangan kirim ke chat. Enter kosong untuk batal.')
+        need(sys.stdin.isatty(),'Perlu terminal privat.')
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', getpass.GetPassWarning)
+            try:
+                pw=getpass.getpass('Sandi baru Super Admin (16-72 karakter, tanpa spasi atau $): ')
+                need(re.fullmatch(r'[!-#%-~]{16,72}',pw) and secret not in pw and pw!=target.get('AUTH_SECRET'),
+                     'Sandi tidak sesuai atau sama dengan rahasia lain. Dibatalkan.')
+                need(pw==getpass.getpass('Ulangi sandi baru: '),'Sandi berbeda. Dibatalkan.')
+            except getpass.GetPassWarning:
+                raise Halt('Input tersembunyi tidak tersedia. Gunakan SSH interaktif.')
+        env['PLATFORM_ADMIN_PASSWORD']=pw
+    print('Pemisahan berlaku pada konfigurasi rilis baru saja. Database dan .env.local asal tidak diubah.')
+
+def validate_private(compose,env,secret,auth):
+    svc=json.loads(run(*compose,'config','--format','json',label='Validasi koneksi privat'))['services'][WEB]
+    conf=svc['environment']
+    need(all(conf.get(k)==v for k,v in env.items()) and conf.get('AUTH_SECRET')==env.get('AUTH_SECRET',auth),
+         'Koneksi privat gagal diterapkan.')
+    hits=conflicts(conf,secret) | conflicts(svc['build']['args'],secret)
+    need(not hits,'Kredensial DB masih terdeteksi pada '+describe(hits)+'. Tahan rilis.')
+
+def check(diagnostic=False):
     info=discover()
     last,opened,pending=status()
     need(last in (13,14),'Hanya untuk skema 13 atau verifikasi skema 14.')
@@ -181,8 +285,11 @@ def check():
     print('Ruang kosong di lokasi cadangan',free,'MiB. Periksa juga ruang Docker untuk image dan pemulihan.')
     need(all(shutil.which(cmd) for cmd in ('git','tar')), 'Git dan tar diperlukan saat deployment.')
 
+    flagged=diagnostic and last==13 and diagnose(info)
     if opened or pending:
         print('TUNDA. Selesaikan shift dan pengajuan aktif sebelum deployment.')
+    elif flagged:
+        print('Diagnosis selesai. Perlu pemisahan sebelum rilis. Tidak ada perubahan.')
     else:
         print('Pemeriksaan awal lulus. Tidak ada perubahan.')
     return info,(last,opened,pending)
@@ -209,7 +316,7 @@ def prepare(info, folder, tag):
         remote='https://github.com/vnzzgthb/lumapos.git'
     if sp.run([*git,'cat-file','-e',REV+'^{commit}'],env=ENV,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode:
         run(*git,'fetch','--no-tags',remote,'refs/heads/'+BRANCH,timeout=300,
-            label='Git fetch work/lumapos-10a. Periksa akses repo pada VPS')
+            label='Git fetch main. Periksa akses repo pada VPS')
     need(run(*git,'rev-parse',REV+'^{tree}')==TREE,'Isi rilis tidak sesuai.')
     app.mkdir()
     archive=folder/'release.tar'
@@ -252,20 +359,20 @@ def prepare(info, folder, tag):
             need(parsed.hostname==DB and parsed.port in (None,5432) and
                  parsed.path=='/'+db_env['POSTGRES_DB'], 'Database tujuan berbeda dari database cadangan.')
     need(svc.get('image')==tag and not cfg['services'][DB].get('profiles'),'Konfigurasi image berbeda.')
-    print('Membangun image web. Layanan lama tetap berjalan.',flush=True)
-    run(*compose,'build',WEB,timeout=2400,label='Build image lumapos-web')
-    image=run('docker','image','inspect','--format','{{.Id}}',tag)
-    need(image.startswith('sha256:'),'Image rilis tidak ditemukan.')
     need(re.fullmatch('[A-Za-z_][A-Za-z0-9_]*',db_env['POSTGRES_DB']), 'Nama database nonstandar.')
     keys={'DATABASE_URL':'lumapos_app','AUTH_DATABASE_URL':'lumapos_auth','PLATFORM_DATABASE_URL':'lumapos_platform'}
     env={k:f"postgresql://{role}:{secrets.token_hex(32)}@{DB}:5432/{db_env['POSTGRES_DB']}" for k,role in keys.items()}
     env.update(POSTGRES_PASSWORD='',APP_DATABASE_URL=env['DATABASE_URL'],LUMAPOS_REQUIRE_RLS='true')
-    override.write_text(json.dumps({'services':{WEB:{'image':tag,'environment':env}}}))
-    conf=json.loads(run(*compose,'config','--format','json',label='Validasi koneksi privat'))['services'][WEB]['environment']
-    need(all(conf.get(k)==v for k,v in env.items()) and conf.get('AUTH_SECRET')==current.get('AUTH_SECRET'),
-         'Koneksi privat gagal diterapkan.')
     secret=db_env.get('POSTGRES_PASSWORD')
-    need(not secret or all(secret not in str(v) for v in conf.values()), 'Periksa kredensial admin pada environment web.')
+    separate_credentials(target,secret,env)
+    override.write_text(json.dumps({'services':{WEB:{'image':tag,'environment':env}}}))
+    validate_private(compose,env,secret,current['AUTH_SECRET'])
+    print('Pemeriksaan kredensial web baru lulus.')
+    print('Membangun image web. Layanan lama tetap berjalan.',flush=True)
+    run(*compose,'build',WEB,timeout=2400,label='Build image lumapos-web')
+    image=run('docker','image','inspect','--format','{{.Id}}',tag)
+    need(image.startswith('sha256:'),'Image rilis tidak ditemukan.')
+    validate_private(compose,env,secret,current['AUTH_SECRET'])
     return app,compose,image
 
 def migration_sql(app, live):
@@ -295,7 +402,7 @@ def migrate(container,app,last,totals,journal=None):
     if journal:
         journal('selesai SQL 14 dan role')
 
-def backup(folder, db, app, last, totals):
+def backup(folder, db, app, last, totals, rehearsal=None):
     dump=folder/'database.dump'
     uploads=folder/'uploads.tar'
     with dump.open('xb') as out:
@@ -319,12 +426,18 @@ def backup(folder, db, app, last, totals):
                 time.sleep(1)
         else:
             raise Halt('PostgreSQL sementara belum siap.')
+        if last == 14:
+            # pg_restore also restores RLS policies referencing these roles.
+            sql(temp,'CREATE ROLE lumapos_app NOLOGIN; CREATE ROLE lumapos_auth NOLOGIN; CREATE ROLE lumapos_platform NOLOGIN;')
         with dump.open('rb') as src:
             run('docker','exec','-i',temp,'pg_restore','-U','postgres','-d','restore_test',
                 '--no-owner','--no-privileges','--exit-on-error',source=src,timeout=3600,label='Uji pemulihan')
         need(status(temp,True)==(last,0,0) and sql(temp,TOTALS,timeout=120)==totals,
              'Data hasil pemulihan tidak cocok.')
-        migrate(temp,app,last,totals)
+        if rehearsal is not None:
+            rehearsal(temp,totals)
+        else:
+            migrate(temp,app,last,totals)
     finally:
         run('docker','stop',temp,timeout=120,label='Menghentikan database sementara')
 
@@ -339,6 +452,7 @@ def verify(release=None):
     need(status(DB,True)[0]==14,'Penanda skema 14 belum lengkap.')
     current=inspect(WEB)
     env=identity(current)
+    need(not conflicts(env,identity(inspect(DB)).get('POSTGRES_PASSWORD')),'Tahan transaksi. Periksa isolasi kredensial web aktif.')
     need(env.get('LUMAPOS_REQUIRE_RLS')=='true' and not env.get('POSTGRES_PASSWORD'),'Konfigurasi aplikasi berbeda.')
     need(all(urlsplit(env.get(k,'')).username==role for k,role in [
         ('DATABASE_URL','lumapos_app'),('AUTH_DATABASE_URL','lumapos_auth'),('PLATFORM_DATABASE_URL','lumapos_platform')]),
@@ -399,6 +513,8 @@ def deploy(last):
     need(input('Ketik '+phrase+' untuk lanjut: ').strip()==phrase,'Dibatalkan sebelum penghentian layanan.')
     need(inspect(WEB)['Id']==web['Id'] and inspect(DB)['Id']==db['Id'] and status(DB,True)==result,
          'Kondisi telah berubah. Ulangi pemeriksaan.')
+    env=json.loads((folder/'release.image.json').read_text())['services'][WEB]['environment']
+    validate_private(compose,env,identity(db).get('POSTGRES_PASSWORD'),identity(web)['AUTH_SECRET'])
     run('docker','image','tag',web['Image'],old_tag)
     record('salinan tag image lama '+old_tag)
     changed=False
@@ -470,6 +586,7 @@ def rollback(folder):
     for path in [app/f for f in state['files']]+[override]:
         cmd+=['-f',str(path)]
     svc=json.loads(run(*cmd,'config','--format','json'))['services'][WEB]
+    need(not conflicts(svc['environment'],identity(inspect(DB)).get('POSTGRES_PASSWORD')),'Kredensial DB terdeteksi. Rollback dibatalkan.')
     need(svc['image']==old and not svc['environment'].get('POSTGRES_PASSWORD') and all(
         identity(web).get(k)==svc['environment'].get(k) for k in ('DATABASE_URL','AUTH_DATABASE_URL','PLATFORM_DATABASE_URL','AUTH_SECRET')),
         'Konfigurasi rollback berubah.')
@@ -494,6 +611,7 @@ def main():
     parser.add_argument('last',nargs='?',help='13 untuk deploy atau folder rilis untuk rollback')
     args=parser.parse_args()
     need(all(re.fullmatch('[0-9a-f]{40}',x) for x in (REV,TREE)),'Gunakan salinan rilis terkunci.')
+    print('LumaPOS 10B · pemeriksaan privat v2 ·',REV[:8])
     if args.mode=='rollback':
         need(args.last,'Sertakan folder rilis.')
         rollback(args.last)
@@ -506,7 +624,7 @@ def main():
             discover()
             verify()
         else:
-            _,result=check()
+            _,result=check(diagnostic=True)
             if result[1] or result[2]:
                 return 2
     return 0

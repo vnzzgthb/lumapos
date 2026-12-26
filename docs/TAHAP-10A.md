@@ -1,6 +1,6 @@
 # LumaPOS 10A
 
-Rilis dari skema 13. Produksi tetap pada rilis lama sampai operator menjalankan 10B.
+Arsip transisi dari skema 13. Untuk skema 14 yang sudah aktif, gunakan [pembaruan melalui main](UPDATE.md). Jangan ulangi migrasi 10B.
 
 ## Akses dan data
 
@@ -13,17 +13,17 @@ Rilis dari skema 13. Produksi tetap pada rilis lama sampai operator menjalankan 
 
 ## Prosedur 10B
 
-1. Gunakan salinan lumapos-10.py dengan REV dan TREE berisi SHA yang disetujui. Template dalam repo menolak placeholder. Cocokkan hash file yang diunggah. Jalankan lewat tmux pada VPS yang sama, dengan akun Docker pemilik rilis.
-2. Jalankan `python3 /home/lumapos-10.py check`. Pastikan skema 13, ruang Docker dan cadangan memadai, sinkronisasi offline selesai, tidak ada shift atau pengajuan aktif. Hentikan penulis lain. Jeda pemulihan otomatis web selama jendela pemeliharaan.
-3. Jalankan `python3 /home/lumapos-10.py deploy 13`. Build berlangsung saat web lama aktif. Setujui penghentian hanya dalam jendela yang disepakati. Skrip menyimpan cadangan database dan uploads, menguji pemulihan dalam PostgreSQL tanpa jaringan serta memeriksa agregat. Jika web hidup lagi atau database berganti, selidiki sebelum mencoba lagi.
+1. Hanya untuk skema 13. Gunakan terminal tmux di direktori repo, dengan akun Docker pemilik rilis. Skrip historis mengunci rilis 10B pada commit `496d96b5`.
+2. Jalankan `python3 scripts/lumapos_10b.py check`. Pastikan skema 13, ruang Docker dan cadangan memadai, sinkronisasi offline selesai, tidak ada shift atau pengajuan aktif. Hentikan penulis lain. Jeda pemulihan otomatis web selama jendela pemeliharaan.
+3. Jalankan `python3 scripts/lumapos_10b.py deploy 13`. Build berlangsung saat web lama aktif. Setujui penghentian hanya dalam jendela yang disepakati. Skrip menyimpan cadangan database dan uploads, menguji pemulihan dalam PostgreSQL tanpa jaringan serta memeriksa agregat. Jika web hidup lagi atau database berganti, selidiki sebelum mencoba lagi.
 4. Pertahankan folder rilis privat, source-path, .env.local awal, image lama, database.dump, uploads.tar, qris-private.csv dan release.image.json. Berkas terakhir memuat kata sandi baru. Jangan kirim isinya atau keluaran compose config ke chat. Simpan salinan terenkripsi di tempat terpisah. Setiap pembuatan ulang web wajib menyertakan override release.image.json setelah berkas Compose dan Traefik, dengan nama proyek dan direktori aplikasi yang sama. Menjalankan Compose lama tanpa override dapat mengembalikan hak database pemilik.
-5. Jalankan `python3 /home/lumapos-10.py verify`. Uji login pemilik, kasir, admin, isolasi cabang, saldo, stok, laporan 4201 dan ekspor. Tahan QRIS di cabang yang rekeningnya belum terkonfirmasi. Aktifkan kembali pemantauan dan pemulihan otomatis setelah layanan stabil.
+5. Jalankan `python3 scripts/lumapos_10b.py verify`. Uji login pemilik, kasir, admin, isolasi cabang, saldo, stok, laporan 4201 dan ekspor. Tahan QRIS di cabang yang rekeningnya belum terkonfirmasi. Aktifkan kembali pemantauan dan pemulihan otomatis setelah layanan stabil.
 
 ## Pemulihan
 
 Sebelum migrasi, skrip mencoba menyalakan web asal jika identitas container cocok. Jika migrasi telah dimulai, tahan transaksi dan periksa progress.txt serta skema aktual. Jangan ulangi deploy atau timpa database secara otomatis.
 
-Jika image baru aktif dan skema 14 lengkap, jalankan `python3 /home/lumapos-10.py rollback FOLDER_RILIS` setelah menghentikan penulis. Mode ini hanya mengembalikan image web, tetap memakai role terbatas dan mempertahankan data. Tahan operasi staf, Super Admin dan QRIS karena image lama tidak mendukung semua pembatasan baru. Jika web gagal dibuat atau perlu kembali ke skema 13, pulihkan cadangan dahulu ke database terpisah, bandingkan transaksi setelah backup dan dapatkan persetujuan sebelum pengalihan. Jangan gunakan docker compose down -v.
+Jika image baru aktif dan skema 14 lengkap, jalankan `python3 scripts/lumapos_10b.py rollback FOLDER_RILIS` setelah menghentikan penulis. Mode ini hanya mengembalikan image web, tetap memakai role terbatas dan mempertahankan data. Tahan operasi staf, Super Admin dan QRIS karena image lama tidak mendukung semua pembatasan baru. Jika web gagal dibuat atau perlu kembali ke skema 13, pulihkan cadangan dahulu ke database terpisah, bandingkan transaksi setelah backup dan dapatkan persetujuan sebelum pengalihan. Jangan gunakan docker compose down -v.
 
 ## Uji regresi
 

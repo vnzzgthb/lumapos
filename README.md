@@ -88,6 +88,8 @@ Aplikasi kasir (POS) dan manajemen bisnis UMKM mandiri berbasis **Next.js 15** d
 
 ### B. Deploy Produksi di VPS (Docker Compose + Traefik / Caddy / Cloudflare Tunnel)
 
+> **VPS yang sudah menjalankan 10B (skema 14)** — ikuti [pembaruan dari GitHub main](docs/UPDATE.md). Lewati langkah instalasi baru di bawah ini.
+
 > **Wajib HTTPS di Produksi:** Browser mensyaratkan HTTPS agar **Kamera Selfie Shift**, **GPS Geofencing**, **PWA**, dan **Web Bluetooth Printer Thermal** berfungsi normal.
 
 #### 1. Siapkan Environment `.env.local` di VPS
@@ -149,7 +151,13 @@ docker compose --env-file .env.local up -d --build
 
 #### 4. Pembaruan pada VPS yang sudah berjalan
 
-Ikuti [panduan rilis skema 13](docs/TAHAP-8D.md) sebelum mengganti container aplikasi. Volume PostgreSQL lama tidak menjalankan ulang berkas inisialisasi. Pastikan cadangan dapat dipulihkan, lalu jalankan hanya migrasi yang belum terpasang secara berurutan dan verifikasi skema sebelum membuka transaksi.
+Untuk VPS LumaPOS yang sudah memakai skema 14 dan tiga koneksi terbatas, ikuti [aktivasi satu kali](docs/UPDATE.md). Setelah itu jalankan perintah yang sama untuk setiap pembaruan.
+
+```bash
+bash /root/lumapos/update.sh
+```
+
+GitHub `main` menyimpan kode aplikasi dan alat pembaruan. Sandi, data transaksi, unggahan dan cadangan tetap privat di VPS. Jika masih menggunakan skema 13, baca [catatan transisi 10B](docs/TAHAP-10A.md) terlebih dahulu.
 
 ---
 

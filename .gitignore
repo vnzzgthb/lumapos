@@ -2,8 +2,11 @@ node_modules/
 .next/
 out/
 .env
-.env.local
+.env.*
+!.env.example
 .env*.local
+*.sql.gz
+*.tar.gz
 *.log
 *.zip
 .DS_Store
@@ -11,3 +14,12 @@ tsconfig.tsbuildinfo
 /uploads/
 PRD-v4-PosgreSQL.md
 PRD-v4-PostgreSQL.md.txt
+__pycache__/
+*.pyc
+*.dump
+*.tar
+release.image.json
+rollback.image.json
+qris-private.csv
+lumapos-backups/
+lumapos-releases/

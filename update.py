@@ -1,0 +1,422 @@
+"""Operator VPS. One working directory and one private .env.local. See docs/UPDATE.md."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+from scripts import lumapos_10b as ops
+from scripts.lumapos_10b import DB, WEB, SITE, Halt, need, run, inspect, identity, volume, status, sql, TOTALS
+
+ROOT = Path(__file__).resolve().parent
+CONFIG = ROOT / '.env.local'
+BACKUPS = Path.home() / 'lumapos-backups'
+LEGACY = Path.home() / 'lumapos-releases'
+CONNECTIONS = {'DATABASE_URL': 'lumapos_app', 'APP_DATABASE_URL': 'lumapos_app',
+               'AUTH_DATABASE_URL': 'lumapos_auth', 'PLATFORM_DATABASE_URL': 'lumapos_platform'}
+PRIVATE = (*CONNECTIONS, 'PLATFORM_ADMIN_PASSWORD', 'AUTH_SECRET', 'LUMAPOS_REQUIRE_RLS')
+# Only reviewed, backward-compatible, transaction-safe migrations may be registered.
+# Example: ("15-feature.sql", "sha256-of-file"). Never infer execution from filename alone.
+MIGRATIONS = ()
+LOCAL = 'http://127.0.0.1:3200'
+
+
+def git(*args):
+    return run('git', '-C', str(ROOT), *args)
+
+
+def validate_web(web_env, db_env):
+    need(web_env.get('LUMAPOS_REQUIRE_RLS') == 'true' and not web_env.get('POSTGRES_PASSWORD'),
+         'Perlu web 10B dengan RLS aktif.')
+    need(web_env.get('AUTH_SECRET') and web_env.get('PLATFORM_ADMIN_PASSWORD'),
+         'Kredensial web belum lengkap.')
+    need(not ops.conflicts(web_env, db_env.get('POSTGRES_PASSWORD')), 'Kredensial DB terdeteksi di web.')
+    need(web_env.get('DATABASE_URL') == web_env.get('APP_DATABASE_URL'), 'URL aplikasi berbeda.')
+    for key, role in CONNECTIONS.items():
+        url = urlsplit(web_env.get(key, ''))
+        need(url.scheme in ('postgres', 'postgresql') and url.username == role and url.password
+             and url.hostname == DB and url.port in (5432, None) and not url.query and not url.fragment
+             and url.path == '/' + db_env['POSTGRES_DB'], 'Periksa koneksi ' + key)
+
+
+def private_config(original, live):
+    # Preserve comments, DB credentials, Traefik settings and unrelated options.
+    changes = {k: live[k] for k in PRIVATE}
+    changes.update({k: '' for k in ops.AUX_KEYS - {'POSTGRES_DB', 'POSTGRES_USER'} if live.get(k) == ''})
+    kept = []
+    for line in original.splitlines():
+        m = re.match(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*=', line)
+        if m and m[1] in changes:
+            old = line[m.end():].lstrip()
+            need(not old.startswith(("'", '"')) or old.count(old[0]) >= 2,
+                 'Variabel multiline perlu diperiksa di VPS.')
+        else:
+            kept.append(line)
+    for k, v in changes.items():
+        need(not any(c in v for c in '\r\n\0'), 'Format nilai tidak didukung pada ' + k)
+        kept.append(k + "='" + v.replace("'", "\\'") + "'")
+    return '\n'.join(kept) + '\n'
+
+
+def write_atomic(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.env.', suffix='.local', delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def compose(info, image, *args, timeout=120):
+    project, _, files, _, _ = info
+    cmd = ['docker','compose','--project-directory',str(ROOT),'-p',project,'--env-file',str(CONFIG)]
+    for f in files:
+        cmd.extend(['-f',str(ROOT / f)])
+    return run(*cmd, *args, timeout=timeout, env=dict(ops.ENV, LUMAPOS_WEB_IMAGE=image),
+               label='Docker Compose ' + args[0])
+
+
+def check_config(info, image):
+    project, _, files, web, db = info
+    cfg = json.loads(compose(info, image, 'config','--format','json'))
+    svc = cfg['services'][WEB]
+    env, db_env = svc['environment'], identity(db)
+    validate_web(env, db_env)
+    need(all(env.get(k) == identity(web).get(k) for k in PRIVATE),
+         'Konfigurasi berbeda dari web yang aktif. Tahan update.')
+    need(all(cfg['services'][DB]['environment'].get(k) == db_env.get(k)
+             for k in ('POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD')), 'Konfigurasi database berbeda.')
+    args = svc['build']['args']
+    need(svc['image'] == image and args['NEXT_PUBLIC_SITE_URL'].rstrip('/') == SITE and
+         str(args['NEXT_PUBLIC_ENABLE_DEMO_PREVIEW']).lower() == 'false' and
+         not ops.conflicts(args,db_env['POSTGRES_PASSWORD']), 'Periksa image dan konfigurasi build.')
+    if 'docker-compose.traefik.yml' in files:
+        labels = svc['labels']
+        need(labels.get('traefik.docker.network') in web['NetworkSettings']['Networks'] and
+             all(labels.get('traefik.http.routers.' + name + '.rule') == 'Host(`lumapos.digitune.my.id`)'
+                 for name in ('lumapos','lumapos-tls')), 'Routing Traefik berbeda.')
+    for service, dest, old in ((WEB,'/app/uploads',web),(DB,'/var/lib/postgresql/data',db)):
+        names = [v['source'] for v in cfg['services'][service]['volumes']
+                 if v['target']==dest and v['type']=='volume']
+        need(len(names)==1 and cfg['volumes'][names[0]]['name']==volume(old,dest), 'Volume berubah.')
+
+
+def plan(container):
+    files = sorted((ROOT/'db/init').glob('*.sql'))
+    need([int(f.name.split('-')[0]) for f in files] == list(range(1,15+len(MIGRATIONS)))
+         and [f.name for f in files[14:]] == [name for name,_ in MIGRATIONS],
+         'Ada perubahan skema yang belum didaftarkan. Tahan update.')
+    for f, (_, digest) in zip(files[14:], MIGRATIONS):
+        need(hashlib.sha256(f.read_bytes()).hexdigest() == digest, 'Isi migrasi berubah.')
+    applied = []
+    if sql(container,"SELECT to_regclass('public.lumapos_deployments') IS NOT NULL") == 't':
+        applied = sql(container,'SELECT filename FROM public.lumapos_deployments ORDER BY version').splitlines()
+    need(applied == [name for name,_ in MIGRATIONS[:len(applied)]], 'Urutan migrasi tidak sesuai.')
+    return files[14+len(applied):]
+
+
+def migrate(container, pending, totals):
+    need(plan(container)==pending, 'Rencana migrasi berubah.')
+    if pending:
+        parts = ["""BEGIN;
+        SET LOCAL lock_timeout='5s';
+        CREATE TABLE IF NOT EXISTS public.lumapos_deployments (
+          version integer PRIMARY KEY,filename text UNIQUE NOT NULL, applied_at timestamptz DEFAULT now()
+        );
+        REVOKE ALL ON public.lumapos_deployments FROM PUBLIC;"""]
+        for path in pending:
+            source = path.read_text()
+            need(re.fullmatch(r'[0-9]+-[a-z0-9-]+\.sql',path.name) and
+                 not re.search(r'(?im)^\s*(?:BEGIN\s*;|COMMIT\b|ROLLBACK\b|\\)',source),
+                 'SQL harus dapat digabung dalam satu transaksi.')
+            parts.extend([source, "INSERT INTO public.lumapos_deployments(version,filename) VALUES (%d,'%s');"
+                          % (int(path.name.split('-')[0]),path.name)])
+        sql(container,'\n'.join(parts+['COMMIT;']),'Migrasi terdaftar',900)
+    need(not plan(container) and status(container,True)==(14,0,0)
+         and sql(container,TOTALS,timeout=120)==totals, 'Rekonsiliasi setelah migrasi gagal.')
+
+
+def image_id(tag):
+    return run('docker','image','inspect','--format','{{.Id}}',tag)
+
+
+def verify(info, expected):
+    for attempt in range(20):
+        try:
+            web = inspect(WEB)
+            need(web['State']['Running'] and web['Image']==expected and
+                 Path(web['Config']['Labels']['com.docker.compose.project.working_dir'])==ROOT and
+                 web['Config']['Labels']['com.docker.compose.project']==info[0] and
+                 volume(web,'/app/uploads')==volume(info[3],'/app/uploads') and
+                 inspect(DB)['Id']==info[4]['Id'], 'Image, lokasi, volume atau database berbeda.')
+            validate_web(identity(web),identity(info[4]))
+            need(all(identity(web).get(k)==identity(info[3]).get(k) for k in PRIVATE), 'Kredensial berubah.')
+            ops.health(LOCAL)
+            ops.health(SITE)
+            print('Web lokal, domain, volume dan koneksi RLS terverifikasi.')
+            return
+        except (Halt,ValueError):
+            if attempt == 19:
+                raise
+            time.sleep(3)
+
+
+def activate(info, tag, expected):
+    check_config(info,tag)
+    need(image_id(tag)==expected, 'Tag image berubah.')
+    compose(info,tag,'up','-d','--no-deps','--no-build','--pull','never','--force-recreate',WEB,timeout=240)
+    verify(info,expected)
+
+
+def clean_legacy(downloads=Path('/home')):
+    need(not LEGACY.is_symlink() and not BACKUPS.is_symlink(), 'Periksa lokasi cadangan.')
+
+    # Only remove byte-identical Git exports. Never follow or delete user uploads,
+    # backups, arbitrary scripts or a directory still referenced by a container.
+    refs = set()
+    ids = run('docker','ps','-aq').split()
+    need(ids,'Tidak ada container untuk diverifikasi.')
+    for cid in ids:
+        item = inspect(cid)
+        labels = item['Config'].get('Labels') or {}
+        paths = [labels.get('com.docker.compose.project.working_dir','')]
+        paths += labels.get('com.docker.compose.project.config_files','').split(',')
+        paths += [m.get('Source','') for m in item['Mounts']]
+        refs.update(Path(p).resolve() for p in paths if p)
+    saved = BACKUPS/'riwayat-rilis'
+    need(not saved.is_symlink(), 'Periksa lokasi arsip.')
+    saved.mkdir(mode=0o700,parents=True,exist_ok=True)
+    # Only retire the exact three historical installer downloads, never edited files.
+    for name,digest in {
+        'lumapos-vps.py':'0d171ca86267072b90dea69c3b518fb70cc296c78dd4c617ba405ca8ad38d53a',
+        'lumapos-10.py':'b1ffff7da72fa0a4a8be2fb1ae6ede187710f70f97da26fbcabecfb493332a45',
+        'lumapos-10b.py':'81c4fcebdaea20089e58277809a3285f3c1e065e1e5e302d07816a452bcd5eff'
+    }.items():
+        old = downloads/name
+        if (old.is_file() and not old.is_symlink() and old.stat().st_size < 50000
+                and hashlib.sha256(old.read_bytes()).hexdigest()==digest and not (saved/name).exists()):
+            old.rename(saved/name)
+    for folder in sorted(LEGACY.glob('*')):
+        if not re.fullmatch(r'\d{8}-\d{6}-(?:bab579b7|496d96b5)',folder.name) or folder.is_symlink():
+            continue
+        app = folder/'app'
+        log = folder/'progress.txt'
+        archive = folder/'release.tar'
+        if not folder.is_dir() or log.is_symlink() or not app.is_dir() or app.is_symlink() or not log.is_file() or not archive.is_file():
+            continue
+        if any(folder.resolve() in (p,*p.parents) for p in refs):
+            continue
+        rev = ops.REV if folder.name.endswith('496d96b5') else 'bab579b77e27ca7ec8f2a48c9247019e15d6b735'
+        if 'target '+rev+' |' not in log.read_text() or (saved/folder.name).exists():
+            continue
+        if not same_export(app,archive,rev):
+            print('Dipertahankan karena ada perbedaan lokal:',folder.name)
+            continue
+        # Move first so an interrupted cleanup can never lose the backups.
+        folder.rename(saved/folder.name)
+        kept = saved/folder.name
+        shutil.rmtree(kept/'app')
+        (kept/'release.tar').unlink()
+        print('Salinan Git lama dibersihkan, cadangan dipertahankan:',folder.name)
+
+
+def same_export(app,archive,rev):
+    # Match every file to the Git objects, not merely to the neighbouring tar.
+    expected = {}
+    for line in git('ls-tree','-r',rev).splitlines():
+        meta, path = line.split('\t',1)
+        expected[path] = meta.split()[2]
+    if not expected or archive.is_symlink():
+        return False
+    files = set()
+    for item in app.rglob('*'):
+        rel = item.relative_to(app).as_posix()
+        if item.is_symlink():
+            if rel=='.env.local' and item.resolve()==CONFIG.resolve():
+                continue
+            return False
+        if item.is_dir():
+            if not any(k.startswith(rel+'/') for k in expected):
+                return False
+            continue
+        if not item.is_file():
+            return False
+        if rel=='release.image.json' and rev!=ops.REV:
+            data = json.loads(item.read_text())
+            tag = data['services'][WEB]['image']
+            if data=={'services':{WEB:{'image':tag}}} and tag=='lumapos-release:'+app.parent.name:
+                continue
+        if rel not in expected or git('hash-object','--no-filters',str(item))!=expected[rel]:
+            return False
+        files.add(rel)
+    if files != set(expected):
+        return False
+    with tarfile.open(archive,'r:') as tar:
+        entries = set()
+        for member in tar:
+            if member.isdir():
+                continue
+            if not member.isfile() or member.name not in files or member.name in entries:
+                return False
+            path = app/member.name
+            if member.size!=path.stat().st_size or tar.extractfile(member).read()!=path.read_bytes():
+                return False
+            entries.add(member.name)
+    return entries == files
+
+
+def unchanged(info, before, totals, rev):
+    web,db=inspect(WEB),inspect(DB)
+    for old,new in ((info[3],web),(info[4],db)):
+        need(old['Id']==new['Id'] and old['State']['StartedAt']==new['State']['StartedAt'],
+             'Container berganti atau dimulai ulang. Periksa auto-heal.')
+    need(not web['State']['Running'] and status(DB,True)==(14,0,0),'Web atau transaksi aktif lagi.')
+    need(sql(DB,TOTALS,timeout=120)==totals and CONFIG.read_bytes()==before and git('rev-parse','HEAD')==rev,
+         'Data, konfigurasi atau kode berubah.')
+    need(sql(DB,"SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()")=='0',
+         'Ada koneksi lain ke database.')
+
+
+def deploy(mode):
+    info=ops.discover()
+    project,active,files,web,db=info
+    live=identity(web)
+    validate_web(live,identity(db))
+    need(not CONFIG.is_symlink() and CONFIG.is_file() and (active/'.env.local').resolve()==CONFIG,
+         'Gunakan checkout asal yang berisi .env.local aktif.')
+    need(not git('ls-files','.env.local') and git('check-ignore','.env.local')=='.env.local',
+         'Konfigurasi wajib privat dan diabaikan Git.')
+    rev=git('rev-parse','HEAD')
+    need(git('branch','--show-current')=='main','Gunakan main.')
+    need(not git('-c','core.fileMode=false','status','--porcelain','--untracked-files=normal'),
+         'Ada perubahan lokal. Periksa git status, jangan reset paksa.')
+    current=status()
+    need(current[0]==14,'Diperlukan skema 14 yang sudah diverifikasi.')
+    pending=plan(DB)
+    tag='lumapos-main:'+rev
+    adopting=active.resolve()!=ROOT
+    if adopting:
+        need(active.parent.parent.resolve()==LEGACY.resolve() and active.name=='app',
+             'Lokasi web lama tidak dikenali.')
+        ops.verify()
+    elif mode!='rollback':
+        check_config(info,web['Config']['Image'])
+        verify(info,web['Image'])
+    print('Git main',rev[:10], '· migrasi baru',len(pending))
+    if mode=='check':
+        print('Pemeriksaan selesai. Belum pindah ke main.' if adopting else 'Pemeriksaan selesai.')
+        return
+    synced=not adopting and web['Config']['Image']==tag and image_id(tag)==web['Image'] and not pending
+    if mode in ('verify','cleanup') or (synced and mode=='update'):
+        need(synced,'Web belum sesuai main. Jalankan bash update.sh.')
+        print('Web aktif sesuai GitHub main',rev[:10])
+        if mode=='cleanup':
+            clean_legacy()
+        return
+    need(current==(14,0,0),'Selesaikan shift dan pengajuan terlebih dahulu.')
+    need(sys.stdin.isatty(),'Gunakan terminal interaktif.')
+    need(not BACKUPS.is_symlink(), 'Periksa lokasi cadangan.')
+    BACKUPS.mkdir(parents=True,exist_ok=True,mode=0o700)
+    fallback=BACKUPS/'rollback-main.json'
+    oldtag='lumapos-fallback:'+web['Image'].split(':')[-1]
+    if mode=='rollback':
+        need(not adopting and not pending and fallback.is_file(),'Tidak ada rollback yang sesuai.')
+        previous=json.loads(fallback.read_text())
+        need(previous['db']==db['Id'] and previous['new']==web['Image'] and previous['project']==project,
+             'Target rollback tidak sesuai instalasi.')
+        tag=previous['tag']
+        need(image_id(tag)==previous['old'],'Image rollback berbeda.')
+    need(shutil.disk_usage(BACKUPS).free>1024**3,'Ruang cadangan kurang dari 1 GiB.')
+    print('Pastikan sinkronisasi offline selesai, kasir dan penulis lain berhenti, auto-heal dijeda.')
+    print('Web berhenti sementara untuk backup dan penggantian. Database tidak dibuat ulang.')
+    phrase='KEMBALI' if mode=='rollback' else 'UPDATE'
+    need(input('Ketik '+phrase+' untuk lanjut: ').strip()==phrase,'Dibatalkan. Web tetap aktif.')
+    folder=Path(tempfile.mkdtemp(prefix=time.strftime('main-%Y%m%d-%H%M%S-'),dir=BACKUPS))
+    print('Cadangan privat:',folder,flush=True)
+    original=CONFIG.read_bytes()
+    (folder/'.env.local').write_bytes(original)
+    if adopting:
+        write_atomic(CONFIG,private_config(original.decode(),live).encode())
+    try:
+        check_config(info,tag)
+    except BaseException:
+        if adopting:
+            write_atomic(CONFIG,original)
+        raise
+    before=CONFIG.read_bytes()
+    if mode=='update':
+        # A management-only transition can reuse the verified live application image.
+        safe_paths=('docs/','scripts/','README.md','update.py','update.sh','.gitignore','.dockerignore','docker-compose.yml')
+        if adopting and all(p.startswith(safe_paths[:2]) or p in safe_paths[2:]
+                            for p in git('diff','--name-only',ops.REV,rev).splitlines()):
+            run('docker','image','tag',web['Image'],tag)
+            print('Image 10B terverifikasi digunakan kembali.')
+        else:
+            print('Membangun image dari main. Web lama masih aktif.',flush=True)
+            compose(info,tag,'build',WEB,timeout=2400)
+    new=image_id(tag)
+    run('docker','image','tag',web['Image'],oldtag)
+    state=dict(tag=oldtag,db=db['Id'],project=project,old=web['Image'],new=new,rev=rev)
+    (folder/'state.json').write_text(json.dumps(state))
+    check_config(info,tag)
+    need(inspect(WEB)['Id']==web['Id'] and inspect(DB)['Id']==db['Id'] and status(DB,True)==current,
+         'Kondisi berubah sebelum pemeliharaan.')
+    swapping=False
+    migrating=False
+    try:
+        run('docker','stop','--time','60',web['Id'],timeout=95)
+        totals=sql(DB,TOTALS,timeout=120)
+        unchanged(info,before,totals,rev)
+        ops.backup(folder,db,ROOT,14,totals,lambda temp,sums: migrate(temp,pending,sums))
+        unchanged(info,before,totals,rev)
+        check_config(info,tag)
+        if pending:
+            migrating=True
+            migrate(DB,pending,totals)
+            migrating=False
+        swapping=True
+        activate(info,tag,new)
+    except BaseException:
+        if inspect(DB)['Id']==db['Id']:
+            if migrating:
+                print('Periksa transaksi migrasi sebelum menyalakan layanan. Jangan menimpa database.',file=sys.stderr)
+            elif swapping:
+                print('Pergantian gagal. Mengembalikan image sebelumnya tanpa menimpa database.',file=sys.stderr)
+                activate(info,oldtag,web['Image'])
+            elif inspect(WEB)['Id']==web['Id'] and not inspect(WEB)['State']['Running']:
+                run('docker','start',web['Id'])
+        raise
+    write_atomic(fallback,json.dumps(state).encode())
+    print('Web sebelumnya dipulihkan.' if mode=='rollback' else 'Selesai. Web dari main '+rev[:10])
+    if adopting:
+        print('Kredensial aktif tersimpan di .env.local privat. Uji aplikasi sebelum membuka kasir.')
+        try:
+            clean_legacy()
+        except (Halt,OSError,ValueError,KeyError,tarfile.TarError):
+            print('Sebagian arsip dipertahankan. Pembersihan dapat diulang dengan bash update.sh cleanup.')
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    try:
+        need(len(sys.argv)==2 and sys.argv[1] in ('update','verify','check','rollback','cleanup'),
+             'Jalankan bash update.sh.')
+        if LEGACY.is_dir() and sys.argv[1] in ('update','rollback','cleanup'):
+            need(not LEGACY.is_symlink(), 'Periksa lokasi rilis lama.')
+            _, legacy_lock=ops.acquire_lock()
+        deploy(sys.argv[1])
+    except Halt as err:
+        sys.exit('BERHENTI. '+str(err))
+    except (KeyboardInterrupt,EOFError):
+        sys.exit('Dibatalkan dari terminal. Periksa status sebelum mencoba lagi.')
+    except (OSError,ValueError,KeyError,IndexError,TypeError,tarfile.TarError) as exc:
+        sys.exit('BERHENTI. Periksa konfigurasi privat dan folder cadangan. '+type(exc).__name__)

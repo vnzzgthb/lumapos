@@ -1,0 +1,38 @@
+# Memperbarui LumaPOS dari GitHub
+
+Untuk VPS `lumapos.digitune.my.id` dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
+
+## Aktivasi sekali
+
+Sebelum konfirmasi, tuntaskan sinkronisasi offline, tutup shift dan pengajuan, hentikan transaksi serta proses lain yang menulis ke database. Jeda pemulihan otomatis web. Siapkan ruang untuk image, backup dan uji pemulihan. Jika memakai HP, buka sesi dengan `tmux new -As lumamain`.
+
+Di dalam sesi jalankan satu baris ini.
+
+```bash
+cd /root/lumapos && git switch main && git -c core.fileMode=false pull --ff-only origin main && bash update.sh
+```
+
+Periksa commit dan ketik `UPDATE` saat siap. Membatalkan sebelum konfirmasi hanya memperbarui checkout Git. Jika ada konflik, periksa `git status --short`. Pertahankan perubahan lokal dan hindari reset paksa.
+
+Skrip mencadangkan konfigurasi awal dan menyalin pengaturan privat web aktif ke `/root/lumapos/.env.local` dengan izin 600. Sandi Super Admin yang baru dan tiga role database tetap dipakai. Jangan unggah berkas ini atau isi cadangan ke GitHub. Peralihan dengan kode aplikasi yang sama menggunakan kembali image 10B yang terverifikasi.
+
+## Update berikutnya
+
+```bash
+bash /root/lumapos/update.sh
+```
+
+Perintah ini mengambil `main` secara fast-forward dan berhenti tanpa restart jika versi sudah aktif. Perubahan berikutnya dibangun saat web lama masih berjalan. Web berhenti sementara untuk backup database dan unggahan, uji pemulihan database di PostgreSQL sementara tanpa jaringan, pemeriksaan agregat dan pergantian web. Database utama beserta volumenya tetap digunakan. Update ini tidak menambah SQL. Skrip menolak migrasi baru yang belum terdaftar dan belum diperiksa hash-nya.
+
+Setelah selesai, uji login pemilik dan kasir, batas cabang, stok, saldo dan laporan. Aktifkan kembali pemulihan otomatis ketika layanan stabil. Jika SSH terputus, masuk dengan `tmux attach -t lumamain` sebelum mencoba lagi.
+
+## Pemeriksaan dan pemulihan
+
+Jalankan dari `/root/lumapos`.
+
+- `bash update.sh check` memeriksa prasyarat tanpa pergantian web.
+- `bash update.sh verify` memeriksa image terhadap commit lokal, volume, RLS, web lokal dan domain. Kedua pemeriksaan memakai checkout lokal tanpa mengambil pembaruan.
+- Setelah peralihan berhasil, skrip membandingkan salinan lama rilis 9 dan 10B dengan Git dan memeriksa rujukan Docker. Hanya salinan kode identik beserta tar sumbernya yang dihapus. Cadangan, konfigurasi privat, catatan dan skrip instalasi lama yang dikenali disimpan di `/root/lumapos-backups/riwayat-rilis`. Folder yang berubah atau masih dipakai dipertahankan. Untuk mengulang pemeriksaan jalankan `bash update.sh cleanup`.
+- Backup setiap update berada di `/root/lumapos-backups/main-*`. Simpan salinan aman di luar VPS. Cadangan ini tidak ikut rotasi backup harian.
+- Jika backup gagal sebelum migrasi, skrip mencoba menyalakan kembali web lama. Jika pergantian web gagal, skrip mencoba mengembalikan image sebelumnya. Jika migrasi gagal, pertahankan penghentian transaksi dan periksa database. Jangan jalankan `docker compose down -v`.
+- Jika web baru masih berjalan dan perlu dibatalkan, tutup transaksi lalu jalankan `bash update.sh rollback` dan ketik `KEMBALI`. Ini hanya mengembalikan image sebelumnya dengan konfigurasi saat ini. Riwayat Git dan data transaksi tetap utuh. Untuk kembali ke main jalankan perintah update.

@@ -36,6 +36,7 @@ services:
           memory: 384M
 
   lumapos-web:
+    image: ${LUMAPOS_WEB_IMAGE:-lumapos-lumapos-web}
     build:
       context: .
       dockerfile: Dockerfile
