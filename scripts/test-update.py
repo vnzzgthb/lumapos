@@ -103,6 +103,21 @@ class MainUpdate(unittest.TestCase):
                 if fault=='config':
                     self.assertEqual(self.env.read_bytes(),self.old)
 
+    def test_ready_is_read_only_and_requires_installed_release(self):
+        self.info = ('lumapos', self.repo, ['docker-compose.yml'], self.web, self.pg)
+        tag = 'lumapos-main:' + 'a'*40
+        self.web['Config'] = {'Image':tag}
+        self.tags[tag] = self.web['Image']
+        with patch.object(u,'verify'), patch('scripts.readiness.check') as check, \
+             patch.object(u,'status',return_value=(14,2,1)):
+            u.deploy('ready')
+            check.assert_called_once_with(self.repo,u.BACKUPS,self.live,self.web,self.pg)
+            with patch.object(u,'plan',return_value=['pending']), self.assertRaises(u.Halt):
+                u.deploy('ready')
+            self.assertEqual(check.call_count,1)
+        self.assertEqual(self.calls,[])
+        self.assertEqual(self.env.read_bytes(),self.old)
+
     def test_rls_guard(self):
         u.validate_web(self.live,self.db)
         for key,value in [('LUMAPOS_REQUIRE_RLS','false'),('PLATFORM_ADMIN_PASSWORD','test-db-only'),

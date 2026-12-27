@@ -402,6 +402,7 @@ Skrip mengambil `main` dan menampilkan commit tujuan. Untuk membaca perubahan do
 | --- | --- |
 | `bash update.sh check` | Memeriksa prasyarat tanpa mengambil commit baru |
 | `bash update.sh verify` | Mencocokkan web aktif dengan commit lokal, volume, koneksi dan domain |
+| `bash update.sh ready` | [Kesiapan komersial](docs/TAHAP-17.md) setelah update. Memeriksa web, akses database, jurnal, saldo, ruang dan backup harian tanpa menghentikan layanan. |
 | `bash update.sh cleanup` | Memeriksa ulang salinan rilis lama yang identik dan sudah tidak dipakai |
 | `bash update.sh rollback` | Mengembalikan image web sebelumnya jika tersedia dan sesuai, tanpa memundurkan transaksi |
 
@@ -615,9 +616,12 @@ Jalankan dari repo dengan dependensi npm terpasang. Tes pembaruan menggunakan si
 ```bash
 npm test
 python3 -B scripts/test-update.py
+python3 -B scripts/test-backup.py
+python3 -B scripts/test-restore.py
+python3 -B scripts/test-readiness.py
 npm run lint
 npm run build
 npx tsc --noEmit
 ```
 
-Untuk uji lintas cabang gunakan [database sintetis dan akun terbatas](docs/TAHAP-10A.md#uji-regresi). Jangan jalankan skenario pengujian yang menulis transaksi pada database produksi.
+Lihat [hasil uji beban dan langkah pengujian lokal](docs/TAHAP-17.md) untuk `npm run test:integration` dan `npm run test:load` dengan PostgreSQL 16 sementara. Jangan jalankan skenario pengujian yang menulis transaksi pada database produksi.

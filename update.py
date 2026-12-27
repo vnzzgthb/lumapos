@@ -321,9 +321,12 @@ def deploy(mode):
         print('Pemeriksaan selesai. Belum pindah ke main.' if adopting else 'Pemeriksaan selesai.')
         return
     synced=not adopting and web['Config']['Image']==tag and image_id(tag)==web['Image'] and not pending
-    if mode in ('verify','cleanup') or (synced and mode=='update'):
+    if mode in ('verify','ready','cleanup') or (synced and mode=='update'):
         need(synced,'Web belum sesuai main. Jalankan bash update.sh.')
         print('Web aktif sesuai GitHub main',rev[:10])
+        if mode=='ready':
+            from scripts import readiness
+            readiness.check(ROOT, BACKUPS, live, web, db)
         if mode=='cleanup':
             clean_legacy()
         return
@@ -413,7 +416,7 @@ def deploy(mode):
 if __name__=='__main__':
     os.umask(0o077)
     try:
-        need(len(sys.argv)==2 and sys.argv[1] in ('update','verify','check','rollback','cleanup'),
+        need(len(sys.argv)==2 and sys.argv[1] in ('update','verify','ready','check','rollback','cleanup'),
              'Jalankan bash update.sh.')
         if LEGACY.is_dir() and sys.argv[1] in ('update','rollback','cleanup'):
             need(not LEGACY.is_symlink(), 'Periksa lokasi rilis lama.')

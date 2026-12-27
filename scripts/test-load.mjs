@@ -1,0 +1,298 @@
+// Closed local exercise. No target URL, external database or real user credentials.
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID, randomInt } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import pg from "pg";
+
+// Ignore inherited PG defaults (including PGOPTIONS) from the operator shell.
+for(const key of Object.keys(process.env)) if(key.startsWith("PG")) delete process.env[key];
+const host = "127.0.0.1";
+const secret = () => randomBytes(32).toString("hex");
+const env = {PATH:process.env.PATH, TZ:"Asia/Jakarta", LANG:"C"};
+const cli = (bin,args) => execFileSync(bin,args,{env,encoding:"utf8",timeout:60000});
+const standalone = ".next/standalone";
+const integration=process.argv[2]==="--integration";
+assert.equal(process.argv.length,integration?3:2,"Uji lokal tidak menerima alamat target.");
+assert.notEqual(process.getuid?.(),0,"Jalankan sebagai pengguna biasa pada mesin uji.");
+assert.match(cli("initdb",["--version"]),/PostgreSQL\) 16\./);
+const files = integration ? [] : readdirSync(standalone);
+assert(integration || (files.includes("server.js") && !files.some(f=>/^\.env($|\.(?!example$))/.test(f))),
+  "Siapkan build standalone bersih tanpa .env lokal.");
+async function port() {
+  const server = createServer().listen(0,host);
+  await once(server,"listening");
+  const n=server.address().port;
+  await new Promise(resolve=>server.close(resolve));
+  return n;
+}
+
+const dir=mkdtempSync(join(tmpdir(),"lumapos-load-"));
+const data=join(dir,"data");
+const cfg={...env, NODE_ENV:"production", HOSTNAME:host, NODE_OPTIONS:"--max-old-space-size=512",
+  LUMAPOS_REQUIRE_RLS:"true", AUTH_SECRET:secret(), PLATFORM_ADMIN_PASSWORD:secret(),
+  NEXT_PUBLIC_ENABLE_DEMO_PREVIEW:"false"};
+let db, web, started=false, base;
+const stop=new AbortController();
+const cancel=()=>stop.abort();
+process.once("SIGINT",cancel);
+process.once("SIGTERM",cancel);
+
+async function start() {
+  const options={user:"lumapos",password:secret(),host,port:await port(),database:"postgres"};
+  const passwordFile=join(dir,"pw");
+  writeFileSync(passwordFile,options.password,{mode:0o600});
+  cli("initdb",["-D",data,"-U",options.user,"--auth-host=scram-sha-256","--auth-local=scram-sha-256",
+    "--pwfile="+passwordFile,"-E","UTF8","--locale=C"]);
+  cli("pg_ctl",["-D",data,"-o",`-c unix_socket_directories= -h ${host} -p ${options.port} -c shared_buffers=96MB -c work_mem=4MB -c effective_cache_size=256MB -c max_connections=60`,
+    "-l",join(dir,"server.log"),"-w","start"]);
+  started=true;
+  db=new pg.Client(options);
+  await db.connect();
+  const dbName="branch_test_"+randomInt(100000,999999);
+  await db.query("CREATE DATABASE "+dbName);
+  await db.end();
+  db=new pg.Client({...options,database:dbName});
+  await db.connect();
+  const read=path=>readFileSync("db/"+path,"utf8");
+  for(const name of readdirSync("db/init").filter(f=>f.endsWith(".sql")).sort()) {
+    await db.query(read("init/"+name));
+  }
+  for(const [role,key] of [["lumapos_app","DATABASE_URL"],["lumapos_auth","AUTH_DATABASE_URL"],["lumapos_platform","PLATFORM_DATABASE_URL"]]){
+    const pw=secret();
+    await db.query(`CREATE ROLE ${role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${pw}'`);
+    cfg[key]=`postgresql://${role}:${pw}@${host}:${options.port}/${dbName}`;
+  }
+  for(const name of ["auth-role","runtime-roles"]) await db.query(read("admin/"+name+".sql"));
+  const roleCheck = await db.query(read("admin/readiness.sql"));
+  assert.equal(roleCheck.find(r=>r.command==="SELECT").rows[0].isolated,true);
+  if(integration){
+    const fixtureEnv={...env, DATABASE_URL:`postgresql://lumapos:${options.password}@${host}:${options.port}/${dbName}`,
+      TEST_APP_DATABASE_URL:cfg.DATABASE_URL, AUTH_DATABASE_URL:cfg.AUTH_DATABASE_URL};
+    execFileSync(process.execPath,["scripts/test-outlet-scope.mjs"],{env:fixtureEnv,stdio:"inherit",timeout:180000});
+    return;
+  }
+  cfg.PORT=String(await port());
+  base=`http://${host}:${cfg.PORT}`;
+  web=spawn(process.execPath,[standalone+"/server.js"],{env:cfg,stdio:"ignore"});
+  for(let i=0;i<60;i++){
+    await wait(200);
+    assert.equal(web.exitCode,null,"Server lokal berhenti");
+    const res=await fetch(base+"/api/health",{signal:AbortSignal.timeout(2000),redirect:"error"}).catch(()=>null);
+    if(res?.ok && (await res.json()).database==="connected") return;
+  }
+  throw Error("Kesehatan web lokal gagal");
+}
+
+const stats=new Map();
+async function request(path,cookie="",body,label,expected=200) {
+  const start=performance.now();
+  const response=await fetch(base+path,{method:body?"POST":"GET",headers:{cookie,origin:base,"Content-Type":"application/json"},
+    body:body && JSON.stringify(body),redirect:"error",signal:AbortSignal.any([stop.signal,AbortSignal.timeout(15000)])});
+  const result=await response.json();
+  assert.equal(response.status,expected,`${path.split("?")[0]} HTTP ${response.status} ${result.error ?? ""}`);
+  if(label) stats.get(label).push(performance.now()-start);
+  if(path==="/api/auth/login"){
+    const session=response.headers.getSetCookie().map(x=>x.split(";")[0]).join("; ");
+    assert(session.includes("lumapos_session="));
+    return session;
+  }
+  return result.data;
+}
+
+const id=async (sql,values)=>(await db.query(sql+" RETURNING id",values)).rows[0].id;
+const owners=[],branches=[],clerks=[];
+const catalogSize=200,initial=1000,price=5000,cost=1200;
+async function seed(){
+  for(let i=0;i<2;i++){
+    const email="owner"+i+"@owner.lumapos.local", pw=secret();
+    const u=await id("INSERT INTO app_users(email,full_name,password_hash) VALUES ($1,'Pemilik Uji',crypt($2,gen_salt('bf')))",[email,pw]);
+    await db.query("INSERT INTO platform_owner_whitelist(user_id,email,max_outlets,max_staff,expires_at) VALUES ($1,$2,2,8,now()+interval '30 days')",[u,email]);
+    const b=await id("INSERT INTO businesses(name,owner_user_id) VALUES ('Uji',$1)",[u]);
+    const cookie=await request("/api/auth/login","",{identifier:email,secret:pw,loginKind:"owner"});
+    owners.push({b,cookie,events:new Map()});
+    for(let j=0;j<2;j++){
+      const code="CB"+i+j;
+      const o=await id("INSERT INTO outlets(business_id,code,name) VALUES ($1,$2,$2)",[b,code]);
+      const drawer=await id("INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code) VALUES ($1,$2,'Laci','cash_drawer','1101')",[b,o]);
+      const products=await db.query(`INSERT INTO products(business_id,sku,name,sell_price,track_inventory,outlet_overrides)
+        SELECT $1, $2::text||'-'||n, $2::text||' Produk '||n,$3,true,jsonb_build_object('allowed_outlet_ids',jsonb_build_array($4::text))
+        FROM generate_series(1,$5) n RETURNING id`,[b,code,price,o,catalogSize]);
+      const product=products.rows[0].id;
+      await db.query("INSERT INTO inventory_balances(business_id,outlet_id,product_id,qty_on_hand,avg_cost) VALUES ($1,$2,$3,$4,$5)",[b,o,product,initial,cost]);
+      branches.push({b,o,drawer,product,code,owner:owners[i],sales:0});
+    }
+  }
+  for(let n=0;n<16;n++){
+    const branch=branches[n%4], {b,o}=branch;
+    const email="kasir"+n+"@test.invalid", pin=String(randomInt(100000,1000000));
+    const uid=await id("INSERT INTO app_users(email,full_name) VALUES ($1,'Kasir Uji')",[email]);
+    await db.query("INSERT INTO staff_memberships(user_id,business_id,outlet_id,role,pin_hash) VALUES($1,$2,$3,'cashier',crypt($4,gen_salt('bf')))",[uid,b,o,pin]);
+    const shift=await id("INSERT INTO cashier_shifts(business_id,outlet_id,cashier_id) VALUES($1,$2,$3)",[b,o,uid]);
+    const cookie=await request("/api/auth/login","",{identifier:email,secret:pin,loginKind:"staff"});
+    clerks.push({branch,shift,cookie});
+  }
+}
+
+async function subscribe(owner) {
+  const response=await fetch(base+"/api/events",{headers:{cookie:owner.cookie},redirect:"error",
+    signal:AbortSignal.any([stop.signal,AbortSignal.timeout(180000)])});
+  assert.equal(response.status,200);
+  let buffer="";
+  try{
+    for await(const block of response.body.pipeThrough(new TextDecoderStream())){
+      buffer+=block;
+      const parts=buffer.split("\n\n");
+      buffer=parts.pop();
+      for(const frame of parts){
+        if(!frame.startsWith("data: ")) continue;
+        const e=JSON.parse(frame.slice(6));
+        if(e.event==="connected") owner.connected=e.businessId===owner.b;
+        if(e.event==="order_created"){
+          assert.equal(e.business_id,owner.b);
+          assert(!owner.events.has(e.order_id),"Notifikasi ganda");
+          owner.events.set(e.order_id,performance.now());
+        }
+      }
+    }
+  } catch(err){if(!stop.signal.aborted) throw err;}
+}
+
+async function until(condition){
+  for(let i=0;i<100;i++){
+    if(await condition()) return;
+    await wait(50,{},{signal:stop.signal});
+  }
+  throw Error("Batas tunggu notifikasi terlewati");
+}
+
+const sales=new Map();
+function payload({branch,shift}){
+  return {business_id:branch.b,outlet_id:branch.o,shift_id:shift,idempotency_key:randomUUID(),
+    items:[{product_id:branch.product,qty:1}],payments:[{method:"cash",amount:price,financial_account_id:branch.drawer}]};
+}
+const checkout="/api/pos/checkout";
+async function sell(c,replay=false){
+  const body=payload(c);
+  const start=performance.now();
+  const submit=()=>request(checkout,c.cookie,body,replay?null:"checkout");
+  const results=await Promise.all(replay?[submit(),submit()]:[submit()]);
+  const sale=results[0];
+  assert(sale.order_id && sale.invoice_number && !sales.has(sale.order_id));
+  assert.equal(sale.net_amount,price);
+  if(replay){
+    assert.equal(results[1].order_id,sale.order_id);
+    assert.equal(results.filter(r=>r.idempotent_replay).length,1);
+  }
+  c.branch.sales++;
+  sales.set(sale.order_id,{start,owner:c.branch.owner});
+}
+async function catalog(c,label){
+  const items=await request("/api/pos/catalog?outletId="+c.branch.o,c.cookie,null,label);
+  assert.equal(items.length,catalogSize);
+  assert(items.every(i=>i.sku.startsWith(c.branch.code+"-")));
+  assert(!/"(cost|avg_cost|cost_price|gross_profit|last_purchase_cost|total_cogs)"\s*:/.test(JSON.stringify(items)));
+}
+async function dashboard(owner,label){
+  const data=await request("/api/owner/overview",owner.cookie,null,label);
+  assert(data.kpis && data.active_shifts.length===8);
+  return Number(data.kpis.net_sales);
+}
+
+function percentile(values,p){
+  assert(values.length>0);
+  return Math.ceil([...values].sort((a,b)=>a-b)[Math.ceil(values.length*p/100)-1]);
+}
+async function round(count){
+  const iterations=12;
+  for(const name of ["catalog","checkout","dashboard"]) stats.set(name,[]);
+  const start=performance.now();
+  const workers=clerks.slice(0,count).map(async c=>{
+    for(let j=0;j<iterations;j++){
+      await catalog(c,"catalog");
+      await sell(c);
+    }
+  });
+  const readers=owners.map(async owner=>{
+    for(let j=0;j<iterations;j++) await dashboard(owner,"dashboard");
+  });
+  await Promise.all([...workers,...readers]);
+  const elapsed=(performance.now()-start)/1000;
+  console.log(count,"kasir + 2 pemilik", (count*iterations/elapsed).toFixed(1),"nota/detik");
+  for(const [name,times] of stats) {
+    assert.equal(times.length,iterations*(name==="dashboard"?2:count));
+    console.log(name,times.length,"p50/p95/p99 ms",...[50,95,99].map(p=>percentile(times,p)));
+  }
+}
+
+async function reconcile(){
+  for(const {b,o,product,drawer,sales:n} of branches){
+    const {rows:[r]}=await db.query(`SELECT
+      count(*)::int AS orders,count(distinct invoice_number)::int AS invoices,
+      sum(net_amount)::int AS total,
+      (SELECT qty_on_hand FROM inventory_balances WHERE outlet_id=$1 AND product_id=$2)::int AS stock,
+      (SELECT current_balance FROM financial_accounts WHERE id=$3)::int AS balance,
+      (SELECT sum(gross_profit) FROM order_financial_metrics WHERE outlet_id=$1)::int AS profit
+      FROM orders WHERE outlet_id=$1 AND business_id=$4 AND status='completed'`,[o,product,drawer,b]);
+    assert.deepEqual(r,{orders:n,invoices:n,total:n*price,stock:initial-n,balance:n*price,profit:n*(price-cost)});
+  }
+  const invalid=await db.query(`SELECT count(*)::int AS n FROM orders o WHERE
+    (SELECT count(*) FROM order_payments p WHERE p.order_id=o.id AND p.amount=o.net_amount)<>1 OR
+    (SELECT count(*) FROM journal_entries j WHERE j.reference_id=o.id AND j.reference_type='pos_order')<>1 OR
+    NOT EXISTS (SELECT 1 FROM journal_entries j JOIN journal_lines l ON l.journal_entry_id=j.id
+       WHERE j.reference_id=o.id AND j.reference_type='pos_order'
+       GROUP BY j.id HAVING sum(l.debit)=sum(l.credit) AND sum(l.debit)>0)`);
+  assert.equal(invalid.rows[0].n,0);
+  for(const owner of owners){
+    const n=branches.filter(b=>b.owner===owner).reduce((a,b)=>a+b.sales,0);
+    assert.equal(await dashboard(owner),n*price);
+    await until(()=>owner.events.size>=n);
+    assert.equal(owner.events.size,n);
+  }
+  const ledger = await db.query(readFileSync("db/admin/ledger-review.sql","utf8"));
+  const review = ledger.find(r=>r.command==="SELECT").rows[0];
+  assert.deepEqual(Object.values(review).map(Number), [0,0,0,0,0]);
+  assert.equal(sales.size,349);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM order_payments")).rows[0].n,sales.size);
+  const times=Array.from(sales,([id,{start,owner}])=>owner.events.get(id)-start);
+  assert(times.every(t=>Number.isFinite(t)&&t>=0));
+  console.log("Checkout → SSE p95/max ms",percentile(times,95),percentile(times,100));
+  console.log("Rekonsiliasi lulus",sales.size,"nota,",sales.size*price,"IDR");
+  assert(Math.max(...times)<500,"Target lokal 500 ms terlampaui");
+}
+
+async function exercise(){
+  await seed();
+  for(const owner of owners) subscribe(owner).catch(err=>{console.error(err.message);cancel();});
+  await until(()=>owners.every(o=>o.connected));
+  await until(async()=> (await db.query(
+    "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND usename='lumapos_app' AND state='idle' AND query='LISTEN lumapos_events'"
+  )).rowCount===1);
+  await catalog(clerks[0]);
+  await dashboard(owners[0]);
+  await request("/api/owner/overview",clerks[0].cookie,null,null,403);
+  await request(checkout,clerks[0].cookie,{...payload(clerks[0]),outlet_id:branches[1].o},null,403);
+  await sell(clerks[0],true);
+  for(const count of [1,4,8,16]) await round(count);
+  await reconcile();
+}
+
+try {
+  await start();
+  if(!integration) await exercise();
+} finally {
+  cancel();
+  if(web && web.exitCode===null && !web.signalCode){
+    web.kill();
+    await Promise.race([once(web,"exit"),wait(2500,undefined,{ref:false})]);
+    if(web.exitCode===null) web.kill("SIGKILL");
+  }
+  await db?.end();
+  if(started) cli("pg_ctl",["-D",data,"-m","fast","-w","stop"]);
+  rmSync(dir,{recursive:true,force:true});
+}

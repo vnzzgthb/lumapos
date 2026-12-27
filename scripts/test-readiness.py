@@ -1,0 +1,88 @@
+import gzip
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import readiness as ready
+
+
+class Readiness(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.env = self.root/'.env.local'
+        self.env.touch(mode=0o600)
+        (self.root/'db/admin').mkdir(parents=True)
+        (self.root/'db/admin/readiness.sql').write_text('roles')
+        (self.root/'db/admin/ledger-review.sql').write_text('fixture')
+        self.live = {'AUTH_SECRET':'a'*40, 'PLATFORM_ADMIN_PASSWORD':'b'*22}
+        self.status = {'State':{'Health':{'Status':'healthy'}}}
+        self.stamp = '2026-12-27_0200'
+        self.db,self.uploads,self.sha = ready.daily.names(self.root,self.stamp)
+        self.db.write_bytes(gzip.compress(b'-- PostgreSQL database dump\n-- PostgreSQL database dump complete\n'))
+        with tarfile.open(self.uploads,'w:gz') as tar:
+            folder=tarfile.TarInfo('uploads')
+            folder.type=tarfile.DIRTYPE
+            tar.addfile(folder)
+        self.sha.write_text(ready.daily.manifest_text((self.db,self.uploads)))
+        self.now=time.time()
+
+    def run_check(self,roles='t',ledger='0|0|0|0|9',gb=3):
+        with patch.dict(os.environ, BACKUP_DIR=''), patch('builtins.print') as output, \
+             patch.object(ready,'sql',side_effect=[roles, ledger]), \
+             patch.object(ready.shutil,'disk_usage',return_value=SimpleNamespace(free=gb*1024**3)):
+            try:
+                ready.check(self.root,self.root,self.live,self.status,self.status)
+            finally:
+                self.assertNotIn(self.live['AUTH_SECRET'],str(output.call_args_list))
+                self.assertNotIn(self.live['PLATFORM_ADMIN_PASSWORD'],str(output.call_args_list))
+        return str(output.call_args_list)
+
+    def test_legacy_qris_advisory(self):
+        self.assertIn('TINJAU',self.run_check())
+
+    def test_blocks(self):
+        for args in [dict(roles='f'),dict(ledger='1|0|0|0|0'),dict(ledger='0|1|0|0|0'),dict(ledger=''),dict(gb=1)]:
+            with self.subTest(args=args), self.assertRaises(ready.Halt):
+                self.run_check(**args)
+        for key,value in [('AUTH_SECRET','ganti'+'x'*36),('PLATFORM_ADMIN_PASSWORD','short'),
+                          ('NEXT_PUBLIC_ENABLE_DEMO_PREVIEW','true')]:
+            with patch.dict(self.live,{key:value}),self.assertRaises(ready.Halt):
+                self.run_check()
+        self.env.chmod(0o644)
+        with self.assertRaises(ready.Halt):
+            self.run_check()
+
+    def test_no_fallback_or_missing_manifest(self):
+        partial=ready.daily.names(self.root,'2026-12-27_0300')[2]
+        partial.touch()
+        with self.assertRaises(ready.Halt):
+            self.run_check()
+        partial.unlink()
+        self.sha.unlink()
+        with self.assertRaises(ready.Halt):
+            self.run_check()
+
+    def test_old_future_corrupt(self):
+        for t in [self.now-27*3600,self.now+3600]:
+            os.utime(self.uploads,(t,t))
+            with self.assertRaises(ready.Halt):
+                self.run_check()
+        self.uploads.write_bytes(b'bad')
+        with self.assertRaises(ready.Halt):
+            self.run_check()
+        self.sha.write_text(ready.daily.manifest_text((self.db,self.uploads)))
+        with self.assertRaises(ready.Halt):
+            self.run_check()
+
+
+if __name__ == '__main__':
+    unittest.main()

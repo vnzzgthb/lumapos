@@ -4,7 +4,7 @@ import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 17 + db/admin/{auth-role,runtime-roles}.sql.
+// Only for an ephemeral database initialized with db/init/01 through 18 + db/admin/{auth-role,runtime-roles}.sql.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -23,7 +23,7 @@ function loadTs(name, resolve = require) {
   return exports;
 }
 
-const { dbQuery, getDbPool, withUserDbContext } = loadTs("db/pool");
+const { dbQuery, authQuery, getDbPool, withUserDbContext } = loadTs("db/pool");
 const { hasCurrentAssignment, isUuid, productScope, writeOutlet } = loadTs("api/outletScope");
 const seed = new URL(process.env.DATABASE_URL);
 const app = new URL(process.env.TEST_APP_DATABASE_URL);
@@ -32,6 +32,10 @@ assert.equal(seed.hostname, "127.0.0.1");
 assert.equal(app.host, seed.host);
 assert.equal(app.pathname, seed.pathname);
 assert.notEqual(app.username, seed.username);
+const authUrl = new URL(process.env.AUTH_DATABASE_URL);
+assert.equal(authUrl.host, seed.host);
+assert.equal(authUrl.pathname, seed.pathname);
+assert.equal(authUrl.username, "lumapos_auth");
 
 const id = async (sql, args) => (await dbQuery(sql + " RETURNING id", args)).rows[0].id;
 const person = () => id("INSERT INTO app_users(email,full_name) VALUES ($1,'Test')", [randomUUID()+"@test.invalid"]);
@@ -227,13 +231,14 @@ try {
   assert.equal(receivedTransfer.status,"received");
   assert.deepEqual(await query(owner,"SELECT qty_on_hand::int qty FROM inventory_balances WHERE product_id=$1 ORDER BY qty_on_hand",[pB]),[{qty:1},{qty:4}]);
   check("transfer stok melalui API gudang dan penerimaan pusat");
-  // Use actual product and staff handlers. Only login and subscription limits are simulated.
+  // Use actual product and staff handlers. Only login is simulated. Use the actual auth role for license limits.
   const outletApi = loadTs("api/outletScope");
   const modules = {
     "@/lib/api/outletScope": outletApi,
     "./outletScope": outletApi,
     "@/lib/db/pool": {withUserDbContext,dbQuery},
-    "@/lib/auth/platformAdmin": {checkTenantAccessByBusinessId: async () => ({maxStaff:25,maxOutlets:5})},
+    "@/lib/auth/platformAdmin": loadTs("auth/platformAdmin", name =>
+      name === "@/lib/db/pool" ? {authQuery} : require(name)),
     "@/lib/auth/session": {},
   };
   const resolve = name => modules[name] ?? require(name);
@@ -413,4 +418,5 @@ try {
 } finally {
   await getDbPool().end();
   delete globalThis.__lumaposPgPool;
+  await globalThis.__lumaposAuthPool?.end();
 }

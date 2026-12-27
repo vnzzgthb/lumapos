@@ -16,7 +16,9 @@ export async function GET(request: Request) {
   }
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
-      const [res, uomRes, allowedRes] = await Promise.all([
+      // SQL 04 validates outlet_in_scope and product_at_outlet before building
+      // the catalog. Only enrich those rows, never append from the unit list.
+      const [res, uomRes] = await Promise.all([
         client.query("SELECT public.get_pos_catalog($1, $2) AS catalog", [
           session.businessId,
           outletId,
@@ -36,19 +38,8 @@ export async function GET(request: Request) {
            ORDER BY uc.conversion_factor ASC`,
           [session.businessId]
         ),
-        client.query<{ id: string }>(
-          `SELECT id FROM public.products
-           WHERE business_id = $1
-             AND is_active = TRUE
-             AND (
-               COALESCE(jsonb_array_length(outlet_overrides->'allowed_outlet_ids'), 0) = 0
-               OR (outlet_overrides->'allowed_outlet_ids') ? $2::text
-             )`,
-          [session.businessId, outletId]
-        ),
       ]);
 
-      const allowedIds = new Set(allowedRes.rows.map((r) => r.id));
       const uomByProd = new Map<string, typeof uomRes.rows>();
       for (const row of uomRes.rows) {
         const list = uomByProd.get(row.product_id) ?? [];
@@ -57,12 +48,10 @@ export async function GET(request: Request) {
       }
 
       const catalog = (res.rows[0]?.catalog ?? []) as Record<string, unknown>[];
-      return catalog
-        .filter((item) => allowedIds.has(String(item.id)))
-        .map((item) => ({
-          ...item,
-          uom_conversions: uomByProd.get(String(item.id)) ?? [],
-        }));
+      return catalog.map((item) => ({
+        ...item,
+        uom_conversions: uomByProd.get(String(item.id)) ?? [],
+      }));
     });
     return NextResponse.json({ data });
   } catch (err) {
