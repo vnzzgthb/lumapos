@@ -100,13 +100,13 @@
 }
 
 .cta-pastel-gradient {
-  background: linear-gradient(135deg, #7C5CBF 0%, #9E7BE0 55%, #C8A8E9 100%);
+  background: linear-gradient(135deg, var(--accent-violet), var(--accent-periwinkle));
   color: #ffffff;
   transition: filter 160ms var(--ease-snappy), transform 140ms var(--ease-snappy);
 }
 
 .cta-pastel-gradient:hover {
-  filter: brightness(1.04);
+  filter: brightness(0.96);
 }
 
 .account-card-pastel {
@@ -177,4 +177,49 @@
     color: #111111;
     padding: 3mm;
   }
+}
+
+/* A backdrop filter on a page shell anchors fixed dialogs to the document. */
+[data-performance-mode] > .glass-app-shell {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+[data-performance-mode="lite"] :is(.backdrop-blur-sm, .backdrop-blur-md) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:where(a, button, select, input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-violet) !important;
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html, .scroll-panel {
+    scroll-behavior: smooth;
+  }
+
+  .cart-sheet,
+  .scroll-top-button {
+    animation: cart-enter 240ms var(--ease-silky);
+  }
+}
+
+@keyframes cart-enter {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation: none !important;
+    transition: none !important;
+  }
+  .bento-card-interactive:hover, .scroll-top-button:active { transform: none; }
+}
+
+html:has(.cart-sheet, .pos-dialog) {
+  overflow: hidden;
 }

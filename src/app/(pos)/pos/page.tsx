@@ -46,6 +46,7 @@ import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { useOwnerFilterStore } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { MOTION_SPRINGS, SILKY_EASE, modalVariants } from "@/lib/motion/presets";
+import { useActiveRail } from "@/components/motion/ScrollControls";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
 import { NumericInput } from "@/components/ui/NumericInput";
 import { offlineDb, type OfflineOrderRecord } from "@/lib/offline/dexieDb";
@@ -696,6 +697,7 @@ export default function PosCashierPage() {
       setSelectedTableNumber("");
       setDineInGuestName("");
       setDineInGuestCount(2);
+      setMobileCartOpen(false);
       if (!demoMode && effectiveOutletId && liveShift?.id) {
         void lumaposApi
           .mutatePosOperations({
@@ -798,21 +800,74 @@ export default function PosCashierPage() {
     };
   }, [refreshOfflineCount, invalidatePos]);
 
-  // Tutup modal saat tekan Escape
+  const categoryRef = useActiveRail<HTMLDivElement>(activeCategory, categories.length);
+  const gridRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    gridRef.current?.scrollTo({ top: 0 });
+  }, [activeCategory, searchQuery, effectiveOutletId]);
+
+  useEffect(() => {
+    if (!categories.includes(activeCategory)) setActiveCategory("Semua");
+  }, [categories, activeCategory]);
+
+  useEffect(() => {
+    if (!mobileCartOpen) return;
+    const desktop = window.matchMedia("(min-width: 768px)");
+    const resetSheet = () => {
+      if (desktop.matches) setMobileCartOpen(false);
+    };
+    desktop.addEventListener("change", resetSheet);
+    return () => desktop.removeEventListener("change", resetSheet);
+  }, [mobileCartOpen]);
+
+  const dialog = cameraScanOpen ? "camera" : conflictModalOpen ? "conflict"
+    : payModalOpen || checkoutSuccess ? "payment" : optionPickerProduct ? "options"
+    : memberModalOpen && !demoMode ? "member" : mobileCartOpen ? "cart" : null;
+
+  useEffect(() => {
+    if (!dialog) return;
+    const panel = document.getElementById(`pos-${dialog}`);
+    if (!panel) return;
+    const previous = document.activeElement;
+    const background: HTMLElement[] = [];
+    // Keep keyboard navigation inside the top layer, including nested checkout.
+    for (let node = panel; node.parentElement && !node.hasAttribute("data-performance-mode"); node = node.parentElement) {
+      for (const sibling of Array.from(node.parentElement.children)) {
+        if (sibling instanceof HTMLElement && sibling !== node && !sibling.inert) {
+          sibling.inert = true;
+          background.push(sibling);
+        }
+      }
+    }
+    panel.focus({ preventScroll: true });
+    return () => {
+      for (const element of background) element.inert = false;
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+    };
+  }, [dialog]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key !== "Escape" || e.defaultPrevented || submittingPay) return;
+      if (dialog === "camera") setCameraScanOpen(false);
+      else if (dialog === "conflict") setConflictModalOpen(false);
+      else if (dialog === "payment") {
+        if (checkoutSuccess) setMobileCartOpen(false);
         setPayModalOpen(false);
-        setMemberModalOpen(false);
-        setPromoInputOpen(false);
-        setCameraScanOpen(false);
         setCheckoutSuccess(null);
-      }
+      } else if (dialog === "options") setOptionPickerProduct(null);
+      else if (dialog === "member") {
+        setMemberSearch("");
+        setQuickMemberOpen(false);
+        setMemberModalOpen(false);
+      } else if (promoInputOpen) setPromoInputOpen(false);
+      else if (dialog === "cart") setMobileCartOpen(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [dialog, submittingPay, checkoutSuccess, promoInputOpen]);
 
+  const hasCatalogFilter = Boolean(searchQuery.trim()) || activeCategory !== "Semua";
   const filteredProducts = useMemo(() => {
     return catalogItems.filter((p) => {
       const matchCat = activeCategory === "Semua" || p.category === activeCategory;
@@ -1567,7 +1622,7 @@ export default function PosCashierPage() {
   };
 
   return (
-    <div className="flex flex-1 flex-col md:flex-row min-h-0 md:overflow-hidden">
+    <div className="flex flex-1 flex-col md:flex-row min-h-0 md:min-h-[22rem] md:overflow-hidden">
       {/* LEFT PANE (65%): Katalog Produk & Filter */}
       <section className="flex flex-1 flex-col min-h-0 min-w-0 border-b border-white/60 p-3 sm:p-4 md:border-b-0 md:border-r">
         {!shiftIsOpen && (
@@ -1621,8 +1676,8 @@ export default function PosCashierPage() {
             </p>
           </div>
 
-          <div className="flex flex-1 items-center justify-end gap-2.5 sm:flex-initial">
-            <div className="relative flex-1 sm:w-64 sm:flex-initial">
+          <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+            <div className="relative min-w-[9rem] flex-1 sm:w-64 sm:flex-initial">
               <Search
                 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
                 strokeWidth={1.75}
@@ -1632,7 +1687,9 @@ export default function PosCashierPage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={handleBarcodeEnter}
-                placeholder="Scan barcode (Enter) / cari produk..."
+                aria-label="Cari produk atau pindai barcode"
+                placeholder="Cari produk…"
+                title="Cari produk atau masukkan barcode dan tekan Enter"
                 className="h-10 w-full rounded-full border border-white/90 bg-white/85 pl-10 pr-10 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none"
               />
               <button
@@ -1679,7 +1736,7 @@ export default function PosCashierPage() {
             )}
 
             <span
-              className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold ${
+              className={`inline-flex h-10 items-center gap-1.5 rounded-full px-2.5 min-[360px]:px-3.5 text-xs font-semibold ${
                 isOnline
                   ? "bg-semantic-upBg text-semantic-up"
                   : "bg-semantic-warnBg text-semantic-warn"
@@ -1696,12 +1753,13 @@ export default function PosCashierPage() {
         </div>
 
         {/* Category Filter Pills */}
-        <div className="mb-3 flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div ref={categoryRef} className="scroll-panel mb-3 flex shrink-0 items-center gap-1.5 overflow-x-auto pb-1">
           {categories.map((cat) => {
             const active = activeCategory === cat;
             return (
               <button
                 key={cat}
+                aria-pressed={active}
                 onClick={() => setActiveCategory(cat)}
                 className={`relative shrink-0 rounded-full px-4 py-2 text-xs font-semibold transition ${
                   active ? "text-accent-violet" : "bg-white/75 text-ink-secondary hover:bg-white"
@@ -1728,19 +1786,31 @@ export default function PosCashierPage() {
             ))}
           </div>
         ) : filteredProducts.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center rounded-card border border-dashed border-pastel-lavender/70 bg-white/60 px-6 py-12 text-center">
+          <div className="mb-20 flex flex-1 flex-col items-center justify-center rounded-card border border-dashed border-pastel-lavender/70 bg-white/60 px-6 py-6 text-center md:mb-0 md:overflow-y-auto">
             <Package className="mb-2.5 h-8 w-8 text-accent-violet/60" strokeWidth={1.6} />
             <p className="text-sm font-bold text-ink-primary">
-              {searchQuery.trim() ? "Produk tidak ditemukan" : "Katalog cabang masih kosong"}
+              {hasCatalogFilter ? "Produk tidak ditemukan" : "Katalog cabang masih kosong"}
             </p>
             <p className="mt-1 max-w-xs text-xs text-ink-secondary">
-              {searchQuery.trim()
+              {hasCatalogFilter
                 ? "Coba kata kunci atau kategori lain."
                 : "Tambahkan produk di Dashboard Owner (menu Produk & BOM) agar tampil di layar kasir."}
             </p>
+            {hasCatalogFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setActiveCategory("Semua");
+                }}
+                className="mt-3 rounded-control bg-pastel-lilac px-3 py-2 text-xs font-semibold text-accent-violet"
+              >
+                Tampilkan semua produk
+              </button>
+            )}
           </div>
         ) : (
-          <div className="grid flex-1 grid-cols-2 content-start gap-2.5 overflow-y-auto pb-20 pr-1 sm:grid-cols-3 md:grid-cols-2 md:pb-0 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+          <div ref={gridRef} className="scroll-panel grid flex-1 grid-cols-2 content-start gap-2.5 md:overflow-y-auto pb-[calc(7.5rem+env(safe-area-inset-bottom))] pr-1 sm:grid-cols-3 md:grid-cols-2 md:pb-0 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
             {filteredProducts.map((p) => {
               const hasVariants = (p.variants?.length ?? 0) > 0;
               const effectiveStock = hasVariants
@@ -1853,17 +1923,19 @@ export default function PosCashierPage() {
       </section>
 
       {/* Mobile Sticky Bottom Checkout Bar (< md) */}
-      <div className="fixed inset-x-3 bottom-3 z-30 md:hidden">
+      <div className="fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-30 md:hidden">
         <button
           type="button"
+          aria-expanded={mobileCartOpen}
+          aria-controls="pos-cart"
           onClick={() => setMobileCartOpen(true)}
-          className="cta-pastel-gradient flex h-12 w-full items-center justify-between rounded-2xl px-4 text-xs font-bold shadow-shell"
+          className="cta-pastel-gradient flex min-h-12 w-full items-center justify-between gap-2 rounded-2xl px-3 py-2 text-xs font-bold shadow-shell"
         >
           <span className="inline-flex items-center gap-2">
             <span className="flex h-6 min-w-[24px] items-center justify-center rounded-full bg-white/25 px-1.5 text-[11px] font-bold tabular-nums">
               {items.reduce((sum, i) => sum + i.qty, 0)}
             </span>
-            <span>Lihat Keranjang &amp; Bayar</span>
+            <span>Lihat Keranjang<span className="hidden min-[380px]:inline"> &amp; Bayar</span></span>
           </span>
           <span className="text-sm font-bold tabular-nums">{formatIDR(totals.netAmount)}</span>
         </button>
@@ -1871,30 +1943,35 @@ export default function PosCashierPage() {
 
       {/* RIGHT PANE (35%): Frosted Cart Panel (Slide-up Sheet on Mobile < md) */}
       <aside
+        id="pos-cart"
+        role={mobileCartOpen ? "dialog" : undefined}
+        aria-modal={mobileCartOpen || undefined}
+        aria-label="Keranjang Kasir"
+        tabIndex={-1}
         className={`${
           mobileCartOpen
-            ? "fixed inset-0 z-40 flex bg-white/95 backdrop-blur-md"
+            ? "cart-sheet fixed inset-0 z-40 flex bg-white/95 backdrop-blur-md"
             : "hidden md:flex"
-        } w-full flex-col justify-between p-3.5 sm:p-4 md:static md:z-auto md:w-[305px] md:shrink-0 md:bg-white/55 lg:w-[355px] xl:w-[380px] min-h-0`}
+        } w-full flex-col p-3.5 max-md:pb-[calc(0.875rem+env(safe-area-inset-bottom))] md:p-4 md:static md:z-auto md:w-[305px] md:shrink-0 md:bg-white/55 lg:w-[355px] xl:w-[380px] min-h-0`}
       >
-        <div className="flex flex-col min-h-0 flex-1">
-          {/* Mobile Cart Sheet Header */}
-          <div className="mb-3 flex items-center justify-between border-b border-pastel-lilac pb-2.5 md:hidden">
-            <div>
-              <p className="text-sm font-bold text-ink-primary">Keranjang Kasir</p>
-              <p className="text-[11px] text-ink-secondary tabular-nums">
-                {items.reduce((sum, i) => sum + i.qty, 0)} item • {formatIDR(totals.netAmount)}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMobileCartOpen(false)}
-              className="flex h-9 w-9 items-center justify-center rounded-full border border-pastel-lilac bg-white text-ink-secondary"
-              aria-label="Tutup keranjang"
-            >
-              <X className="h-4 w-4" strokeWidth={2} />
-            </button>
+        {/* Mobile Cart Sheet Header */}
+        <div className="mb-3 flex shrink-0 items-center justify-between border-b border-pastel-lilac pb-2.5 md:hidden">
+          <div>
+            <p className="text-sm font-bold text-ink-primary">Keranjang Kasir</p>
+            <p className="text-[11px] text-ink-secondary tabular-nums">
+              {items.reduce((sum, i) => sum + i.qty, 0)} item • {formatIDR(totals.netAmount)}
+            </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setMobileCartOpen(false)}
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-pastel-lilac bg-white text-ink-secondary"
+            aria-label="Tutup keranjang"
+          >
+            <X className="h-4 w-4" strokeWidth={2} />
+          </button>
+        </div>
+        <div className="scroll-panel flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [&>*]:shrink-0">
           {/* Segmented Order Type Control */}
           <div
             className="mb-3 grid rounded-control border border-pastel-lilac bg-white/75 p-1"
@@ -1905,6 +1982,7 @@ export default function PosCashierPage() {
               return (
                 <button
                   key={t.id}
+                  aria-pressed={active}
                   onClick={() => setOrderType(t.id)}
                   className={`relative rounded-lg py-2 text-xs font-semibold transition ${
                     active ? "text-accent-violet" : "text-ink-secondary"
@@ -2005,7 +2083,7 @@ export default function PosCashierPage() {
           </button>
 
           {/* Cart Items List */}
-          <div className="flex-1 space-y-2.5 overflow-y-auto pr-1 min-h-[220px]">
+          <div className="grow space-y-2.5 pr-1">
             <AnimatePresence initial={false}>
               {items.length === 0 ? (
                 <motion.div
@@ -2016,7 +2094,7 @@ export default function PosCashierPage() {
                   <Package className="mb-2 h-8 w-8 text-pastel-lavender" strokeWidth={1.5} />
                   <p className="text-xs font-semibold text-ink-primary">Keranjang Masih Kosong</p>
                   <p className="mt-1 text-[11px] text-ink-muted">
-                    Pilih produk di sebelah kiri atau pindai barcode untuk memulai.
+                    Pilih produk di katalog atau pindai barcode untuk memulai.
                   </p>
                 </motion.div>
               ) : (
@@ -2032,7 +2110,7 @@ export default function PosCashierPage() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-semibold text-ink-primary">{item.name}</p>
+                        <p className="break-words text-xs font-semibold text-ink-primary">{item.name}</p>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                           <p className="text-xs font-bold text-accent-violet tabular-nums">
                             {formatIDR(
@@ -2086,6 +2164,7 @@ export default function PosCashierPage() {
                       <div className="flex items-center gap-1.5">
                         <motion.button
                           whileTap={{ scale: 0.92 }}
+                          aria-label={`Kurangi ${item.name}`}
                           onClick={() => handleDecreaseItem(item)}
                           className="flex h-8 w-8 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60"
                         >
@@ -2096,6 +2175,7 @@ export default function PosCashierPage() {
                         </span>
                         <motion.button
                           whileTap={{ scale: 0.92 }}
+                          aria-label={`Tambah ${item.name}`}
                           onClick={() => updateQty(item.id, 1)}
                           className="flex h-8 w-8 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60"
                         >
@@ -2123,11 +2203,8 @@ export default function PosCashierPage() {
               )}
             </AnimatePresence>
           </div>
-        </div>
 
-        {/* Summary & CTA Bottom */}
-        <div className="mt-4 border-t border-white/80 pt-4">
-          <div className="mb-3 grid grid-cols-2 gap-2">
+          <div className="mt-3 mb-3 grid grid-cols-2 gap-2">
             <button
               onClick={() => {
                 if (voucherCode) {
@@ -2263,10 +2340,13 @@ export default function PosCashierPage() {
                 <span className="tabular-nums">{formatIDR(totals.roundingAmount)}</span>
               </div>
             )}
-            <div className="flex items-center justify-between border-t border-pastel-lilac pt-2.5 text-base font-bold text-ink-primary">
-              <span>Total Bayar</span>
-              <AnimatedNumber value={totals.netAmount} />
-            </div>
+          </div>
+        </div>
+
+        <div className="mt-2 shrink-0 border-t border-pastel-lilac pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 text-base font-bold text-ink-primary">
+            <span>Total Bayar</span>
+            <AnimatedNumber value={totals.netAmount} />
           </div>
 
           {voucherIneligibleReason && (
@@ -2300,14 +2380,19 @@ export default function PosCashierPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+            id="pos-member"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pilih pelanggan"
+            tabIndex={-1}
+            className="pos-dialog fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
           >
             <motion.div
               variants={modalVariants}
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="glass-app-shell w-full max-w-md space-y-3 p-6"
+              className="glass-app-shell max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain w-full max-w-md space-y-3 p-6"
             >
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-bold text-ink-primary">Pilih Member / Pelanggan</h2>
@@ -2324,6 +2409,7 @@ export default function PosCashierPage() {
                     <span>{quickMemberOpen ? "Tutup Form" : "Member Baru"}</span>
                   </button>
                   <button
+                    aria-label="Tutup pilihan pelanggan"
                     onClick={() => {
                       setMemberSearch("");
                       setQuickMemberOpen(false);
@@ -2451,14 +2537,19 @@ export default function PosCashierPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+            id="pos-options"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pilihan produk"
+            tabIndex={-1}
+            className="pos-dialog fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
           >
             <motion.div
               variants={modalVariants}
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="glass-app-shell w-full max-w-md space-y-3.5 p-6"
+              className="glass-app-shell max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain w-full max-w-md space-y-3.5 p-6"
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -2474,6 +2565,7 @@ export default function PosCashierPage() {
                 </div>
                 <button
                   type="button"
+                  aria-label="Tutup pilihan produk"
                   onClick={() => setOptionPickerProduct(null)}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
@@ -2601,7 +2693,12 @@ export default function PosCashierPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
+            id="pos-payment"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pembayaran"
+            tabIndex={-1}
+            className="pos-dialog fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
           >
             <motion.div
               variants={modalVariants}
@@ -2668,6 +2765,7 @@ export default function PosCashierPage() {
                     </button>
                     <button
                       onClick={() => {
+                        setMobileCartOpen(false);
                         setCheckoutSuccess(null);
                         setPayModalOpen(false);
                       }}
@@ -2705,6 +2803,8 @@ export default function PosCashierPage() {
                       </p>
                     </div>
                     <button
+                      aria-label="Tutup pembayaran"
+                      disabled={submittingPay}
                       onClick={() => setPayModalOpen(false)}
                       className="flex h-9 w-9 items-center justify-center rounded-full bg-white/80 text-ink-secondary hover:text-ink-primary"
                     >
@@ -3139,7 +3239,12 @@ export default function PosCashierPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/40 p-4 backdrop-blur-sm"
+            id="pos-conflict"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Antrean offline"
+            tabIndex={-1}
+            className="pos-dialog fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/40 p-4 backdrop-blur-sm"
             onClick={() => setConflictModalOpen(false)}
           >
             <motion.div
@@ -3148,7 +3253,7 @@ export default function PosCashierPage() {
               animate="visible"
               exit="exit"
               onClick={(e) => e.stopPropagation()}
-              className="glass-card w-full max-w-md rounded-card p-5"
+              className="glass-app-shell max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain w-full max-w-md rounded-card p-5"
             >
               <div className="mb-3 flex items-center justify-between">
                 <div>
@@ -3161,6 +3266,7 @@ export default function PosCashierPage() {
                 </div>
                 <button
                   type="button"
+                  aria-label="Tutup antrean offline"
                   onClick={() => setConflictModalOpen(false)}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
@@ -3233,7 +3339,12 @@ export default function PosCashierPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/40 p-4 backdrop-blur-sm"
+            id="pos-camera"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pindai barcode"
+            tabIndex={-1}
+            className="pos-dialog fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/40 p-4 backdrop-blur-sm"
             onClick={() => setCameraScanOpen(false)}
           >
             <motion.div
@@ -3242,7 +3353,7 @@ export default function PosCashierPage() {
               animate="visible"
               exit="exit"
               onClick={(e) => e.stopPropagation()}
-              className="glass-card w-full max-w-sm rounded-card p-5"
+              className="glass-app-shell max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain w-full max-w-sm rounded-card p-5"
             >
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -3258,6 +3369,7 @@ export default function PosCashierPage() {
                 </div>
                 <button
                   type="button"
+                  aria-label="Tutup kamera"
                   onClick={() => setCameraScanOpen(false)}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary hover:text-ink-primary"
                 >

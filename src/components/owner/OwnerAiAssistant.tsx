@@ -118,7 +118,7 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
         { id: `a-${Date.now()}`, role: "assistant", content: json.data!.reply },
       ]);
       setTimeout(() => {
-        scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+        scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
       }, 60);
     } catch (err) {
       setMessages((prev) => [
@@ -149,11 +149,12 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        aria-label="Buka Asisten Audit AI"
-        className="cta-pastel-gradient fixed bottom-5 right-5 z-40 inline-flex h-12 items-center gap-2 rounded-full px-4 text-xs font-bold shadow-shell transition hover:brightness-105"
+        aria-expanded={open}
+        aria-label={open ? "Tutup Asisten Audit AI" : "Buka Asisten Audit AI"}
+        className="cta-pastel-gradient fixed bottom-5 right-5 z-30 inline-flex h-12 items-center justify-center gap-2 rounded-full w-12 sm:w-auto sm:px-4 text-xs font-bold shadow-shell transition hover:brightness-105"
       >
         <Sparkles className="h-4 w-4" strokeWidth={2} />
-        <span>Asisten AI</span>
+        <span className="hidden sm:inline">Asisten AI</span>
       </button>
 
       <AnimatePresence>
@@ -163,7 +164,7 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="glass-app-shell fixed bottom-20 right-4 z-50 flex h-[520px] w-[calc(100vw-2rem)] max-w-sm flex-col overflow-hidden border border-pastel-lavender/80 shadow-shell sm:right-5"
+            className="glass-app-shell fixed bottom-20 right-4 z-50 flex h-[520px] max-h-[calc(100dvh-6rem)] w-[calc(100vw-2rem)] max-w-sm flex-col overflow-hidden border border-pastel-lavender/80 shadow-shell sm:right-5"
           >
             {/* Header */}
             <div className="flex items-center justify-between border-b border-white/70 bg-white/75 px-4 py-3">
@@ -237,7 +238,7 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
             </div>
 
             {/* Messages */}
-            <div ref={scrollRef} className="flex-1 space-y-2.5 overflow-y-auto p-3.5">
+            <div ref={scrollRef} className="scroll-panel flex-1 space-y-2.5 overflow-y-auto overscroll-contain p-3.5">
               {messages.map((m) => (
                 <div
                   key={m.id}

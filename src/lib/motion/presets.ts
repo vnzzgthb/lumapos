@@ -11,16 +11,16 @@ export const bentoContainerVariants = {
   hidden: { opacity: 1 },
   visible: {
     opacity: 1,
-    transition: { staggerChildren: 0, delayChildren: 0 },
+    transition: { staggerChildren: 0.04 },
   },
 };
 
 export const bentoCardVariants = {
-  hidden: { opacity: 0.92, y: 4 },
+  hidden: { opacity: 0.72, y: 10 },
   visible: {
     opacity: 1,
     y: 0,
-    transition: { duration: 0.12, ease: SILKY_EASE },
+    transition: { duration: 0.34, ease: SILKY_EASE },
   },
 };
 

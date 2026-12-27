@@ -1,5 +1,6 @@
 'use client';
 
+import { useReducedMotion } from "framer-motion";
 import {
   AreaChart,
   Area,
@@ -23,6 +24,7 @@ interface SplineProps {
 }
 
 export function PastelSplineChart({ data, metric }: SplineProps) {
+  const reduced = useReducedMotion();
   return (
     <div className="h-[220px] w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -49,6 +51,7 @@ export function PastelSplineChart({ data, metric }: SplineProps) {
             tick={{ fill: "#9B96B3", fontSize: 11 }}
           />
           <Tooltip
+            isAnimationActive={!reduced}
             content={({ active, payload, label }) => {
               if (!active || !payload?.length) return null;
               return (
@@ -62,6 +65,7 @@ export function PastelSplineChart({ data, metric }: SplineProps) {
             }}
           />
           <Area
+            isAnimationActive={!reduced}
             type="monotone"
             dataKey={metric}
             stroke="#7C5CBF"
@@ -82,12 +86,14 @@ interface DonutProps {
 }
 
 export function PastelDonutChart({ data, total }: DonutProps) {
+  const reduced = useReducedMotion();
   return (
     <div className="flex flex-col items-center gap-4 sm:flex-row">
       <div className="relative h-[176px] w-[176px] shrink-0">
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
             <Pie
+              isAnimationActive={!reduced}
               data={data}
               dataKey="amount"
               nameKey="name"
@@ -137,6 +143,7 @@ interface CashFlowProps {
 }
 
 export function PastelCashFlowBars({ data }: CashFlowProps) {
+  const reduced = useReducedMotion();
   return (
     <div className="h-[184px] w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -157,6 +164,7 @@ export function PastelCashFlowBars({ data }: CashFlowProps) {
           />
           <ReferenceLine y={0} stroke="#E4DCEF" />
           <Tooltip
+            isAnimationActive={!reduced}
             content={({ active, payload, label }) => {
               if (!active || !payload?.length) return null;
               return (
@@ -172,8 +180,8 @@ export function PastelCashFlowBars({ data }: CashFlowProps) {
               );
             }}
           />
-          <Bar dataKey="inflow" fill="#9E7BE0" radius={[6, 6, 0, 0]} maxBarSize={14} />
-          <Bar dataKey="outflow" fill="#F6BCBA" radius={[0, 0, 6, 6]} maxBarSize={14} />
+          <Bar animationDuration={380} isAnimationActive={!reduced} dataKey="inflow" fill="#9E7BE0" radius={[6, 6, 0, 0]} maxBarSize={14} />
+          <Bar animationDuration={380} isAnimationActive={!reduced} dataKey="outflow" fill="#F6BCBA" radius={[0, 0, 6, 6]} maxBarSize={14} />
         </BarChart>
       </ResponsiveContainer>
     </div>

@@ -34,7 +34,7 @@ const FONT_VARS = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="id" style={FONT_VARS}>
+    <html lang="id" data-scroll-behavior="smooth" style={FONT_VARS}>
       <body className="aurora-pastel-canvas min-h-screen font-sans text-ink-primary antialiased">
         <AppProviders>{children}</AppProviders>
       </body>

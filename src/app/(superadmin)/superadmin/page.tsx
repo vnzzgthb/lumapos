@@ -765,7 +765,7 @@ export default function SuperAdminPage() {
                 initial="hidden"
                 animate="visible"
                 exit="exit"
-                className="glass-app-shell w-full max-w-sm space-y-4 p-6"
+                className="glass-app-shell max-h-[calc(100dvh-2rem)] w-full max-w-sm space-y-4 overflow-y-auto overscroll-contain p-6"
               >
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-ink-primary">

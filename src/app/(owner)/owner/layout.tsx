@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from "react";
+import { BackToTop, useActiveRail } from "@/components/motion/ScrollControls";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -120,6 +121,14 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
   const visibleNavItems = isWarehouseStaff
     ? OWNER_NAV_ITEMS.filter((i) => i.href === "/owner/inventory" || i.href === "/owner/purchases")
     : OWNER_NAV_ITEMS;
+
+  const navRef = useActiveRail(pathname, calendarReady ? visibleNavItems.length : 0);
+  const query = quickSearch.trim().toLowerCase();
+  const matches = query
+    ? visibleNavItems.filter((item) =>
+        [item.label, item.title, item.subtitle].some((text) => text.toLowerCase().includes(query))
+      ).slice(0, 6)
+    : [];
 
   const staffQuery = useQuery({
     queryKey: ["owner-staff", "directory", me?.businessId, me?.userId, me?.role, me?.outletId],
@@ -243,7 +252,8 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.96 }}
             transition={MOTION_SPRINGS.toast}
-            className={`fixed right-5 top-5 z-50 flex max-w-sm items-start gap-3 rounded-2xl border bg-white/95 p-4 shadow-shell backdrop-blur-md ${
+            role="status"
+            className={`fixed inset-x-3 bottom-20 z-40 mx-auto flex max-w-sm items-start gap-3 rounded-2xl border bg-white p-4 shadow-shell sm:inset-x-auto sm:right-5 ${
               liveToast.tone === "danger"
                 ? "border-semantic-down/40"
                 : liveToast.tone === "warn"
@@ -276,7 +286,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
             <button
               onClick={() => setLiveToast(null)}
               aria-label="Tutup notifikasi"
-              className="text-ink-muted hover:text-ink-primary"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-pastel-lilac"
             >
               <X className="h-4 w-4" strokeWidth={1.75} />
             </button>
@@ -284,8 +294,8 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
         )}
       </AnimatePresence>
 
-      <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-3rem)] max-w-[1320px] flex-col overflow-hidden md:flex-row">
-        <aside className="flex w-full flex-col justify-between border-b border-white/70 bg-white/45 p-3 md:w-[196px] lg:w-[210px] md:shrink-0 md:border-b-0 md:border-r md:p-3.5">
+      <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-3rem)] max-w-[1320px] flex-col overflow-clip md:flex-row">
+        <aside className="scroll-panel md:sticky md:top-5 md:self-start md:max-h-[calc(100dvh-2.5rem)] md:overflow-y-auto md:overscroll-contain flex w-full flex-col justify-between border-b border-white/70 bg-white/45 p-3 md:w-[196px] lg:w-[210px] md:shrink-0 md:border-b-0 md:border-r md:p-3.5">
           <div>
             <div className="mb-3 flex items-center justify-between gap-2 px-1 md:mb-4 md:px-2">
               <Link href="/owner" className="flex items-center gap-2">
@@ -305,7 +315,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
               )}
             </div>
 
-            <nav className="flex gap-1 overflow-x-auto pb-1.5 md:flex-col md:overflow-visible md:pb-0">
+            <nav ref={navRef} aria-label="Menu pengelola" className="scroll-panel flex gap-1 overflow-x-auto pb-1.5 md:flex-col md:overflow-visible md:pb-0">
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive =
@@ -317,6 +327,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                   <Link
                     key={item.label}
                     href={item.href}
+                    aria-current={isActive ? "page" : undefined}
                     className={`relative flex shrink-0 items-center justify-between gap-2 rounded-control px-3 py-2 text-[13px] font-medium transition-colors ${
                       isActive
                         ? "text-accent-violet"
@@ -416,8 +427,8 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
               <p className="text-[11px] text-ink-secondary">{activeMeta.subtitle}</p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative flex items-center">
+            <div className="flex min-w-0 w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="relative flex w-full items-center sm:w-auto">
                 <Search
                   className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-muted"
                   strokeWidth={1.75}
@@ -431,75 +442,53 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                       setQuickSearch("");
                       return;
                     }
-                    if (e.key === "Enter" && quickSearch.trim()) {
-                      const q = quickSearch.trim().toLowerCase();
-                      const match = OWNER_NAV_ITEMS.find(
-                        (item) =>
-                          item.label.toLowerCase().includes(q) ||
-                          item.title.toLowerCase().includes(q) ||
-                          item.subtitle.toLowerCase().includes(q)
-                      );
+                    if (e.key === "Enter" && matches[0]) {
                       setQuickSearch("");
-                      router.push(match ? match.href : "/owner/products");
+                      router.push(matches[0].href);
                     }
                   }}
                   placeholder="Cari menu, fitur..."
-                  className="h-10 w-44 rounded-full border border-white/90 bg-white/80 pl-10 pr-4 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none sm:w-52"
+                  aria-label="Cari menu atau fitur"
+                  className="h-10 w-full rounded-full border border-white/90 bg-white/80 pl-10 pr-4 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none sm:w-52"
                 />
                 {quickSearch.trim().length > 0 && (
-                  <div className="absolute left-0 top-12 z-40 w-64 rounded-2xl border border-pastel-lavender bg-white/95 p-1.5 shadow-shell backdrop-blur-md">
-                    {OWNER_NAV_ITEMS.filter((item) => {
-                      const q = quickSearch.trim().toLowerCase();
+                  <div className="absolute left-0 top-12 z-40 max-h-[50dvh] w-full overflow-y-auto overscroll-contain rounded-2xl border border-pastel-lavender bg-white/95 sm:w-64 p-1.5 shadow-shell backdrop-blur-md">
+                    {matches.map((item) => {
+                      const Icon = item.icon;
                       return (
-                        item.label.toLowerCase().includes(q) ||
-                        item.title.toLowerCase().includes(q) ||
-                        item.subtitle.toLowerCase().includes(q)
+                        <button
+                          key={item.href}
+                          type="button"
+                          onClick={() => {
+                            setQuickSearch("");
+                            router.push(item.href);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition hover:bg-pastel-lilac/60"
+                        >
+                          <Icon className="h-4 w-4 shrink-0 text-accent-violet" strokeWidth={1.75} />
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-ink-primary">{item.label}</p>
+                            <p className="truncate text-[10px] text-ink-muted">{item.title}</p>
+                          </div>
+                        </button>
                       );
-                    })
-                      .slice(0, 6)
-                      .map((item) => {
-                        const Icon = item.icon;
-                        return (
-                          <button
-                            key={item.href}
-                            type="button"
-                            onClick={() => {
-                              setQuickSearch("");
-                              router.push(item.href);
-                            }}
-                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition hover:bg-pastel-lilac/60"
-                          >
-                            <Icon className="h-4 w-4 shrink-0 text-accent-violet" strokeWidth={1.75} />
-                            <div className="min-w-0">
-                              <p className="truncate font-bold text-ink-primary">{item.label}</p>
-                              <p className="truncate text-[10px] text-ink-muted">{item.title}</p>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    {OWNER_NAV_ITEMS.filter((item) => {
-                      const q = quickSearch.trim().toLowerCase();
-                      return (
-                        item.label.toLowerCase().includes(q) ||
-                        item.title.toLowerCase().includes(q) ||
-                        item.subtitle.toLowerCase().includes(q)
-                      );
-                    }).length === 0 && (
+                    })}
+                    {matches.length === 0 && (
                       <p className="px-3 py-2 text-[11px] text-ink-muted">
-                        Menu tidak ditemukan. Tekan Enter untuk ke Produk &amp; BOM.
+                        Menu tidak ditemukan.
                       </p>
                     )}
                   </div>
                 )}
               </div>
 
-              <div className="relative flex h-10 items-center rounded-full border border-white/90 bg-white/80 px-3 text-xs font-medium text-ink-primary transition hover:border-pastel-lavender">
-                <Store className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent-violet" strokeWidth={1.75} />
+              <div className="relative flex h-10 min-w-0 flex-1 items-center rounded-full sm:max-w-56 sm:flex-initial border border-white/90 bg-white/80 px-3 text-xs font-medium text-ink-primary transition hover:border-pastel-lavender">
+                <Store className="hidden min-[360px]:block mr-1.5 h-3.5 w-3.5 shrink-0 text-accent-violet" strokeWidth={1.75} />
                 <select
                   aria-label="Filter Cabang"
                   value={selectedOutletId}
                   onChange={(e) => setSelectedOutletId(e.target.value)}
-                  className="bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none"
+                  className="min-w-0 w-full bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none"
                 >
                   <option value="">Semua Cabang ({outletCount})</option>
                   {outletList.map((o) => (
@@ -512,6 +501,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
 
               <button
                 type="button"
+                aria-pressed={performanceMode === "lite"}
                 onClick={() =>
                   setPerformanceMode(performanceMode === "full" ? "lite" : "full")
                 }
@@ -545,22 +535,22 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                 )}
               </Link>
 
-              <div className="relative w-full sm:w-auto">
+              <div className="relative w-auto">
                 <button
                   type="button"
                   aria-expanded={dateOpen}
                   onClick={() => setDateOpen((v) => !v)}
-                  className="flex h-10 items-center gap-2 rounded-full border border-white/90 bg-white/80 px-3.5 text-xs font-medium text-ink-primary transition hover:border-pastel-lavender"
+                  className="flex h-10 items-center gap-1.5 rounded-full border border-white/90 bg-white/80 px-2 text-[11px] sm:text-xs font-medium text-ink-primary transition hover:border-pastel-lavender"
                 >
                   <Calendar className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
                   <span className="tabular-nums">
                     {demoMode ? "Desember 2026" : `${startDate} s/d ${endDate}`}
                   </span>
-                  <ChevronDown className="h-3.5 w-3.5 text-ink-muted" strokeWidth={1.75} />
+                  <ChevronDown className="hidden min-[360px]:block h-3.5 w-3.5 text-ink-muted" strokeWidth={1.75} />
                 </button>
 
                 {dateOpen && (
-                  <div className="absolute left-0 top-12 z-40 w-72 max-w-full space-y-3 sm:left-auto sm:right-0 sm:max-w-none rounded-2xl border border-pastel-lilac bg-white/95 p-4 shadow-shell backdrop-blur-md">
+                  <div className="absolute left-0 top-12 z-40 w-72 max-w-[calc(100vw-3.75rem)] space-y-3 xl:left-auto xl:right-0 rounded-2xl border border-pastel-lilac bg-white/95 p-4 shadow-shell backdrop-blur-md">
                     <div className="flex gap-1.5">
                       <button
                         type="button"
@@ -595,7 +585,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                         </span>
                       </label>
                     )}
-                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="grid gap-2 min-[360px]:grid-cols-2 text-[11px]">
                       <div>
                         <label className="mb-1 block font-semibold text-ink-secondary">Mulai</label>
                         <input
@@ -606,7 +596,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                             if (!nextStart) return;
                             setDateRange(nextStart, nextStart > endDate ? nextStart : endDate);
                           }}
-                          className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2 text-xs tabular-nums"
+                          className="h-9 min-w-0 w-full rounded-control border border-pastel-lilac bg-white px-2 text-xs tabular-nums"
                         />
                       </div>
                       <div>
@@ -619,7 +609,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                             if (!nextEnd) return;
                             setDateRange(nextEnd < startDate ? nextEnd : startDate, nextEnd);
                           }}
-                          className="h-9 w-full rounded-control border border-pastel-lilac bg-white px-2 text-xs tabular-nums"
+                          className="h-9 min-w-0 w-full rounded-control border border-pastel-lilac bg-white px-2 text-xs tabular-nums"
                         />
                       </div>
                     </div>
@@ -660,9 +650,10 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
             </div>
           )}
 
-          <main className="flex-1 p-3.5 sm:p-4">{children}</main>
+          <main className="flex-1 px-3.5 pt-3.5 pb-20 sm:px-4 sm:pt-4">{children}</main>
         </div>
       </div>
+      <BackToTop className="bottom-5 left-5 md:hidden" />
       {!isWarehouseStaff && <OwnerAiAssistant demoMode={demoMode} />}
     </div>
   );
