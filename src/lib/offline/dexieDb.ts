@@ -11,6 +11,9 @@ export interface OfflineOrderRecord {
   net_amount: number;
   sync_status: "pending" | "syncing" | "synced" | "conflict";
   retry_count: number;
+  verify_only?: boolean;
+  last_error?: string;
+  server_invoice?: string;
   local_created_at: string;
 }
 

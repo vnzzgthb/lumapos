@@ -40,7 +40,7 @@ test("Antrean FIFO hanya memulihkan dan mengirim pesanan sesuai penugasan", asyn
     row("e", { business_id: "other", sync_status: "syncing" })];
   const rows = [row("b"), row("a", { sync_status: "syncing" }), ...structuredClone(outside)];
   const sent = [];
-  const api = fixture(rows, async (p) => sent.push(p.idempotency_key));
+  const api = fixture(rows, async (p) => { sent.push(p.idempotency_key); return { order_id: p.idempotency_key, invoice_number: "INV" }; });
   assert.equal((await api.getOfflineQueueCounts(null)).pending, 0);
   assert.equal((await api.syncOfflineOrdersQueue(scope)).synced, 2);
   assert.deepEqual(sent, ["a", "b"]);
@@ -51,7 +51,7 @@ test("Daftar, hapus dan coba ulang konflik tetap di cabang dan kasir aktif", asy
   const rows = [row("a"), row("b", { outlet_id: "B" }), row("c", { cashier_id: "two" })];
   rows.forEach((r) => { r.sync_status = "conflict"; });
   const sent = [];
-  const api = fixture(rows, async (p) => sent.push(p.idempotency_key));
+  const api = fixture(rows, async (p) => { sent.push(p.idempotency_key); return { order_id: p.idempotency_key, invoice_number: "INV" }; });
   assert.deepEqual((await api.listConflictOfflineOrders(scope)).map(r => r.idempotency_key), ["a"]);
   await api.dismissConflictOfflineOrder(scope, "b");
   await api.dismissConflictOfflineOrder(scope, "c");
@@ -76,4 +76,54 @@ test("Tutup shift hanya menunggu transaksi lokal shift, usaha, cabang dan kasir 
   assert.deepEqual(await api.getOfflineQueueCounts(scope, "now"), { pending: 2, conflicts: 1 });
   for (const order of rows.slice(0, 3)) order.sync_status = "synced";
   assert.deepEqual(await api.getOfflineQueueCounts(scope, "now"), { pending: 0, conflicts: 0 });
+});
+
+test("Gangguan sementara tidak menghabiskan jatah konflik dan menjaga FIFO", async () => {
+  for (const status of [401, 423, 429, 502, 503]) {
+    const rows = [row("a", {retry_count: 2}), row("b")];
+    const calls = [];
+    const api = fixture(rows, async (p) => {
+      calls.push(p.idempotency_key);
+      throw Object.assign(new Error("transient"), { status });
+    });
+    const result = await api.syncOfflineOrdersQueue(scope);
+    assert.deepEqual(calls, ["a"]);
+    assert.equal(result.remaining, 2);
+    assert.equal(rows[0].retry_count, 2);
+  }
+});
+
+test("Tanpa bukti nota server, antrean tidak boleh dianggap terkirim", async () => {
+  const rows = [row("a")];
+  const api = fixture(rows, async () => null);
+  const result = await api.syncOfflineOrdersQueue(scope);
+  assert.equal(result.synced, 0);
+  assert.equal(rows[0].sync_status, "pending");
+});
+
+test("Data penolakan tersimpan, coba ulang memakai kunci dan nominal yang sama", async () => {
+  const rows = [row("a", { net_amount: 5000, shift_id: "shift", payload: {items: [1]} })];
+  let attempt = 0;
+  const api = fixture(rows, async (p) => {
+    assert.equal(p.idempotency_key, "a");
+    assert.equal(p.offline_check.net_amount, 5000);
+    assert.equal(p.offline_check.cashier_id, "one");
+    if (!attempt++) throw Object.assign(new Error("Harga berubah"), { status: 400 });
+    return {invoice_number:"INV-A", order_id:"order-a"};
+  });
+  assert.equal((await api.syncOfflineOrdersQueue(scope)).conflicts, 1);
+  assert.equal(rows[0].last_error,"Harga berubah");
+  assert.equal((await api.retryConflictOfflineOrders(scope)).synced, 1);
+  assert.equal(rows[0].server_invoice,"INV-A");
+  assert.deepEqual(rows[0].payload, {});
+});
+
+test("Kirim serentak hanya menghasilkan satu checkout", async () => {
+  const calls = [];
+  const api = fixture([row("a")], async (p) => {
+    calls.push(p.idempotency_key);
+    return {invoice_number:"INV-A", order_id:"order-a"};
+  });
+  await Promise.all([api.syncOfflineOrdersQueue(scope), api.syncOfflineOrdersQueue(scope)]);
+  assert.deepEqual(calls, ["a"]);
 });

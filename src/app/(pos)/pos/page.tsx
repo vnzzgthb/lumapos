@@ -3,6 +3,7 @@
 import { useBankAccount, useQrisAccount } from "@/hooks/useQrisAccount";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { liveQuery } from "dexie";
 import Decimal from "decimal.js";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
@@ -52,6 +53,8 @@ import { NumericInput } from "@/components/ui/NumericInput";
 import { offlineDb, type OfflineOrderRecord } from "@/lib/offline/dexieDb";
 import {
   dismissConflictOfflineOrder,
+  emitOfflineSyncUpdate,
+  isTransportFailure,
   getOfflineQueueCounts,
   listConflictOfflineOrders,
   OFFLINE_SYNC_EVENT,
@@ -229,6 +232,8 @@ export default function PosCashierPage() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState("Semua");
+  const [storageError, setStorageError] = useState(false);
+  const uncertainPayment = useRef<{ key: string; request: string } | null>(null);
   const [isOnline, setIsOnline] = useState(true);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
   const [conflictOfflineCount, setConflictOfflineCount] = useState(0);
@@ -272,6 +277,8 @@ export default function PosCashierPage() {
   const [promoError, setPromoError] = useState<string | null>(null);
   const [checkoutSuccess, setCheckoutSuccess] = useState<{
     invoice: string;
+    localKey?: string;
+    verificationOnly?: boolean;
     publicToken?: string;
     change: number;
     paid: number;
@@ -737,9 +744,27 @@ export default function PosCashierPage() {
     return { businessId: me.businessId, outletId: effectiveOutletId, userId: me.userId };
   }, [demoMode, me?.businessId, me?.userId, effectiveOutletId]);
 
+  const localKey = checkoutSuccess?.localKey;
+  useEffect(() => {
+    if (!localKey || !offlineScope) return;
+    const subscription = liveQuery(() => offlineDb.offlineOrders.get(localKey)).subscribe({
+      next(row) {
+        if (!row?.server_invoice || row.sync_status !== "synced" ||
+          row.business_id !== offlineScope.businessId || row.outlet_id !== offlineScope.outletId ||
+          row.cashier_id !== offlineScope.userId) return;
+        setCheckoutSuccess((prev) => prev?.localKey === localKey
+          ? { ...prev, invoice: row.server_invoice!, offline: false, localKey: undefined }
+          : prev);
+      },
+      error() { setStorageError(true); },
+    });
+    return () => subscription.unsubscribe();
+  }, [localKey, offlineScope]);
+
   const refreshOfflineCount = useCallback(async () => {
     try {
       const counts = await getOfflineQueueCounts(offlineScope);
+      setStorageError(false);
       setPendingOfflineCount(counts.pending);
       setConflictOfflineCount(counts.conflicts);
       if (counts.conflicts > 0) {
@@ -749,7 +774,7 @@ export default function PosCashierPage() {
         setConflictRecords([]);
       }
     } catch {
-      // Abaikan jika IndexedDB tidak tersedia
+      setStorageError(true);
     }
   }, [offlineScope]);
 
@@ -772,6 +797,8 @@ export default function PosCashierPage() {
       if (res.synced > 0) {
         invalidatePos();
       }
+    } catch {
+      setStorageError(true);
     } finally {
       setSyncingOffline(false);
     }
@@ -790,10 +817,15 @@ export default function PosCashierPage() {
       void refreshOfflineCount();
       invalidatePos();
     };
+    const onOtherTab = (event: StorageEvent) => {
+      if (event.key === OFFLINE_SYNC_EVENT) onSyncUpdated();
+    };
+    window.addEventListener("storage", onOtherTab);
     window.addEventListener("online", onUp);
     window.addEventListener("offline", onDown);
     window.addEventListener(OFFLINE_SYNC_EVENT, onSyncUpdated);
     return () => {
+      window.removeEventListener("storage", onOtherTab);
       window.removeEventListener("online", onUp);
       window.removeEventListener("offline", onDown);
       window.removeEventListener(OFFLINE_SYNC_EVENT, onSyncUpdated);
@@ -1167,7 +1199,13 @@ export default function PosCashierPage() {
     [totals.netAmount]
   );
 
+  const needsConnection = splitEnabled || payMethod === "qris" || payMethod === "bank_transfer";
   const handleCompletePayment = async () => {
+    if (submittingPay) return;
+    if (!navigator.onLine && needsConnection) {
+      setPayError("QRIS, transfer dan pembayaran campuran memerlukan koneksi.");
+      return;
+    }
     setPayError(null);
     setBtFeedback(null);
     const methodLabel = (m: string) =>
@@ -1399,10 +1437,20 @@ export default function PosCashierPage() {
       payments: paymentLegs,
     };
 
+    // Keep the same key if a response was lost and IndexedDB also failed.
+    const request = JSON.stringify({ ...rpcPayload, idempotency_key: undefined });
+    const prior = uncertainPayment.current;
+    if (prior && prior.request !== request) {
+      setPayError("Transaksi sebelumnya belum terkonfirmasi. Periksa riwayat sebelum mengubah pembayaran.");
+      return;
+    }
+    const key = prior?.key ?? idempotencyKey;
+    rpcPayload.idempotency_key = key;
     const queueOffline = async () => {
-      const localRef = `OFF-${idempotencyKey.slice(0, 6).toUpperCase()}`;
+      const localRef = `OFF-${key.slice(0, 6).toUpperCase()}`;
       await offlineDb.offlineOrders.add({
-        idempotency_key: idempotencyKey,
+        idempotency_key: key,
+        verify_only: needsConnection,
         business_id: me.businessId!,
         cashier_id: me.userId,
         outlet_id: effectiveOutletId,
@@ -1414,9 +1462,13 @@ export default function PosCashierPage() {
         retry_count: 0,
         local_created_at: localCreatedAt,
       });
-      void refreshOfflineCount();
+      uncertainPayment.current = null;
+      emitOfflineSyncUpdate();
+      window.dispatchEvent(new Event("lumapos:offline-enqueued"));
       setCheckoutSuccess({
         invoice: localRef,
+        localKey: key,
+        verificationOnly: needsConnection,
         change,
         paid,
         netAmount: grandTotalDue,
@@ -1447,12 +1499,20 @@ export default function PosCashierPage() {
 
     setSubmittingPay(true);
     try {
-      if (!isOnline || !navigator.onLine) {
+      if (!navigator.onLine) {
         await queueOffline();
         return;
       }
 
-      const res = (await lumaposApi.checkoutPos(rpcPayload)) as {
+      const res = await lumaposApi.checkoutPos(rpcPayload).catch(async (err) => {
+        if (isTransportFailure(err)) {
+          uncertainPayment.current = { key, request };
+          await queueOffline();
+        } else {
+          setPayError((err as Error).message || "Transaksi ditolak server.");
+        }
+        return null;
+      }) as null | {
         invoice_number: string;
         public_receipt_token?: string;
         gross_amount?: number | string;
@@ -1465,6 +1525,8 @@ export default function PosCashierPage() {
         paid_amount?: number | string;
         change_amount?: number | string;
       };
+      if (!res) return;
+      uncertainPayment.current = null;
       // Gunakan seluruh nominal otoritatif dari respons PostgreSQL agar struk thermal & digital 100% identik
       setCheckoutSuccess({
         invoice: res.invoice_number,
@@ -1496,12 +1558,11 @@ export default function PosCashierPage() {
       setEdcMdrTouched(false);
       setManualEdcMdrPct(0);
       invalidatePos();
-    } catch (err) {
-      if (!navigator.onLine || err instanceof TypeError) {
-        await queueOffline();
-        return;
-      }
-      setPayError((err as Error).message || "Transaksi ditolak server.");
+    } catch {
+      setStorageError(true);
+      setPayError(uncertainPayment.current
+        ? "Respons server terputus dan antrean gagal disimpan. Jangan muat ulang. Periksa riwayat sebelum mencoba lagi dengan rincian yang sama."
+        : "Antrean gagal disimpan. Keranjang tetap ada. Periksa penyimpanan dan sambungkan internet.");
     } finally {
       setSubmittingPay(false);
     }
@@ -1513,7 +1574,7 @@ export default function PosCashierPage() {
       outletName: outletTitle,
       address: ops?.outlet?.address,
       phone: ops?.outlet?.phone,
-      invoice: checkoutSuccess.invoice,
+      invoice: checkoutSuccess.offline ? `SEMENTARA ${checkoutSuccess.invoice}` : checkoutSuccess.invoice,
       cashierName: cashierTitle,
       orderType: checkoutSuccess.orderType,
       payLabel: checkoutSuccess.payLabel,
@@ -1594,6 +1655,7 @@ export default function PosCashierPage() {
       </head><body>
       ${logoUrl ? `<img class="logo" src="${esc(logoUrl)}" alt="Logo"/>` : ""}
       <h1>${esc(outletTitle)}</h1>
+      ${checkoutSuccess.offline ? "<p>NOTA SEMENTARA · MENUNGGU KONFIRMASI</p>" : ""}
       ${ops?.outlet?.address ? `<p>${esc(ops.outlet.address)}</p>` : ""}
       ${ops?.outlet?.phone ? `<p>Telp: ${esc(ops.outlet.phone)}</p>` : ""}
       <hr/>
@@ -1640,6 +1702,11 @@ export default function PosCashierPage() {
           </div>
         )}
 
+        {storageError && (
+          <p role="alert" className="mb-2 rounded-control bg-semantic-warnBg p-3 text-xs text-semantic-warn">
+            Penyimpanan antrean bermasalah. Jangan hapus data browser. Periksa koneksi dan ruang perangkat.
+          </p>
+        )}
         {/* Header Bar Kasir */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
           <div>
@@ -1747,7 +1814,7 @@ export default function PosCashierPage() {
               ) : (
                 <WifiOff className="h-3.5 w-3.5" strokeWidth={2} />
               )}
-              <span>{isOnline ? "Live Sync" : "Offline Queue"}</span>
+              <span>{!isOnline ? "Offline" : pendingOfflineCount || conflictOfflineCount ? "Terhubung" : "Live Sync"}</span>
             </span>
           </div>
         </div>
@@ -2709,22 +2776,26 @@ export default function PosCashierPage() {
             >
               {checkoutSuccess ? (
                 <div className="overflow-y-auto p-6 text-center sm:p-7">
-                  <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-semantic-upBg text-semantic-up">
+                  <div className={`mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full ${checkoutSuccess.offline ? "bg-semantic-warnBg text-semantic-warn" : "bg-semantic-upBg text-semantic-up"}`}>
                     <motion.div
                       initial={{ scale: 0.6, opacity: 0 }}
                       animate={{ scale: 1, opacity: 1 }}
                       transition={{ duration: 0.3, ease: SILKY_EASE }}
                     >
-                      <Check className="h-8 w-8" strokeWidth={2.5} />
+                      {checkoutSuccess.offline ? <Clock className="h-8 w-8" strokeWidth={1.75} /> : <Check className="h-8 w-8" strokeWidth={2.5} />}
                     </motion.div>
                   </div>
-                  <h2 className="text-xl font-bold text-ink-primary">Transaksi Berhasil</h2>
+                  <h2 role="status" className="text-xl font-bold text-ink-primary">
+                    {checkoutSuccess.offline ? "Menunggu konfirmasi" : "Transaksi Berhasil"}
+                  </h2>
                   <p className="mt-1 font-mono text-xs text-ink-secondary">
                     {checkoutSuccess.invoice}
                   </p>
                   {checkoutSuccess.offline && (
                     <p className="mt-2 rounded-full bg-semantic-warnBg px-3 py-1 text-xs font-semibold text-semantic-warn">
-                      Tersimpan di antrean offline • Akan sinkron otomatis saat online
+                      {checkoutSuccess.verificationOnly
+                        ? "Respons terputus. Periksa riwayat dan mutasi. Jangan tagih ulang."
+                        : "Nota sementara tersimpan di perangkat. Periksa antrean saat terhubung."}
                     </p>
                   )}
                   <div className="my-5 rounded-2xl border border-pastel-lilac bg-white/90 p-4">
@@ -2757,8 +2828,9 @@ export default function PosCashierPage() {
                     </button>
                     <button
                       type="button"
+                      disabled={checkoutSuccess.offline}
                       onClick={handleShareWhatsappReceipt}
-                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-semantic-up/30 bg-semantic-upBg text-xs font-semibold text-semantic-up"
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-semantic-up/30 bg-semantic-upBg text-xs font-semibold text-semantic-up disabled:opacity-50"
                     >
                       <MessageCircle className="h-4 w-4" strokeWidth={1.75} />
                       <span>Kirim WA</span>
@@ -3200,6 +3272,11 @@ export default function PosCashierPage() {
                   </div>
 
                   <div className="shrink-0 border-t border-pastel-lilac/70 bg-white/80 px-5 py-3.5 sm:px-6">
+                  {!isOnline && (
+                    <p role="status" className="mb-2 rounded-control bg-semantic-warnBg p-2 text-xs text-semantic-warn">
+                      Offline. Hanya tunai atau kasbon yang dapat diantrekan. Stok dan harga diperiksa saat sinkronisasi.
+                    </p>
+                  )}
                   {payError && (
                     <div
                       role="alert"
@@ -3212,7 +3289,7 @@ export default function PosCashierPage() {
 
                   <motion.button
                     whileTap={{ scale: 0.985 }}
-                    disabled={submittingPay || isCashInsufficient}
+                    disabled={submittingPay || isCashInsufficient || (!isOnline && needsConnection)}
                     onClick={() => void handleCompletePayment()}
                     className="cta-pastel-gradient flex h-12 w-full items-center justify-center gap-2 rounded-control text-sm font-bold disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -3221,6 +3298,7 @@ export default function PosCashierPage() {
                         ? "Memproses Transaksi..."
                         : isCashInsufficient
                         ? `Uang Tunai Kurang ${formatIDR(cashShortfall)}`
+                        : !isOnline ? (needsConnection ? "Perlu koneksi" : "Simpan ke antrean")
                         : "Konfirmasi & Selesaikan Transaksi"}
                     </span>
                     <ArrowRight className="h-4 w-4" strokeWidth={2} />
@@ -3261,7 +3339,7 @@ export default function PosCashierPage() {
                     Transaksi Offline Gagal Sinkron ({conflictRecords.length})
                   </h2>
                   <p className="text-[11px] text-ink-secondary">
-                    Transaksi ini sudah terjadi saat offline namun ditolak server 3x (mis. shift ditutup / voucher habis).
+                    Periksa alasan dan riwayat transaksi. Setelah penyebab diperbaiki, coba lagi dengan nomor yang sama.
                   </p>
                 </div>
                 <button
@@ -3281,6 +3359,7 @@ export default function PosCashierPage() {
                   >
                     <div>
                       <p className="font-mono font-bold text-ink-primary">{rec.local_invoice_ref}</p>
+                      {rec.last_error && <p className="break-words text-xs text-semantic-down">{rec.last_error}</p>}
                       <p className="text-[11px] text-ink-secondary tabular-nums">
                         {formatIDR(rec.net_amount)} •{" "}
                         {new Date(rec.local_created_at).toLocaleString("id-ID")}
@@ -3317,6 +3396,8 @@ export default function PosCashierPage() {
                       await retryConflictOfflineOrders(offlineScope);
                       await refreshOfflineCount();
                       invalidatePos();
+                    } catch {
+                      setStorageError(true);
                     } finally {
                       setSyncingOffline(false);
                     }

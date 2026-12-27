@@ -1,3 +1,4 @@
+import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import { requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
@@ -10,6 +11,14 @@ export async function POST(request: Request) {
   const { session } = auth;
   try {
     const payload = await request.json();
+    // Metadata rekonsiliasi tidak boleh mengubah fingerprint pesanan asli.
+    const check = payload?.offline_check;
+    if (check) {
+      if (check.cashier_id !== session.userId || payload.business_id !== session.businessId) {
+        return NextResponse.json({ error: "Masuk kembali dengan akun kasir asal." }, { status: 403 });
+      }
+      delete payload.offline_check;
+    }
     // Kunci business_id & outlet_id di server dan bersihkan field sensitif (anti-bypass diskon/konversi)
     if (payload && typeof payload === "object") {
       payload.business_id = session.businessId;
@@ -29,12 +38,29 @@ export async function POST(request: Request) {
       }
     }
     const result = await withUserDbContext(session.userId, async (client) => {
+      if (check?.verify_only) {
+        // An interrupted electronic payment may only retrieve an existing order.
+        const existing = await client.query(
+          `SELECT 1 FROM public.orders WHERE idempotency_key=$1 AND business_id=$2
+            AND outlet_id=$3 AND cashier_id=$4 AND shift_id=$5`,
+          [payload.idempotency_key, session.businessId, payload.outlet_id, session.userId, payload.shift_id]
+        );
+        if (!existing.rowCount) throw new Error("Nota belum ditemukan. Periksa mutasi pembayaran dan riwayat sebelum memproses ulang.");
+      }
       const res = await client.query("SELECT public.process_pos_checkout($1::jsonb) AS result", [
         JSON.stringify(payload),
       ]);
       const checkoutResult = res.rows[0]?.result as
         | { net_amount?: number | string; invoice_number?: string; idempotent_replay?: boolean }
         | undefined;
+
+      if (!checkoutResult?.invoice_number || (check?.verify_only && !checkoutResult.idempotent_replay)) {
+        throw new Error("Konfirmasi nota belum tersedia.");
+      }
+      if (check && !new Decimal(checkoutResult.net_amount ?? "NaN").equals(check.net_amount)) {
+        // Throw inside the transaction to roll back stock, payments and journal together.
+        throw new Error("Total server berbeda dari nota sementara. Periksa harga, pajak dan promo.");
+      }
 
       // Jika transaksi Dine-In memilih meja kosong, otomatis tandai meja Terisi di Denah Meja
       const tableNum =
@@ -130,6 +156,10 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ data: result });
   } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code && /^(08|40|53|55|57|58|ECONN|ETIMEDOUT)/.test(code)) {
+      return NextResponse.json({ error: "Database sementara tidak tersedia." }, { status: 503 });
+    }
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
   }
 }

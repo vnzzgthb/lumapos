@@ -9,13 +9,22 @@ function scopedOrders(scope: QueueScope) {
       (!row.cashier_id || row.cashier_id === scope.userId));
 }
 
-let isFlushing = false;
+type SyncResult = { synced: number; remaining: number; conflicts: number };
+const inFlight = new Map<string, Promise<SyncResult>>();
+
+export function isTransportFailure(error: unknown) {
+  const status = (error as { status?: number })?.status;
+  return error instanceof TypeError || (error instanceof Error && error.name === "AbortError")
+    || status === 408 || status === 429 || (status !== undefined && status >= 500);
+}
 
 export const OFFLINE_SYNC_EVENT = "lumapos:offline-sync-updated";
 
-function emitOfflineSyncUpdate() {
+export function emitOfflineSyncUpdate() {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(OFFLINE_SYNC_EVENT));
+    // Notify other tabs without putting any order data in localStorage.
+    try { window.localStorage.setItem(OFFLINE_SYNC_EVENT, String(Date.now())); } catch { /* private mode */ }
   }
 }
 
@@ -57,6 +66,7 @@ export async function retryConflictOfflineOrders(scope: QueueScope | null): Prom
   await scopedOrders(scope)
     .filter((r) => r.sync_status === "conflict")
     .modify({ sync_status: "pending", retry_count: 0 });
+  emitOfflineSyncUpdate();
   return syncOfflineOrdersQueue(scope);
 }
 
@@ -67,94 +77,104 @@ export async function dismissConflictOfflineOrder(scope: QueueScope | null, idem
   emitOfflineSyncUpdate();
 }
 
-/**
- * Menyinkronkan antrean transaksi offline (Dexie IndexedDB) secara FIFO ke POST /api/pos/checkout
- * Pilih usaha, cabang dan kasir aktif. Data lama tanpa cashier_id tetap terikat cabang dan shift.
- */
-export async function syncOfflineOrdersQueue(scope: QueueScope | null): Promise<{
-  synced: number;
-  remaining: number;
-  conflicts: number;
-}> {
-  if (typeof window === "undefined" || !scope) {
-    return { synced: 0, remaining: 0, conflicts: 0 };
-  }
-
-  if (!navigator.onLine || isFlushing) {
-    const counts = await getOfflineQueueCounts(scope);
-    return { synced: 0, remaining: counts.pending, conflicts: counts.conflicts };
-  }
-
-  isFlushing = true;
-  let synced = 0;
-
+// PostgreSQL also serializes each idempotency key if Web Locks are unavailable.
+export async function syncOfflineOrdersQueue(scope: QueueScope | null): Promise<SyncResult> {
+  if (typeof window === "undefined" || !scope) return { synced: 0, remaining: 0, conflicts: 0 };
+  const key = `lumapos:checkout:${scope.businessId}:${scope.outletId}`;
+  const task = `${key}:${scope.userId}`;
+  const current = inFlight.get(task);
+  if (current) return current;
+  const run = () => flush(scope);
+  const pending = navigator.locks ? Promise.resolve(navigator.locks.request(key, run)) : run();
+  inFlight.set(task, pending);
   try {
-    // Pulihkan record milik tenant ini yang sempat terputus saat status 'syncing'
-    await scopedOrders(scope)
-      .filter((r) => r.sync_status === "syncing")
-      .modify({ sync_status: "pending" });
-
-    const queue = (
-      await scopedOrders(scope)
-        .filter((r) => r.sync_status === "pending")
-        .toArray()
-    ).sort((a, b) => a.local_created_at.localeCompare(b.local_created_at));
-
-    for (const record of queue) {
-      if (!navigator.onLine) break;
-
-      await offlineDb.offlineOrders.update(record.idempotency_key, {
-        sync_status: "syncing",
-      });
-
-      try {
-        await lumaposApi.checkoutPos({
-          ...record.payload,
-          idempotency_key: record.idempotency_key,
-          is_offline_synced: true,
-          local_created_at: record.local_created_at,
-        });
-
-        await offlineDb.offlineOrders.update(record.idempotency_key, {
-          sync_status: "synced",
-        });
-        synced += 1;
-      } catch (err) {
-        const nextRetry = record.retry_count + 1;
-        const isNetworkDrop = !navigator.onLine || err instanceof TypeError;
-
-        await offlineDb.offlineOrders.update(record.idempotency_key, {
-          sync_status: !isNetworkDrop && nextRetry >= 3 ? "conflict" : "pending",
-          retry_count: nextRetry,
-        });
-
-        if (isNetworkDrop) break;
-      }
-    }
+    return await pending;
   } finally {
-    isFlushing = false;
-    emitOfflineSyncUpdate();
+    inFlight.delete(task);
   }
+}
 
+async function flush(scope: QueueScope): Promise<SyncResult> {
+  let synced = 0;
+  // A previous tab may have closed while waiting for the server.
+  const queue = await scopedOrders(scope)
+    .filter((r) => r.sync_status === "pending" || r.sync_status === "syncing")
+    .toArray();
+  queue.sort((a, b) => a.local_created_at.localeCompare(b.local_created_at));
+
+  for (const record of queue) {
+    if (!navigator.onLine) break;
+    const key = record.idempotency_key;
+    await offlineDb.offlineOrders.update(key, { sync_status: "syncing" });
+    let receipt;
+    try {
+      receipt = await lumaposApi.checkoutPos({
+        ...record.payload,
+        idempotency_key: key,
+        is_offline_synced: true,
+        local_created_at: record.local_created_at,
+        offline_check: {
+          cashier_id: record.cashier_id ?? scope.userId,
+          net_amount: record.net_amount,
+          verify_only: record.verify_only === true,
+        },
+      });
+      if (!receipt?.invoice_number || !receipt.order_id) throw new TypeError("Nota belum diterima.");
+    } catch (err) {
+      const status = (err as {status?: number})?.status;
+      const transient = !navigator.onLine || isTransportFailure(err) || status === 401 || status === 423 || status === 403;
+      await offlineDb.offlineOrders.update(key, {
+        sync_status: transient ? "pending" : "conflict",
+        retry_count: record.retry_count + (transient ? 0 : 1),
+        last_error: transient ? undefined : (err instanceof Error ? err.message.slice(0, 200) : "Periksa transaksi."),
+      });
+      if (transient) break;
+      continue;
+    }
+    // A failed local write must leave this key recoverable, even after a server commit.
+    await offlineDb.offlineOrders.update(key, {
+      sync_status: "synced", server_invoice: receipt.invoice_number, payload: {}, last_error: undefined,
+    });
+    synced++;
+  }
+  if (queue.length) emitOfflineSyncUpdate();
   const counts = await getOfflineQueueCounts(scope);
   return { synced, remaining: counts.pending, conflicts: counts.conflicts };
 }
 
 export function startOfflineSyncEngine(
   scope: QueueScope | null,
-  onSynced?: (result: { synced: number; remaining: number; conflicts: number }) => void
+  onSynced?: (result: SyncResult) => void
 ): () => void {
   if (typeof window === "undefined" || !scope) return () => {};
 
-  const triggerSync = () => {
-    void syncOfflineOrdersQueue(scope).then((res) => {
-      if (onSynced) onSynced(res);
-    });
+  let stopped = false;
+  let timer: number | undefined;
+  let delay = 5000;
+  const schedule = () => {
+    window.clearTimeout(timer);
+    if (stopped || !navigator.onLine) return;
+    timer = window.setTimeout(triggerSync, delay);
+    delay = Math.min(delay * 2, 60000);
   };
-
-  if (navigator.onLine) triggerSync();
+  const triggerSync = () => {
+    if (stopped || !navigator.onLine) return;
+    void syncOfflineOrdersQueue(scope).then((res) => {
+      if (stopped) return;
+      if (res.synced) onSynced?.(res);
+      if (res.remaining) schedule();
+      else delay = 5000;
+    }).catch(schedule);
+  };
+  triggerSync();
   window.addEventListener("online", triggerSync);
+  window.addEventListener("focus", triggerSync);
+  window.addEventListener("lumapos:offline-enqueued", triggerSync);
   return () => {
+    stopped = true;
+    window.clearTimeout(timer);
     window.removeEventListener("online", triggerSync);
+    window.removeEventListener("focus", triggerSync);
+    window.removeEventListener("lumapos:offline-enqueued", triggerSync);
   };
 }

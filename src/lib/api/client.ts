@@ -62,7 +62,7 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
         window.location.assign("/change-password");
       }
     }
-    throw new Error(errText);
+    throw Object.assign(new Error(errText), { status: res.status });
   }
 
   if (json && "data" in json) {
@@ -223,8 +223,19 @@ export const lumaposApi = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  checkoutPos: (payload: Record<string, unknown>) =>
-    apiFetch("/api/pos/checkout", { method: "POST", body: JSON.stringify(payload) }),
+  checkoutPos: async (payload: Record<string, unknown>) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30000);
+    try {
+      const result = await apiFetch<{ order_id: string; invoice_number: string }>("/api/pos/checkout", {
+        method: "POST", body: JSON.stringify(payload), signal: controller.signal,
+      });
+      if (!result?.order_id || !result.invoice_number) throw new TypeError("Konfirmasi server tidak lengkap.");
+      return result;
+    } finally {
+      clearTimeout(timeout);
+    }
+  },
   openShift: (payload: Record<string, unknown>) =>
     apiFetch("/api/pos/shift", {
       method: "POST",
