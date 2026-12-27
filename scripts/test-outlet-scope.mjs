@@ -4,7 +4,7 @@ import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 16 + db/admin/{auth-role,runtime-roles}.sql.
+// Only for an ephemeral database initialized with db/init/01 through 17 + db/admin/{auth-role,runtime-roles}.sql.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -109,6 +109,22 @@ await getDbPool().end();
 delete globalThis.__lumaposPgPool;
 process.env.DATABASE_URL=app.href;
 try {
+  const pool = getDbPool();
+  const conn = await pool.connect();
+  const baseQuery = conn.query;
+  conn.release();
+  for (const fail of [false,true]) {
+    const run = withUserDbContext(owner,async client=>{
+      assert.equal(client,conn);
+      const pair=await Promise.all([client.query("SELECT 1 AS n"),client.query("SELECT 2 AS n")]);
+      assert.deepEqual(pair.map(r=>r.rows[0].n),[1,2]);
+      if (fail) throw new Error("test rollback");
+    });
+    if (fail) await assert.rejects(run,/test rollback/);
+    else await run;
+    assert.equal(conn.query,baseQuery);
+  }
+  check("Koneksi dipakai ulang tanpa menumpuk pembungkus query setelah commit dan rollback");
   const role = await scalar(owner,`SELECT NOT rolsuper AND NOT rolbypassrls AND oid <>
     (SELECT relowner FROM pg_class WHERE oid='public.outlets'::regclass) AS r
     FROM pg_roles WHERE rolname=current_user`);
@@ -226,6 +242,29 @@ try {
     requireRole: async () => ({session:admin}),
     pgErrorResponse: err => { throw err; },
   };
+  let activeStreams = 0;
+  const events = loadTs("../app/api/events/route", name => name === "@/lib/db/realtimeHub" ? {
+    subscribeBusinessEvents() {
+      activeStreams++;
+      return () => { activeStreams--; };
+    },
+  } : resolve(name));
+  for (const mode of ["early", "cancel", "abort"]) {
+    const controller = new AbortController();
+    const req = new Request("http://localhost/api/events",{signal:controller.signal});
+    const pending = events.GET(req);
+    if (mode === "early") controller.abort();
+    const response = await pending;
+    if (mode !== "early") {
+      assert.equal(activeStreams,1);
+      if (mode === "cancel") await response.body.cancel();
+      else controller.abort();
+    }
+    assert.equal(activeStreams,0);
+    controller.abort();
+    assert.equal(activeStreams,0);
+  }
+  check("Langganan realtime dilepas sekali saat tab terputus, termasuk selama autentikasi");
   const products = loadTs("../app/api/owner/products/route",resolve);
   const staff = loadTs("../app/api/owner/staff/route",resolve);
   const send = async (handler,body) => {
@@ -296,6 +335,25 @@ try {
   assert.equal((await ledger(varProduct)).length,3);
   check("saldo dan mutasi per varian");
   const page = async outletId => (await (await staff.GET(new Request("http://localhost/api/owner/staff?outletId="+outletId))).json()).data;
+  const listBranchOptions = async () => (await (await staff.GET(new Request("http://localhost/api/owner/staff?view=outlets"))).json()).data;
+  const branches = await listBranchOptions();
+  assert.deepEqual(Object.keys(branches),["outlets"]);
+  assert.deepEqual(branches.outlets.map(row=>row.id).sort(),[a,z].sort());
+  for (const row of branches.outlets) assert.deepEqual(Object.keys(row).sort(),["id","is_active","name"]);
+  const staffHelpers = modules["@/lib/api/routeHelpers"];
+  const originalRole = staffHelpers.requireRole;
+  try {
+    staffHelpers.requireRole = async () => ({session:{...admin,userId:manager,role:"outlet_manager",outletId:z}});
+    assert.deepEqual((await listBranchOptions()).outlets.map(row=>row.id),[z]);
+    staffHelpers.requireRole = async () => ({session:{...admin,businessId:reportBiz,userId:reportOwner,outletId:reports.o}});
+    const payroll = (await (await staff.GET(new Request("http://localhost/api/owner/staff?month=2026-01"))).json()).data;
+    const employee = payroll.staffMemberships.find(row=>row.user_id===reportOwner);
+    assert.equal(employee.shifts_this_month,54);
+    assert.equal(employee.is_on_shift,true);
+    assert.equal(Number(employee.auto_shortage_deduction),100);
+    assert.equal(employee.last_shift_opened_at,"2026-01-11T21:00:00.000Z");
+  } finally { staffHelpers.requireRole=originalRole; }
+  check("Daftar cabang ringkas dan terisolasi, shift terakhir serta potongan bulanan sesuai");
   const list=await page(a);
   assert.deepEqual(list.outlets.map(o=>o.id).sort(),[a,z].sort());
   await send(staff.POST,{action:"create_staff_account",fullName:"Staf uji",loginId:"stafbaru",

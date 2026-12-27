@@ -169,16 +169,17 @@ class ArchiveCheck(unittest.TestCase):
                 self.assertTrue((f/'release.tar').is_file())
 
     def test_schema_guard(self):
-        with patch.object(u,'sql',return_value='f'):
-            self.assertEqual([p.name for p in u.plan('temp')],['15-tenant-retirement.sql','16-ledger-reconciliation.sql'])
-            with patch.object(u,'sql',side_effect=['t','15-tenant-retirement.sql']):
-                self.assertEqual([p.name for p in u.plan('temp')],['16-ledger-reconciliation.sql'])
-            with patch.object(u,'sql',side_effect=['t','15-tenant-retirement.sql\n16-ledger-reconciliation.sql']):
-                self.assertEqual(u.plan('temp'),[])
-            with patch.object(u,'MIGRATIONS',(u.MIGRATIONS[0],('16-ledger-reconciliation.sql',''))), self.assertRaises(u.Halt):
-                u.plan('temp')
-            with patch.object(u,'MIGRATIONS',(('15-untested.sql',''),)), self.assertRaises(u.Halt):
-                u.plan('temp')
+        files=['15-tenant-retirement.sql','16-ledger-reconciliation.sql','17-shift-lookup.sql']
+        for i in range(len(files)+1):
+            replies=['t','\n'.join(files[:i])] if i else ['f']
+            with self.subTest(installed=i), patch.object(u,'sql',side_effect=replies):
+                self.assertEqual([p.name for p in u.plan('temp')],files[i:])
+        with patch.object(u,'sql',side_effect=['t',files[-1]]), self.assertRaises(u.Halt):
+            u.plan('temp')
+        with patch.object(u,'MIGRATIONS',(*u.MIGRATIONS[:-1],(files[-1],''))), self.assertRaises(u.Halt):
+            u.plan('temp')
+        with patch.object(u,'MIGRATIONS',(('15-untested.sql',''),)), self.assertRaises(u.Halt):
+            u.plan('temp')
 
 if __name__=='__main__':
     unittest.main()

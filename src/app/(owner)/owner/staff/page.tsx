@@ -709,7 +709,6 @@ export default function OwnerStaffPage() {
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-staff"] }),
-        queryClient.invalidateQueries({ queryKey: ["owner-staff-outlets"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-finance"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),

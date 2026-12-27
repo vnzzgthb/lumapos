@@ -42,12 +42,13 @@ export async function withUserDbContext<T>(
 
   // Satu koneksi pg hanya boleh menjalankan satu query sekaligus (Promise.all di route
   // memicu DeprecationWarning dan error di pg@9). Antrekan query secara berurutan.
-  const originalQuery = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+  // Simpan referensi asli. Mengembalikan fungsi hasil bind menumpuk pembungkus setiap kali koneksi dipakai.
+  const originalQuery = client.query;
   let queue: Promise<unknown> = Promise.resolve();
   (client as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query = (
     ...args: unknown[]
   ) => {
-    const run = queue.then(() => originalQuery(...args));
+    const run = queue.then(() => Reflect.apply(originalQuery, client, args));
     queue = run.catch(() => undefined);
     return run;
   };
@@ -68,7 +69,7 @@ export async function withUserDbContext<T>(
     }
     throw err;
   } finally {
-    (client as unknown as { query: unknown }).query = originalQuery;
+    client.query = originalQuery;
     client.release(releaseError);
   }
 }

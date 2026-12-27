@@ -21,12 +21,18 @@ export async function GET(request: Request) {
   if ("response" in auth) {
     return new Response("Unauthorized", { status: auth.response.status });
   }
+  // The tab may have closed while the session was being verified.
+  if (request.signal.aborted) return new Response(null, { status: 204 });
   const { session } = auth;
 
   const encoder = new TextEncoder();
   const businessId = session.businessId;
 
+  let cleanup: () => void;
   const stream = new ReadableStream({
+    cancel() {
+      cleanup();
+    },
     start(controller) {
       let closed = false;
 
@@ -63,9 +69,10 @@ export async function GET(request: Request) {
         }
       }, 25_000);
 
-      const cleanup = () => {
+      cleanup = () => {
         if (closed) return;
         closed = true;
+        request.signal.removeEventListener("abort", cleanup);
         clearInterval(heartbeat);
         unsubscribe();
         try {

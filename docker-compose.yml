@@ -1,8 +1,15 @@
+x-lumapos-logging: &lumapos-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   lumapos-db:
     image: postgres:16-alpine
     container_name: lumapos-db
     restart: unless-stopped
+    logging: *lumapos-logging
     env_file:
       - .env.local
     ports:
@@ -46,6 +53,7 @@ services:
         NEXT_PUBLIC_ADMIN_WHATSAPP: ${NEXT_PUBLIC_ADMIN_WHATSAPP:-}
     container_name: lumapos-web
     restart: unless-stopped
+    logging: *lumapos-logging
     depends_on:
       lumapos-db:
         condition: service_healthy

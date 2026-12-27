@@ -188,6 +188,8 @@ export const lumaposApi = {
       method: "PATCH",
       body: JSON.stringify({ voucherId, isActive }),
     }),
+  getOutletDirectory: () =>
+    apiFetch<{ outlets: { id: string; name: string; is_active: boolean }[] }>("/api/owner/staff?view=outlets"),
   getOwnerStaff: (month?: string, outletId?: string) =>
     apiFetch(`/api/owner/staff${queryStr({ month, outletId })}`),
   mutateOwnerStaff: (payload: Record<string, unknown>) =>

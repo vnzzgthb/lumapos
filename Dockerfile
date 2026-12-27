@@ -4,13 +4,13 @@
 FROM node:20-alpine AS deps
 WORKDIR /app
 RUN apk add --no-cache libc6-compat
-COPY package.json package-lock.json* ./
-RUN npm ci || npm install
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund --cache=/tmp/npm-ci && rm -rf /tmp/npm-ci
 
-FROM node:20-alpine AS builder
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY . .
+FROM deps AS builder
+COPY .eslintrc.json next-env.d.ts next.config.ts postcss.config.mjs tailwind.config.ts tsconfig.json ./
+COPY public ./public
+COPY src ./src
 
 ARG NEXT_PUBLIC_SITE_URL=http://localhost:3200
 ARG NEXT_PUBLIC_ENABLE_DEMO_PREVIEW=false
@@ -22,7 +22,8 @@ ENV NEXT_PUBLIC_ADMIN_WHATSAPP=$NEXT_PUBLIC_ADMIN_WHATSAPP
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NEXT_OUTPUT_STANDALONE=true
 
-RUN npm run build
+# Keep disposable build caches out of the intermediate image layer.
+RUN npm run build && rm -rf .next/cache
 
 FROM node:20-alpine AS runner
 WORKDIR /app

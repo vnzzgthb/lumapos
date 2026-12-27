@@ -26,6 +26,7 @@ PRIVATE = (*CONNECTIONS, 'PLATFORM_ADMIN_PASSWORD', 'AUTH_SECRET', 'LUMAPOS_REQU
 MIGRATIONS = (
     ("15-tenant-retirement.sql", "21a79318cefc9d0cf415c2fb0812c0c63795ff7f026d585cf9aa1efe0cbf61f6"),
     ("16-ledger-reconciliation.sql", "5d59c28074ca3e69fb41d00341069600fbdb458778ae2147a59c6dba523db526"),
+    ("17-shift-lookup.sql", "3a5b632e96c8fc74cc486433340cdccf6e98d3f0bb7ecb761ca1fc9ac37d2379"),
 )
 LOCAL = 'http://127.0.0.1:3200'
 

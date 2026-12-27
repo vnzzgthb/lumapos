@@ -48,6 +48,18 @@ export async function GET(request: Request) {
   const monthStart = `${periodMonth}-01`;
 
   try {
+    // The branch selectors need neither attendance records nor payroll or licence data.
+    if (searchParams.get("view") === "outlets") {
+      const outlets = await withUserDbContext(session.userId, async (client) =>
+        (await client.query(
+          `SELECT id, name, is_active FROM public.outlets
+           WHERE business_id = $1 AND ($2::boolean OR id = $3::uuid)
+           ORDER BY created_at, id`,
+          [session.businessId, canSwitchOutlet, session.outletId]
+        )).rows
+      );
+      return NextResponse.json({ data: { outlets } });
+    }
     const [data, tenantAccess] = await Promise.all([
       withUserDbContext(session.userId, async (client) => {
         const [bizRes, outlets, memberships, invitations, shiftLogs, monthShifts, payrollAdjustments] =
@@ -83,14 +95,7 @@ export async function GET(request: Request) {
                           AND s.user_id = sm.user_id
                           AND s.is_revoked = FALSE
                       ) AS active_sessions_count,
-                      (
-                        SELECT COUNT(*)::int
-                        FROM public.cashier_shifts cs
-                        WHERE cs.business_id = sm.business_id
-                          AND cs.cashier_id = sm.user_id
-                          AND cs.opened_at >= ($2::date::timestamp AT TIME ZONE 'Asia/Jakarta')
-                          AND cs.opened_at < (($2::date + INTERVAL '1 month') AT TIME ZONE 'Asia/Jakarta')
-                      ) AS shifts_this_month,
+                      monthly.shifts_this_month,
                       EXISTS (
                         SELECT 1
                         FROM public.cashier_shifts cs
@@ -98,41 +103,11 @@ export async function GET(request: Request) {
                           AND cs.cashier_id = sm.user_id
                           AND cs.status = 'open'
                       ) AS is_on_shift,
-                      (
-                        SELECT cs.opened_at
-                        FROM public.cashier_shifts cs
-                        WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
-                        ORDER BY cs.opened_at DESC LIMIT 1
-                      ) AS last_shift_opened_at,
-                      (
-                        SELECT cs.checkin_selfie_path
-                        FROM public.cashier_shifts cs
-                        WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
-                        ORDER BY cs.opened_at DESC LIMIT 1
-                      ) AS last_selfie_path,
-                      (
-                        SELECT cs.checkin_lat
-                        FROM public.cashier_shifts cs
-                        WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
-                        ORDER BY cs.opened_at DESC LIMIT 1
-                      ) AS last_checkin_lat,
-                      (
-                        SELECT cs.checkin_lng
-                        FROM public.cashier_shifts cs
-                        WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
-                        ORDER BY cs.opened_at DESC LIMIT 1
-                      ) AS last_checkin_lng,
-                      COALESCE((
-                        SELECT SUM(ABS(cs.cash_variance))
-                        FROM public.cashier_shifts cs
-                        WHERE cs.business_id = sm.business_id
-                          AND cs.cashier_id = sm.user_id
-                          AND cs.status = 'closed'
-                          AND cs.cash_variance < 0
-                          AND COALESCE(cs.variance_waived, FALSE) = FALSE
-                          AND cs.opened_at >= ($2::date::timestamp AT TIME ZONE 'Asia/Jakarta')
-                          AND cs.opened_at < (($2::date + INTERVAL '1 month') AT TIME ZONE 'Asia/Jakarta')
-                      ), 0) AS auto_shortage_deduction,
+                      latest.opened_at AS last_shift_opened_at,
+                      latest.checkin_selfie_path AS last_selfie_path,
+                      latest.checkin_lat AS last_checkin_lat,
+                      latest.checkin_lng AS last_checkin_lng,
+                      monthly.auto_shortage_deduction,
                       COALESCE((
                         SELECT SUM(pa.amount)
                         FROM public.staff_payroll_adjustments pa
@@ -154,6 +129,23 @@ export async function GET(request: Request) {
                LEFT JOIN public.app_users au ON au.id = sm.user_id
                LEFT JOIN public.users_profile up ON up.id = sm.user_id
                LEFT JOIN public.outlets o ON o.id = sm.outlet_id
+               LEFT JOIN LATERAL (
+                 SELECT cs.opened_at, cs.checkin_selfie_path, cs.checkin_lat, cs.checkin_lng
+                 FROM public.cashier_shifts cs
+                 WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
+                 ORDER BY cs.opened_at DESC, cs.id DESC LIMIT 1
+               ) latest ON TRUE
+               CROSS JOIN LATERAL (
+                 SELECT COUNT(*)::int AS shifts_this_month,
+                        COALESCE(SUM(ABS(cs.cash_variance)) FILTER (
+                          WHERE cs.status = 'closed' AND cs.cash_variance < 0
+                            AND NOT COALESCE(cs.variance_waived, FALSE)
+                        ), 0) AS auto_shortage_deduction
+                 FROM public.cashier_shifts cs
+                 WHERE cs.business_id = sm.business_id AND cs.cashier_id = sm.user_id
+                   AND cs.opened_at >= ($2::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+                   AND cs.opened_at < (($2::date + INTERVAL '1 month') AT TIME ZONE 'Asia/Jakarta')
+               ) monthly
                WHERE sm.business_id = $1
                  AND ($4::uuid IS NULL OR sm.outlet_id = $4::uuid OR (sm.role = 'owner' AND public.is_owner_or_finance($1)))
                ORDER BY sm.created_at ASC`,

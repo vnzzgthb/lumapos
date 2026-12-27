@@ -43,7 +43,7 @@ import { useShiftStore } from "@/stores/useShiftStore";
 import { calculatePosTotals } from "@/lib/calculators/posMath";
 import { lumaposApi } from "@/lib/api/client";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
-import { useOwnerFilterStore, type LiveStaffPayload } from "@/hooks/useOwnerLiveData";
+import { useOwnerFilterStore } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { MOTION_SPRINGS, SILKY_EASE, modalVariants } from "@/lib/motion/presets";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
@@ -299,8 +299,8 @@ export default function PosCashierPage() {
   const { selectedOutletId, setSelectedOutletId } = useOwnerFilterStore();
   const canSwitchBranch = me?.role === "owner" || me?.role === "co_owner_finance";
   const ownerOutletsQuery = useQuery({
-    queryKey: ["owner-staff-outlets"],
-    queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
+    queryKey: ["owner-staff", "directory", me?.businessId, me?.userId, me?.role, me?.outletId],
+    queryFn: () => lumaposApi.getOutletDirectory(),
     enabled: !demoMode && Boolean(me?.businessId) && canSwitchBranch,
     staleTime: 60_000,
   });

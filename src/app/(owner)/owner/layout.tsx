@@ -36,7 +36,6 @@ import { useRealtimeSync, type LiveOwnerAlert } from "@/hooks/useRealtimeSync";
 import {
   useOwnerFilterStore,
   useOwnerSession,
-  type LiveStaffPayload,
 } from "@/hooks/useOwnerLiveData";
 import { useAdminStore } from "@/stores/useAdminStore";
 import { usePosCartStore } from "@/stores/usePosCartStore";
@@ -123,8 +122,8 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     : OWNER_NAV_ITEMS;
 
   const staffQuery = useQuery({
-    queryKey: ["owner-staff", "directory", me?.businessId, today.slice(0, 7)],
-    queryFn: () => lumaposApi.getOwnerStaff() as Promise<LiveStaffPayload>,
+    queryKey: ["owner-staff", "directory", me?.businessId, me?.userId, me?.role, me?.outletId],
+    queryFn: () => lumaposApi.getOutletDirectory(),
     enabled: !demoMode && Boolean(me?.businessId) && !isWarehouseStaff,
   });
 

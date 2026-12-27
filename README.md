@@ -151,7 +151,7 @@ docker compose --env-file .env.local up -d lumapos-db
 docker compose --env-file .env.local ps
 ```
 
-Pada volume kosong, PostgreSQL menjalankan [SQL 01–16](db/init/) sesuai urutan. Tunggu sampai inisialisasi selesai dan status sehat. Jika gagal, periksa `docker logs --tail 60 lumapos-db` secara privat. Volume yang sudah berisi data tidak menjalankan ulang SQL tersebut.
+Pada volume kosong, PostgreSQL menjalankan [SQL 01–17](db/init/) sesuai urutan. Tunggu sampai inisialisasi selesai dan status sehat. Jika gagal, periksa `docker logs --tail 60 lumapos-db` secara privat. Volume yang sudah berisi data tidak menjalankan ulang SQL tersebut.
 
 Buka konsol PostgreSQL di container lalu lanjut ke [langkah 5](#5-buat-tiga-akun-database).
 
@@ -202,6 +202,7 @@ Jalankan berkas satu per satu sesuai urutan. Hentikan pada kesalahan pertama. Ja
 \i db/init/14-profit-and-qris.sql
 \i db/init/15-tenant-retirement.sql
 \i db/init/16-ledger-reconciliation.sql
+\i db/init/17-shift-lookup.sql
 ```
 
 ## 5. Buat tiga akun database
@@ -393,7 +394,7 @@ Skrip mengambil `main` dan menampilkan commit tujuan. Untuk membaca perubahan do
 
 1. Selesaikan antrean offline di perangkat dan shift asal. Selesaikan pengajuan, tutup semua shift, hentikan transaksi dan jeda pemulihan otomatis web. Pastikan ruang cukup untuk image, cadangan dan uji pemulihan.
 2. Ketik `UPDATE` hanya saat siap menghentikan web sementara. Jika memakai HP, Anda bisa membuka `tmux new -As lumamain` sebelum menjalankan perintah. Sambung kembali dengan `tmux attach -t lumamain` bila SSH terputus.
-3. Tunggu sampai backup database dan unggahan, uji pemulihan PostgreSQL, pemeriksaan agregat, pergantian web dan verifikasi selesai. Skrip menerapkan [SQL 15](db/init/15-tenant-retirement.sql) untuk pengarsipan akun dan [SQL 16](db/init/16-ledger-reconciliation.sql) untuk rekonsiliasi jika belum tercatat, setelah uji pemulihan. Lihat [pemeriksaan saldo lama](docs/TAHAP-11B.md). Penanda skema dasar tetap 14. Tabel `lumapos_deployments` mencatat migrasi berikutnya. Jika berhenti, baca pesannya sebelum mencoba lagi.
+3. Tunggu sampai backup database dan unggahan, uji pemulihan PostgreSQL, pemeriksaan agregat, pergantian web dan verifikasi selesai. Setelah uji pemulihan, skrip menerapkan migrasi yang belum tercatat secara berurutan. [SQL 15](db/init/15-tenant-retirement.sql) menangani pengarsipan akun, [SQL 16](db/init/16-ledger-reconciliation.sql) menangani rekonsiliasi, dan [SQL 17](db/init/17-shift-lookup.sql) menambah indeks untuk [mempercepat pencarian shift](docs/TAHAP-12.md). Lihat [pemeriksaan saldo lama](docs/TAHAP-11B.md). Penanda skema dasar tetap 14. Tabel `lumapos_deployments` mencatat migrasi berikutnya. Jika berhenti, baca pesannya sebelum mencoba lagi.
 4. Uji login pemilik dan kasir, akses cabang, stok, saldo dan laporan. Setelah sesuai, aktifkan lagi pemulihan otomatis dan buka kasir.
 
 | Perintah di `/root/lumapos` | Kegunaan |
@@ -412,7 +413,7 @@ Jika web masih berjalan dari `/root/lumapos-releases/.../app`, ikuti [aktivasi 1
 1. Selesaikan sinkronisasi dan tutup shift. Catat commit lama dengan `git rev-parse HEAD`. Cadangkan database, unggahan dan konfigurasi privat. Siapkan pemulihan dan hentikan transaksi.
 2. Periksa `git status --short` dan `git branch --show-current`. Pada `main` yang bersih, jalankan `git fetch origin main` lalu `git diff --name-status HEAD FETCH_HEAD`. Tinjau perubahan SQL dan konfigurasi sebelum melanjutkan. Jika perlu migrasi, uji pada salinan database dan ikuti urutan rilis. Jangan menjalankan semua SQL dari awal.
 3. Hentikan web saat memasuki pemeliharaan. Jalankan `git merge --ff-only FETCH_HEAD`. Bila Git menolak, pertahankan perubahan lokal dan periksa penyebabnya.
-4. Khusus pembaruan manual, gunakan pemilik skema dan koneksi ke database yang benar. Dari SQL 14 jalankan `psql -X -v ON_ERROR_STOP=1 -1 -d lumapos_db -f db/init/15-tenant-retirement.sql -f db/init/16-ledger-reconciliation.sql`. Dari SQL 15, sertakan hanya `-f db/init/16-ledger-reconciliation.sql`. Dalam konsol Docker `psql`, gunakan `\set ON_ERROR_STOP on`, lalu `BEGIN;`, muat berkas yang diperlukan secara berurutan dengan `\i /docker-entrypoint-initdb.d/15-tenant-retirement.sql` dan `\i /docker-entrypoint-initdb.d/16-ledger-reconciliation.sql` pada baris terpisah. Jalankan `COMMIT;` hanya jika semuanya sukses. Pastikan berkas tersedia di container.
+4. Untuk pembaruan manual, gunakan pemilik skema dan pastikan database tujuan benar. Dari SQL 14 jalankan `psql -X -v ON_ERROR_STOP=1 -1 -d lumapos_db -f db/init/15-tenant-retirement.sql -f db/init/16-ledger-reconciliation.sql -f db/init/17-shift-lookup.sql`. Hilangkan setiap pasangan `-f` dan nama berkas yang sudah diterapkan. Dari SQL 16, cukup sertakan `-f db/init/17-shift-lookup.sql`. Dalam konsol Docker `psql`, gunakan `\set ON_ERROR_STOP on` lalu `BEGIN;`. Muat setiap berkas yang diperlukan sesuai urutan dengan `\i`, misalnya `\i /docker-entrypoint-initdb.d/17-shift-lookup.sql`. Jalankan `COMMIT;` hanya jika semuanya sukses. Pastikan berkas tersedia di container.
 5. Untuk A/B/D, jalankan kembali perintah web dari langkah 6 sesuai metode. Untuk C/E, ulangi instalasi dependensi dan build, lalu hidupkan kembali proses atau layanannya. Jika memakai contoh systemd, gunakan `sudo systemctl stop lumapos` sebelum build dan `sudo systemctl start lumapos` sesudah build berhasil.
 6. Ulangi verifikasi langkah 8, cek saldo, stok, laporan dan akses cabang. Jika ada migrasi, pastikan image atau kode lama kompatibel dengan skema baru sebelum memulihkan versi sebelumnya.
 
