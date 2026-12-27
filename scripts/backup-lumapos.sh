@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# ==============================================================================
-# LumaPOS Automated Daily Backup (PostgreSQL + Uploads) + Optional Off-Site Sync
-# ==============================================================================
-# Cara pasang di VPS (jalan tiap jam 02:00):
-#   chmod +x ~/lumapos/scripts/backup-lumapos.sh
-#   crontab -e
-#   0 2 * * * /root/lumapos/scripts/backup-lumapos.sh >> /var/log/lumapos-backup.log 2>&1
-#
-# Opsional backup off-site ke Google Drive / S3 via rclone:
-#   0 2 * * * RCLONE_REMOTE="gdrive:lumapos-backups" /root/lumapos/scripts/backup-lumapos.sh >> /var/log/lumapos-backup.log 2>&1
-# ==============================================================================
-
+# Backup harian Docker. Lihat README untuk cron, rclone dan pemulihan.
 set -euo pipefail
+umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-$HOME/lumapos-backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-14}"
@@ -21,36 +11,57 @@ DB_USER="${DB_USER:-lumapos}"
 DB_NAME="${DB_NAME:-lumapos_db}"
 RCLONE_REMOTE="${RCLONE_REMOTE:-}"
 
-STAMP="$(date +%Y-%m-%d_%H%M)"
-mkdir -p "$BACKUP_DIR"
+fail() {
+  echo "[$(date -Iseconds)] Backup GAGAL. $1" >&2
+  exit 1
+}
 
-DB_FILE="$BACKUP_DIR/lumapos-db-${STAMP}.sql.gz"
-UPLOADS_FILE="$BACKUP_DIR/lumapos-uploads-${STAMP}.tar.gz"
+[[ $RETENTION_DAYS =~ ^[1-9][0-9]{0,5}$ ]] || fail 'RETENTION_DAYS harus berupa bilangan positif (1–999999).'
+[[ ! -L $BACKUP_DIR ]] || fail 'Folder cadangan tidak boleh berupa symlink.'
+mkdir -p -- "$BACKUP_DIR"
+BACKUP_DIR="$(realpath -- "$BACKUP_DIR")"
+cd "$(dirname "$(realpath "$0")")/.."
 
-echo "[$(date -Iseconds)] Mulai backup LumaPOS..."
+# Same lock as update.sh and restore.sh. Also serialize copies using the same destination.
+if [[ -d .git ]]; then
+  exec 9>> .git/lumapos-update.lock
+  flock -n 9 || fail 'Backup, update atau restore lain sedang berjalan.'
+  [[ ! -e .git/lumapos-restore.pending ]] || fail 'Restore sebelumnya belum selesai.'
+fi
+exec 8< "$BACKUP_DIR"
+flock -n 8 || fail 'Folder cadangan sedang dipakai backup lain.'
 
-# 1. Dump PostgreSQL 16 (terkompresi gzip)
-docker exec "$DB_CONTAINER" pg_dump -U "$DB_USER" -d "$DB_NAME" --no-owner --no-acl | gzip -9 > "$DB_FILE"
-echo "[$(date -Iseconds)] Database tersimpan: $DB_FILE ($(du -h "$DB_FILE" | cut -f1))"
+stamp="$(date +%Y-%m-%d_%H%M)"
+db="lumapos-db-$stamp.sql.gz"
+uploads="lumapos-uploads-$stamp.tar.gz"
+manifest="lumapos-$stamp.sha256"
+for name in "$db" "$uploads" "$manifest"; do
+  [[ ! -e $BACKUP_DIR/$name && ! -L $BACKUP_DIR/$name ]] || fail "Waktu $stamp sudah digunakan. Coba lagi menit berikutnya."
+done
+stage="$(mktemp -d "$BACKUP_DIR/.daily-XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
 
-# 2. Arsipkan file upload (foto produk, logo struk, selfie shift)
-if docker ps --format '{{.Names}}' | grep -qx "$WEB_CONTAINER"; then
-  docker exec "$WEB_CONTAINER" tar -czf - -C /app uploads 2>/dev/null > "$UPLOADS_FILE" || true
-  echo "[$(date -Iseconds)] Uploads tersimpan: $UPLOADS_FILE ($(du -h "$UPLOADS_FILE" | cut -f1))"
+echo "[$(date -Iseconds)] Mulai backup LumaPOS $stamp."
+docker exec "$DB_CONTAINER" pg_dump -U "$DB_USER" -d "$DB_NAME" --no-owner --no-acl 2>"$stage/db.err" \
+  | gzip -9 >"$stage/$db" || fail 'Dump PostgreSQL gagal. Periksa container, akses dan ruang disk.'
+docker exec "$WEB_CONTAINER" tar -czf - -C /app uploads >"$stage/$uploads" 2>"$stage/web.err" \
+  || fail 'Arsip unggahan gagal. Periksa container web, volume /app/uploads dan ruang disk.'
+
+[[ ! -s $stage/web.err ]] || fail 'Ada peringatan saat membaca unggahan. Coba lagi ketika tidak ada unggahan aktif.'
+
+python3 -B -m scripts.daily_backup publish "$stage" "$stamp" || fail 'Pasangan cadangan tidak diterbitkan.'
+echo "[$(date -Iseconds)] SQL, unggahan dan SHA-256 tersimpan di $BACKUP_DIR untuk $stamp."
+
+if [[ -n $RCLONE_REMOTE ]]; then
+  command -v rclone >/dev/null || fail 'rclone tidak ditemukan. Salinan lokal tetap tersedia.'
+  for name in "$manifest" "$uploads" "$db"; do
+    rclone copy "$BACKUP_DIR/$name" "$RCLONE_REMOTE" --immutable 2>"$stage/rclone.err" \
+      || fail "Pengiriman $name gagal. Salinan lokal tetap tersedia. Retensi ditunda."
+  done
+  echo "[$(date -Iseconds)] Ketiga berkas terkirim melalui rclone."
 fi
 
-# 3. Hapus backup lokal lebih lama dari RETENTION_DAYS (default 14 hari)
-find "$BACKUP_DIR" -type f \( -name "lumapos-db-*.sql.gz" -o -name "lumapos-uploads-*.tar.gz" \) -mtime +"$RETENTION_DAYS" -delete
-
-# 4. Sinkronisasi off-site via rclone jika dikonfigurasi
-if [[ -n "$RCLONE_REMOTE" ]]; then
-  if command -v rclone >/dev/null 2>&1; then
-    rclone copy "$DB_FILE" "$RCLONE_REMOTE"
-    [[ -s "$UPLOADS_FILE" ]] && rclone copy "$UPLOADS_FILE" "$RCLONE_REMOTE"
-    echo "[$(date -Iseconds)] Upload off-site selesai ke $RCLONE_REMOTE"
-  else
-    echo "[$(date -Iseconds)] PERINGATAN: RCLONE_REMOTE diset tetapi rclone belum terpasang."
-  fi
-fi
-
-echo "[$(date -Iseconds)] Backup LumaPOS selesai."
+python3 -B -m scripts.daily_backup prune "$BACKUP_DIR" "$stamp" "$RETENTION_DAYS" \
+  || fail 'Cadangan tersimpan tetapi rotasi lokal bermasalah.'
+echo "[$(date -Iseconds)] Backup LumaPOS selesai. Periksa dengan bash restore.sh verify $stamp"

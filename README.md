@@ -426,28 +426,29 @@ Jadwal berikut ditujukan untuk Compose di VPS Linux. Pada WSL, pastikan Docker D
 | Cakupan | Lokasi atau cara membuat |
 | --- | --- |
 | Data satu usaha | Pemilik membuka **Security Hub → Backup & Restore DB** untuk berkas JSON |
-| PostgreSQL dan unggahan seluruh VPS | [Skrip backup harian](scripts/backup-lumapos.sh) menghasilkan `.sql.gz` dan `.tar.gz` di `~/lumapos-backups` |
+| PostgreSQL dan unggahan seluruh VPS | [Skrip backup harian](scripts/backup-lumapos.sh) menghasilkan `.sql.gz`, `.tar.gz` dan `.sha256` di `~/lumapos-backups` |
 | Cadangan sebelum update | `~/lumapos-backups/main-*` berisi dump database, arsip unggahan, konfigurasi privat dan informasi rilis |
 
 #### Jadwal harian dan salinan di luar VPS
 
-Uji backup saat web berjalan. Contoh memakai akun root, nama database dan pengguna bawaan. Sesuaikan `DB_NAME` dan `DB_USER` jika berbeda.
+Gunakan checkout Git lengkap, Bash, Python 3, gzip dan flock di VPS Linux. Uji backup saat web dan database berjalan. Pilih waktu sepi setelah shift ditutup karena dump dan arsip unggahan dibuat berurutan. Contoh memakai akun root, nama database dan pengguna bawaan. Sesuaikan `DB_NAME` dan `DB_USER` jika berbeda.
 
 ```bash
 umask 077
-bash /root/lumapos/scripts/backup-lumapos.sh
-ls -lh /root/lumapos-backups/lumapos-{db,uploads}-*
+bash /root/lumapos/scripts/backup-lumapos.sh && bash /root/lumapos/restore.sh verify
 ```
 
-Cek **kedua** berkas dengan waktu yang sama. Jika web berhenti, arsip unggahan bisa tidak dibuat. Periksa integritas dengan `gzip -t` untuk SQL dan `tar -tzf` untuk unggahan. Uji pemulihan berkala di server terpisah.
+Skrip memeriksa format dump, integritas gzip dan isi arsip sebelum menerbitkan satu pasangan dengan waktu yang sama. Folder `uploads` kosong diperbolehkan. Backup gagal jika container berhenti, arsip rusak, ada proses pemeliharaan lain atau nama sudah dipakai pada menit yang sama. Periksa log dan ulangi setelah masalah teratasi. Jangan hapus backup lama untuk mencoba ulang.
 
-Tambahkan satu baris melalui `crontab -e` jika belum ada jadwal. Waktu 02.00 mengikuti zona waktu server. Skrip merotasi backup harian lokal dengan retensi bawaan 14 hari. Cadangan `main-*` dan `riwayat-rilis` dikelola terpisah.
+Tambahkan satu baris melalui `crontab -e` jika belum ada jadwal. Waktu 02.00 mengikuti zona waktu server. Update aplikasi tidak memasang cron. Periksa jadwal dengan `crontab -l` dan hasilnya dengan `tail -n 20 /var/log/lumapos-backup.log`.
+
+Skrip hanya merotasi pasangan lengkap di tingkat teratas folder setelah backup berhasil, termasuk pengiriman jika diaktifkan. Retensi lokal bawaan 14 hari, dapat diubah melalui `RETENTION_DAYS`. Folder `main-*`, `before-restore-*`, `riwayat-rilis`, pasangan tidak lengkap dan salinan luar VPS tetap dipertahankan.
 
 ```cron
 0 2 * * * umask 077 && /bin/bash /root/lumapos/scripts/backup-lumapos.sh >> /var/log/lumapos-backup.log 2>&1
 ```
 
-Untuk Google Drive, buat remote `gdrive` melalui `rclone config`. Ikuti [panduan Google Drive](https://rclone.org/drive/) dan [otorisasi untuk VPS tanpa browser](https://rclone.org/remote_setup/). Jaga token tetap privat. Uji salinan dan pastikan kedua berkas muncul di tujuan.
+Untuk Google Drive, buat remote `gdrive` melalui `rclone config`. Ikuti [panduan Google Drive](https://rclone.org/drive/) dan [otorisasi untuk VPS tanpa browser](https://rclone.org/remote_setup/). Jaga token tetap privat. Uji salinan dan pastikan ketiga berkas muncul di tujuan. Jika pengiriman gagal, salinan lokal tetap ada dan rotasi ditunda. Setelah uji lokal di atas, tunggu hingga menit berikutnya sebelum membuat backup baru.
 
 ```bash
 umask 077
@@ -466,8 +467,13 @@ Gunakan [restore.sh](restore.sh) di VPS Docker Compose yang sama dengan [alat up
 ```bash
 cd /root/lumapos
 bash restore.sh list
+bash restore.sh verify
 bash restore.sh check
 ```
+
+`verify` memeriksa pasangan terbaru tanpa menjalankan Docker. Untuk memeriksa waktu tertentu, gunakan `bash restore.sh verify 2026-12-26_0200`. Opsi `BACKUP_DIR` dapat digunakan untuk sumber lain, misalnya `BACKUP_DIR=/root/salinan bash restore.sh verify`. Folder rollback tetap di lokasi semula.
+
+Jika berkas SHA-256 tersedia, `verify`, `check` dan pemulihan menolak ketidakcocokan. Backup lama tanpa SHA-256 memunculkan peringatan. Jangan menghapus berkas SHA-256 untuk mengabaikan kegagalan. Gunakan hanya backup dari sumber tepercaya. Lanjutkan dengan `check` untuk memastikan data bisa dipulihkan.
 
 Untuk waktu tertentu gunakan misalnya `bash restore.sh check 2026-12-26_0200`. Skrip memeriksa `lumapos-db-*.sql.gz` dan `lumapos-uploads-*.tar.gz` dengan waktu yang sama di `~/lumapos-backups`. Arsip JSON dan folder `main-*` memakai prosedur lain. Pada salinan sementara tanpa jaringan, skrip menguji pemulihan database, migrasi skema lama mulai 03, hak akses ketiga role, RLS, agregat dan ekstraksi unggahan. Periksa perbedaan jumlah usaha, cabang, nota, produk dan file. Backup dengan shift terbuka atau pengajuan aktif ditolak. Pastikan ruang cukup untuk volume baru, cadangan dan uji pemulihan.
 

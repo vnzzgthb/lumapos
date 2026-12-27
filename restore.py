@@ -14,13 +14,14 @@ from urllib.parse import unquote, urlsplit
 import zlib
 
 import update as up
+from scripts import daily_backup as daily
 from scripts import lumapos_10b as ops
 from scripts.lumapos_10b import DB, WEB, Halt, need, run, inspect, identity, volume, sql, status, TOTALS
 
 ROOT, CONFIG, BACKUPS = up.ROOT, up.CONFIG, up.BACKUPS
 PENDING = ROOT / '.git/lumapos-restore.pending'
 DATA, UPLOAD = '/var/lib/postgresql/data', '/app/uploads'
-STAMP = r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}'
+STAMP = daily.STAMP
 RESERVE = 1024**3
 ROLES = ('DATABASE_URL','AUTH_DATABASE_URL','PLATFORM_DATABASE_URL')
 SUMMARY = """SELECT json_build_object('usaha',count(*),'nota',(SELECT count(*) FROM public.orders),
@@ -30,9 +31,11 @@ BUSINESSES = 'SELECT id FROM public.businesses ORDER BY id'
 
 
 def pairs():
-    need(BACKUPS.is_dir() and not BACKUPS.is_symlink(), 'Periksa folder lumapos-backups.')
+    # A custom source must never move the rollback directory.
+    source = Path(os.environ.get('BACKUP_DIR') or BACKUPS)
+    need(source.is_dir() and not source.is_symlink(), 'Periksa folder lumapos-backups.')
     files = {}
-    for path in BACKUPS.iterdir():
+    for path in source.iterdir():
         m = re.fullmatch(r'lumapos-(db|uploads)-('+STAMP+r')\.(sql|tar)\.gz', path.name)
         if not m or (m[1]=='db') != (m[3]=='sql'):
             continue
@@ -45,10 +48,14 @@ def pairs():
 def choose(mode, stamp):
     options=pairs()
     need(options, 'Tidak ada pasangan backup harian lengkap.')
+    if mode=='verify' and not stamp:
+        stamp=next(iter(options))
     if not stamp:
         print('Backup harian · waktu server · ukuran terkompresi')
         for i,(key,paths) in enumerate(options.items(),1):
-            print(f'{i:2}. {key}   {sum(p.stat().st_size for p in paths)/1024:.1f} KiB')
+            has_digest = daily.names(paths[0].parent,key)[2].is_file()
+            print(f'{i:2}. {key}   {sum(p.stat().st_size for p in paths)/1024:.1f} KiB',
+                  '· ada SHA-256' if has_digest else '· tanpa SHA-256')
         if mode=='list':
             return None
         need(sys.stdin.isatty(),'Pilih di terminal atau berikan waktu untuk check.')
@@ -66,8 +73,7 @@ def free(path):
 def unpack(source, target):
     # Read gzip all the way through its trailer. Limit temporary disk consumption.
     before=source.stat()
-    need(before.st_uid in (0,os.geteuid()) and not before.st_mode & 0o022,
-         'Pemilik atau izin backup tidak aman. Periksa asal berkas.')
+    daily.safe_file(source)
     with gzip.open(source,'rb') as src, target.open('xb') as out:
         while True:
             chunk=src.read(1024*1024)
@@ -84,31 +90,21 @@ def prepare(paths, folder):
     dump, raw, clean = (folder/name for name in ('database.sql','raw.tar','files.tar'))
     unpack(paths[0],dump)
     with dump.open('rb') as f:
-        need(b'-- PostgreSQL database dump\n' in f.read(4096),'Format SQL bukan pg_dump.')
+        header=f.read(4096)
         f.seek(max(0,dump.stat().st_size-4096))
-        need(b'-- PostgreSQL database dump complete\n' in f.read(),'Dump SQL tidak lengkap.')
+        daily.check_sql(header,f.read())
     unpack(paths[1],raw)
-    seen=set()
     count=0
-    # Rebuild from regular files only, without original owners, links or special headers.
+    # Strip the outer uploads directory, original owners and untrusted headers.
     with tarfile.open(raw,'r:') as src, tarfile.open(clean,'x:') as dst:
-        for item in src:
-            name=item.name.rstrip('/')
-            parts=name.split('/')
-            need(parts[0]=='uploads' and all(x not in ('','.','..') for x in parts)
-                 and name not in seen and not any(ord(c)<32 or c=='\\' for c in name)
-                 and (item.isfile() or item.isdir()) and not item.sparse,
-                 'Struktur arsip unggahan tidak aman.')
-            seen.add(name)
-            if item.isdir():
-                continue
-            need(len(parts)>1 and 0<=item.size<free(folder),'Periksa ukuran dan jalur unggahan.')
-            entry=tarfile.TarInfo('/'.join(parts[1:]))
+        for item,relative in daily.members(src):
+            need(item.size<free(folder),'Periksa ukuran unggahan.')
+            entry=tarfile.TarInfo(relative)
             entry.size=item.size
             entry.mode=0o600
             dst.addfile(entry,src.extractfile(item))
             count+=1
-    need(seen,'Arsip unggahan kosong tanpa folder uploads.')
+        daily.check_end(src.fileobj,src.offset)
     raw.unlink()
     print('SQL dan arsip terbaca. Jumlah file unggahan:',count,flush=True)
     return dump,clean
@@ -328,6 +324,12 @@ def execute(mode, stamp=None):
     if selected is None:
         return
     stamp,paths=selected
+    print('Memeriksa backup',stamp,flush=True)
+    daily.check_manifest(paths,stamp)
+    if mode=='verify':
+        daily.validate(paths)
+        print('Pemeriksaan berkas lulus. Gunakan bash restore.sh check',stamp,'untuk uji pemulihan.')
+        return
     need(not PENDING.exists(),'Restore sebelumnya tertunda. Periksa bash restore.sh rollback.')
     need(not CONFIG.is_symlink() and CONFIG.is_file(),'Periksa .env.local.')
     info=ops.discover()
@@ -394,13 +396,15 @@ if __name__=='__main__':
     os.umask(0o077)
     try:
         args=sys.argv[1:] or ['restore']
-        need((len(args)==1 and args[0] in ('list','check','restore','rollback')) or
-             (len(args)==2 and args[0] in ('check','restore') and re.fullmatch(STAMP,args[1])),
-             'Gunakan bash restore.sh [list | check [YYYY-MM-DD_HHMM] | restore [YYYY-MM-DD_HHMM] | rollback]')
+        need((len(args)==1 and args[0] in ('list','verify','check','restore','rollback')) or
+             (len(args)==2 and args[0] in ('verify','check','restore') and re.fullmatch(STAMP,args[1])),
+             'Gunakan bash restore.sh [list | verify [YYYY-MM-DD_HHMM] | check [YYYY-MM-DD_HHMM] | restore [YYYY-MM-DD_HHMM] | rollback]')
         execute(*args)
     except Halt as err:
         sys.exit('BERHENTI. '+str(err))
-    except (KeyboardInterrupt,EOFError):
+    except EOFError:
+        sys.exit("BERHENTI. Arsip terpotong atau masukan terminal berakhir.")
+    except KeyboardInterrupt:
         sys.exit('Dibatalkan. Periksa status layanan sebelum mengulangi.')
     except (OSError,ValueError,KeyError,TypeError,IndexError,tarfile.TarError,zlib.error) as err:
         sys.exit('BERHENTI. Periksa backup, ruang dan konfigurasi privat. '+type(err).__name__)

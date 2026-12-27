@@ -8,7 +8,7 @@ case "${1:-update}" in
   *) echo 'Gunakan bash update.sh [check|verify|rollback|cleanup]' >&2; exit 2 ;;
 esac
 exec 9> .git/lumapos-update.lock
-flock -n 9 || { echo 'Proses update lain masih berjalan.' >&2; exit 1; }
+flock -n 9 || { echo 'Backup, update atau restore lain sedang berjalan.' >&2; exit 1; }
 [[ ! -e .git/lumapos-restore.pending ]] || { echo 'Restore belum selesai. Periksa bash restore.sh rollback dahulu.' >&2; exit 1; }
 if [[ ${1:-update} == update ]]; then
   case "$(git remote get-url origin)" in
