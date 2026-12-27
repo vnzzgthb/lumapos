@@ -4,7 +4,7 @@ import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 20 + db/admin/{auth-role,runtime-roles}.sql.
+// Only for an ephemeral database initialized with db/init/01 through 21 + db/admin/{auth-role,runtime-roles}.sql.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -74,6 +74,7 @@ const financeAdmin={userId:financeOwner,businessId:financeBiz,outletId:financeOu
 const testDrawer=await account(financeBiz,financeOutlet), testCashier=await bind(financeBiz,financeOutlet,"cashier");
 const monthAdmin = await seedMonthlyHistory({dbQuery,id,person,business,outlet});
 const reportOwner=await person(), reportBiz=await business(reportOwner);
+const reportFinance=await bind(reportBiz,null,"co_owner_finance");
 const reports=await seedReportPeriods({dbQuery,b:reportBiz,owner:reportOwner,
   o:await outlet(reportBiz,"Report"),otherOutlet:await outlet(reportBiz,"Other")});
 const sharedUser = await person();
@@ -351,12 +352,41 @@ try {
     staffHelpers.requireRole = async () => ({session:{...admin,userId:manager,role:"outlet_manager",outletId:z}});
     assert.deepEqual((await listBranchOptions()).outlets.map(row=>row.id),[z]);
     staffHelpers.requireRole = async () => ({session:{...admin,businessId:reportBiz,userId:reportOwner,outletId:reports.o}});
-    const payroll = (await (await staff.GET(new Request("http://localhost/api/owner/staff?month=2026-01"))).json()).data;
+    const getPayroll = async () => (await (await staff.GET(new Request("http://localhost/api/owner/staff?month=2026-01"))).json()).data;
+    const payroll = await getPayroll();
     const employee = payroll.staffMemberships.find(row=>row.user_id===reportOwner);
     assert.equal(employee.shifts_this_month,54);
     assert.equal(employee.is_on_shift,true);
     assert.equal(Number(employee.auto_shortage_deduction),100);
     assert.equal(employee.last_shift_opened_at,"2026-01-11T21:00:00.000Z");
+
+    const waive = (waived,shiftId=reports.shift) => staff.PATCH(new Request("http://localhost/api/owner/staff",{
+      method:"PATCH",body:JSON.stringify({action:"toggle_shift_variance_waive",shiftId,waived}),
+    }));
+    const deduction = async () => Number((await getPayroll()).staffMemberships.find(row=>row.user_id===reportOwner).auto_shortage_deduction);
+    const snapshot = () => scalar(reportOwner,"SELECT to_jsonb(s)-'variance_waived' AS r FROM cashier_shifts s WHERE id=$1",[reports.shift]);
+    const before = await snapshot();
+    const first = await waive(true);
+    assert.equal(first.status,200,await first.clone().text());
+    assert.equal((await first.json()).data.variance_waived,true);
+    assert.equal((await waive(true)).status,200);
+    assert.equal(await deduction(),0);
+    assert.deepEqual(await snapshot(),before);
+    for (const status of ["open","closed"]) {
+      const ineligible = await scalar(reportOwner,"SELECT id r FROM cashier_shifts WHERE business_id=$1 AND status=$2 AND COALESCE(cash_variance,0)>=0 LIMIT 1",[reportBiz,status]);
+      assert.equal((await waive(true,ineligible)).status,404);
+    }
+    staffHelpers.requireRole = async () => ({session:admin});
+    assert.equal((await waive(false)).status,404);
+    const rpc = "SELECT * FROM public.set_shift_variance_waived($1,$2,false)";
+    assert.deepEqual(await query(clerk,rpc,[reportBiz,reports.shift]),[]);
+    staffHelpers.requireRole = async () => ({session:{...admin,businessId:reportBiz,userId:reportFinance,role:"co_owner_finance",outletId:null}});
+    assert.equal((await waive(false)).status,200);
+    assert.equal(await deduction(),100);
+    const audit = await query(reportOwner,`SELECT actor_id, new_data->'variance_waived' AS waived FROM audit_logs
+      WHERE entity_id=$1 AND action='SHIFT_VARIANCE_WAIVER_CHANGED' ORDER BY id`,[reports.shift]);
+    assert.deepEqual(audit,[{actor_id:reportOwner,waived:true},{actor_id:reportFinance,waived:false}]);
+    check("Bebaskan dan Potong Lagi hanya mengubah potongan shift minus, audit sekali per perubahan");
   } finally { staffHelpers.requireRole=originalRole; }
   check("Daftar cabang ringkas dan terisolasi, shift terakhir serta potongan bulanan sesuai");
   const list=await page(a);

@@ -668,15 +668,12 @@ export async function PATCH(request: Request) {
       }
       const updated = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
-          `UPDATE public.cashier_shifts
-           SET variance_waived = $1
-           WHERE id = $2 AND business_id = $3
-           RETURNING id, cash_variance, variance_waived`,
-          [body.waived, body.shiftId, session.businessId]
+          "SELECT * FROM public.set_shift_variance_waived($1, $2, $3)",
+          [session.businessId, body.shiftId, body.waived]
         );
         return res.rows[0] ?? null;
       });
-      if (!updated) return NextResponse.json({ error: "Shift tidak ditemukan." }, { status: 404 });
+      if (!updated) return NextResponse.json({ error: "Shift tidak ditemukan atau tidak memiliki selisih minus yang sudah ditutup." }, { status: 404 });
       return NextResponse.json({ data: updated });
     }
 

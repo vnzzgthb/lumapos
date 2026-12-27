@@ -631,7 +631,7 @@ export default function OwnerStaffPage() {
       await queryClient.invalidateQueries({ queryKey: ["owner-staff"] });
       setFeedback(
         waived
-          ? "Potongan selisih kas pada shift ini dibebaskan (tetap tercatat di log audit)."
+          ? "Potongan gaji dibebaskan. Saldo laci dan jurnal selisih kas tetap sama."
           : "Potongan selisih kas pada shift ini diaktifkan kembali ke payroll."
       );
     } catch (err) {
@@ -1287,7 +1287,7 @@ export default function OwnerStaffPage() {
                       Log Riwayat Shift Kasir &amp; Audit Blind Closing ({shiftLogs.length})
                     </h3>
                     <p className="text-[11px] text-ink-secondary">
-                      Selisih kas minus otomatis masuk potongan payroll kecuali dibebaskan Owner
+                      Bebaskan menghapus potongan gaji untuk shift ini. Selisih tetap tercatat sebagai beban usaha.
                     </p>
                   </div>
                 </div>
@@ -1407,7 +1407,7 @@ export default function OwnerStaffPage() {
                                       GPS
                                     </a>
                                   )}
-                                  {isShortage && (
+                                  {isShortage && !demoMode && (me?.role === "owner" || me?.role === "co_owner_finance") && (
                                     <button
                                       type="button"
                                       disabled={busy}
