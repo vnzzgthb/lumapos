@@ -459,10 +459,11 @@ export default function OwnerFinancePage() {
     setErrorMsg(null);
     try {
       setBusy(true);
-      const payAcc =
-        accounts.find((a) => a.id === newAssetPayAccId) ??
-        accounts.find((a) => a.accountType === "bank") ??
-        accounts[0];
+      const payAcc = accounts.find(a => a.id === newAssetPayAccId && a.outletId);
+      if (!payAcc) {
+        setErrorMsg("Pilih rekening aktif cabang untuk membayar aset.");
+        return;
+      }
       await lumaposApi.mutateOwnerFinance({
         action: "create_asset",
         assetName: newAssetName.trim(),
@@ -470,8 +471,8 @@ export default function OwnerFinancePage() {
         acquisitionCost: newAssetCost,
         salvageValue: newAssetSalvage,
         usefulLifeMonths: newAssetMonths,
-        financialAccountId: payAcc?.id,
-        outletId: selectedOutletId || payAcc?.outletId || undefined,
+        financialAccountId: payAcc.id,
+        outletId: payAcc.outletId,
       });
       await invalidateFinance();
       setAssetModalOpen(false);
@@ -989,7 +990,7 @@ export default function OwnerFinancePage() {
               {!demoMode && (
                 <button
                   type="button"
-                  onClick={() => setAssetModalOpen(true)}
+                  onClick={() => { setNewAssetPayAccId(""); setAssetModalOpen(true); }}
                   className="inline-flex h-10 items-center gap-1.5 rounded-control border border-pastel-lilac bg-white px-3.5 text-xs font-bold text-accent-violet"
                 >
                   <Plus className="h-4 w-4" strokeWidth={1.75} />
@@ -1408,11 +1409,13 @@ export default function OwnerFinancePage() {
                     Rekening Pembayaran Aset
                   </label>
                   <select
-                    value={newAssetPayAccId || accounts.find((a) => a.accountType === "bank")?.id || accounts[0]?.id || ""}
+                    required
+                    value={newAssetPayAccId}
                     onChange={(e) => setNewAssetPayAccId(e.target.value)}
                     className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-semibold text-ink-primary"
                   >
-                    {accounts.map((acc) => (
+                    <option value="">Pilih rekening pembayaran</option>
+                    {accounts.filter(a => a.outletId).map((acc) => (
                       <option key={acc.id} value={acc.id}>
                         {acc.name} ({acc.outletName || "Cabang"}) — {formatIDR(acc.currentBalance)}
                       </option>

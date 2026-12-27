@@ -1,6 +1,6 @@
 'use client';
 
-import { useQrisAccount } from "@/hooks/useQrisAccount";
+import { useBankAccount, useQrisAccount } from "@/hooks/useQrisAccount";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import Decimal from "decimal.js";
@@ -1039,13 +1039,7 @@ export default function PosCashierPage() {
   };
 
   const { account: qrisAccount, field: qrisField, message: qrisMessage } = useQrisAccount(ops?.financialAccounts);
-  const bankAccount = useMemo(
-    () =>
-      ops?.financialAccounts.find(
-        (a) => a.account_type === "bank" || a.account_type === "edc_settlement"
-      ) ?? null,
-    [ops?.financialAccounts]
-  );
+  const { account: bankAccount, field: bankField, message: bankMessage } = useBankAccount(ops?.financialAccounts);
   const qrisMdrRate = Number(qrisAccount?.mdr_rate_pct ?? 0);
   const qrisMdrMin = Number(qrisAccount?.mdr_min_amount ?? 0);
   const bankMdrRate = Number(bankAccount?.mdr_rate_pct ?? 0);
@@ -1270,22 +1264,21 @@ export default function PosCashierPage() {
       setPayError(qrisMessage);
       return;
     }
+    if ((payMethod === "bank_transfer" || (splitEnabled && splitMethod2 === "bank_transfer")) && !bankAccount) {
+      setPayError(bankMessage);
+      return;
+    }
+    const drawer = ops?.financialAccounts.find(a => a.account_type === "cash_drawer" && a.coa_code === "1101");
     const resolveAccountId = (method: string) =>
-      ops?.financialAccounts.find((a) =>
-        method === "cash"
-          ? a.account_type === "cash_drawer"
-          : method === "qris"
-          ? a.account_type === "qris_settlement" || a.account_type === "ewallet"
-          : method === "bank_transfer"
-          ? a.account_type === "bank" || a.account_type === "edc_settlement"
-          : false
-      )?.id ?? null;
+      method === "qris" ? qrisAccount?.id :
+      method === "cash" ? drawer?.id :
+      method === "bank_transfer" ? bankAccount?.id : null;
 
     const buildLeg = (method: "cash" | "qris" | "bank_transfer" | "kasbon", baseAmt: number, actualAmt: number) => {
       const leg: Record<string, unknown> = {
         method,
         amount: actualAmt,
-        financial_account_id: resolveAccountId(method),
+        financial_account_id: resolveAccountId(method) ?? null,
       };
       const surchargePct =
         method === "qris"
@@ -1317,6 +1310,10 @@ export default function PosCashierPage() {
         ]
       : [buildLeg(payMethod, totals.netAmount, paid)];
 
+    if (grandTotalDue > 0 && paymentLegs.some(leg => leg.method !== "kasbon" && !leg.financial_account_id)) {
+      setPayError("Rekening pembayaran cabang belum tersedia. Periksa kas laci atau rekening transfer dengan pemilik.");
+      return;
+    }
     const localCreatedAt = new Date().toISOString();
     const rpcPayload: Record<string, unknown> = {
       business_id: me.businessId,
@@ -3036,6 +3033,7 @@ export default function PosCashierPage() {
                   {(payMethod === "bank_transfer" || (splitEnabled && splitMethod2 === "bank_transfer")) && (
                     <div className="mb-5 rounded-tile border border-pastel-lilac bg-white/85 p-4 text-xs text-ink-secondary">
                       <p className="font-bold text-ink-primary">Mode Transfer Bank / Mesin EDC</p>
+                      {!demoMode && bankField}
                       {/* Biaya Admin / MDR EDC manual dibebankan ke pelanggan */}
                       <MdrSurchargeField
                         label="Biaya Admin / MDR EDC (%)"

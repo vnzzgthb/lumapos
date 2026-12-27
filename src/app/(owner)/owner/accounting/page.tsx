@@ -29,6 +29,13 @@ import {
 import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants, modalVariants, MOTION_SPRINGS } from "@/lib/motion/presets";
 
+type JournalAccount = { id: string; name: string; coa_code: string; outlet_id: string | null; outlet_name: string | null };
+type ManualLine = JournalLine & { financialAccountId?: string };
+const emptyJournal: ManualLine[] = [
+  { accountCode: "6104", debit: 0, credit: 0 },
+  { accountCode: "1103", debit: 0, credit: 0 },
+];
+
 type AccTab = "pnl" | "balance" | "cashflow" | "trial" | "journals" | "tax";
 const wibTodayStr = () =>
   new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
@@ -68,10 +75,12 @@ export default function OwnerAccountingPage() {
 
   const [manualOpen, setManualOpen] = useState(false);
   const [manualDesc, setManualDesc] = useState("");
-  const [manualLines, setManualLines] = useState<JournalLine[]>([
-    { accountCode: "6104", debit: 500000, credit: 0 },
-    { accountCode: "1103", debit: 0, credit: 500000 },
-  ]);
+  const [manualLines, setManualLines] = useState(emptyJournal);
+  const finance = useQuery({
+    queryKey: ["owner-finance", me?.businessId, startDate, endDate, selectedOutletId],
+    queryFn: () => lumaposApi.getOwnerFinance(selectedOutletId || undefined, startDate, endDate) as Promise<{ accounts: JournalAccount[] }>,
+    enabled: manualOpen && !demoMode && Boolean(me?.businessId),
+  });
   const [manualError, setManualError] = useState<string | null>(null);
   const [savingJournal, setSavingJournal] = useState(false);
 
@@ -129,6 +138,7 @@ export default function OwnerAccountingPage() {
       }
       setManualOpen(false);
       setManualDesc("");
+      setManualLines(emptyJournal);
       return;
     }
 
@@ -143,9 +153,12 @@ export default function OwnerAccountingPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-finance"] }),
+        queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
       ]);
       setManualOpen(false);
       setManualDesc("");
+      setManualLines(emptyJournal);
     } catch (err) {
       setManualError((err as Error).message);
     } finally {
@@ -634,7 +647,7 @@ export default function OwnerAccountingPage() {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="glass-app-shell w-full max-w-xl space-y-4 p-6"
+              className="glass-app-shell max-h-[90dvh] w-full max-w-xl space-y-4 overflow-y-auto p-6"
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold text-ink-primary">Input Jurnal Manual (Double-Entry)</h3>
@@ -661,10 +674,11 @@ export default function OwnerAccountingPage() {
                 {manualLines.map((ln, idx) => (
                   <div key={idx} className="grid grid-cols-12 gap-2">
                     <select
+                      aria-label={`Kode akun baris ${idx + 1}`}
                       value={ln.accountCode}
                       onChange={(e) => {
                         const next = [...manualLines];
-                        next[idx] = { ...ln, accountCode: e.target.value };
+                        next[idx] = { ...ln, accountCode: e.target.value, financialAccountId: undefined };
                         setManualLines(next);
                       }}
                       className="col-span-6 h-10 rounded-control border border-pastel-lilac bg-white px-2 text-xs"
@@ -678,6 +692,8 @@ export default function OwnerAccountingPage() {
                     <input
                       type="number"
                       min={0}
+                      step="0.01"
+                      aria-label={`Debit baris ${idx + 1}`}
                       placeholder="Debit"
                       value={ln.debit || ""}
                       onChange={(e) => {
@@ -690,6 +706,8 @@ export default function OwnerAccountingPage() {
                     <input
                       type="number"
                       min={0}
+                      step="0.01"
+                      aria-label={`Kredit baris ${idx + 1}`}
                       placeholder="Kredit"
                       value={ln.credit || ""}
                       onChange={(e) => {
@@ -699,6 +717,25 @@ export default function OwnerAccountingPage() {
                       }}
                       className="col-span-3 h-10 rounded-control border border-pastel-lilac bg-white px-2.5 text-right text-xs font-bold tabular-nums"
                     />
+                    {!demoMode && /^110[1-4]$/.test(ln.accountCode) && (
+                      <select
+                        required
+                        aria-label={`Rekening baris ${idx + 1}`}
+                        value={ln.financialAccountId ?? ""}
+                        onChange={e => {
+                          const next = [...manualLines];
+                          next[idx] = { ...ln, financialAccountId: e.target.value };
+                          setManualLines(next);
+                        }}
+                        className="col-span-12 h-10 rounded-control border border-pastel-lilac bg-white px-2 text-xs"
+                      >
+                        <option value="">{finance.isError ? "Gagal memuat rekening" : finance.isPending
+                          ? "Memuat rekening…" : "Pilih rekening cabang yang saldonya berubah"}</option>
+                        {finance.data?.accounts.filter(a => a.outlet_id && a.coa_code === ln.accountCode).map(a => (
+                          <option key={a.id} value={a.id}>{a.outlet_name} · {a.name}</option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 ))}
               </div>

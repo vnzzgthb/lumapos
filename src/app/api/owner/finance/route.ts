@@ -127,7 +127,7 @@ export async function POST(request: Request) {
     if (action === "create_account") {
       const name = strField(body.name, 120);
       const accountType = body.accountType as (typeof ACCOUNT_TYPES)[number];
-      const coaCode = strField(body.coaCode, 4) || (accountType === "cash_drawer" ? "1101" : accountType === "cash_vault" ? "1102" : accountType === "bank" ? "1103" : "1104");
+      const coaCode = (accountType === "cash_drawer" ? "1101" : accountType === "cash_vault" ? "1102" : accountType === "bank" ? "1103" : "1104");
       const openingBalance = parseDecimal(body.openingBalance ?? 0);
       const isCashType = CASH_ACCOUNT_TYPES.has(accountType);
       const mdrRatePct = isCashType
@@ -138,8 +138,7 @@ export async function POST(request: Request) {
       if (
         !name ||
         !ACCOUNT_TYPES.includes(accountType) ||
-        (accountType === "qris_settlement" && coaCode !== "1104") ||
-        !VALID_COA_CODE_RE.test(coaCode) ||
+        (body.coaCode != null && body.coaCode !== coaCode) ||
         !openingBalance ||
         !mdrRatePct ||
         !mdrMinAmount
@@ -290,8 +289,9 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Data transaksi kas/OPEX tidak lengkap atau tidak valid." }, { status: 400 });
       }
       const coaCode = strField(body.coaCode, 4) || DEFAULT_COA_BY_KIND[entryKind];
-      if (!VALID_COA_CODE_RE.test(coaCode)) {
-        return NextResponse.json({ error: "Kode CoA harus 4 digit angka." }, { status: 400 });
+      if (!VALID_COA_CODE_RE.test(coaCode) ||
+          (entryKind === "opex" ? !/^610[1-8]$/.test(coaCode) : coaCode !== DEFAULT_COA_BY_KIND[entryKind])) {
+        return NextResponse.json({ error: "Kode akun tidak sesuai jenis transaksi." }, { status: 400 });
       }
       const expenseDate = isDateStr(body.expenseDate) ? body.expenseDate : wibDateStr();
       const isRecurring = body.isRecurring === true;
@@ -395,25 +395,18 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Data aset tetap tidak valid." }, { status: 400 });
       }
       const outletId = isUuid(body.outletId) ? body.outletId : null;
-      const finAccId = isUuid(body.financialAccountId) ? body.financialAccountId : null;
-
+      if (!isUuid(body.financialAccountId)) {
+        return NextResponse.json({ error: "Pilih rekening pembayaran aset agar pembelian tercatat di jurnal." }, { status: 400 });
+      }
       const data = await withUserDbContext(session.userId, async (client) => {
-        let resolvedOutletId = outletId;
-        let payAcc: { id: string; coa_code: string; outlet_id: string | null } | null = null;
-        if (finAccId) {
-          const accRes = await client.query<{ id: string; coa_code: string; outlet_id: string | null }>(
-            "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE is_active AND id = $1 AND business_id = $2 FOR UPDATE",
-            [finAccId, session.businessId]
-          );
-          payAcc = accRes.rows[0] ?? null;
-          if (!payAcc) throw { code: "P0001", message: "Akun pembayaran aset tidak ditemukan." };
-          if (resolvedOutletId && payAcc.outlet_id !== resolvedOutletId) {
-            throw { code: "P0001", message: "Rekening pembayaran aset harus milik cabang yang sama." };
-          }
-          if (!resolvedOutletId && payAcc.outlet_id) resolvedOutletId = payAcc.outlet_id;
+        const { rows: [payAcc] } = await client.query<{ id: string; coa_code: string; outlet_id: string | null }>(
+          "SELECT id, coa_code, outlet_id FROM public.financial_accounts WHERE is_active AND id = $1 AND business_id = $2 FOR UPDATE",
+          [body.financialAccountId, session.businessId]
+        );
+        if (!payAcc?.outlet_id || (outletId && payAcc.outlet_id !== outletId)) {
+          throw { code: "P0001", message: "Rekening pembayaran aset harus aktif dan milik cabang yang sama." };
         }
-        if (payAcc && !payAcc.outlet_id) throw { code: "P0001", message: "Pilih rekening cabang untuk aset ini." };
-        resolvedOutletId = await writeOutlet(client, session, resolvedOutletId);
+        const resolvedOutletId = await writeOutlet(client, session, payAcc.outlet_id);
 
         const res = await client.query<{ id: string }>(
           `INSERT INTO public.fixed_assets
@@ -433,27 +426,25 @@ export async function POST(request: Request) {
         );
         const assetId = res.rows[0].id;
 
-        if (payAcc) {
-          const amtStr = acquisitionCost.toFixed(2);
-          await client.query(
-            "UPDATE public.financial_accounts SET current_balance = current_balance - $1 WHERE id = $2",
-            [amtStr, payAcc.id]
-          );
-          const jRes = await client.query<{ id: string }>(
-            `INSERT INTO public.journal_entries
-               (business_id, outlet_id, entry_number, entry_date, reference_type, reference_id, description, created_by)
-             VALUES ($1, $2, $3, $4::date, 'manual', $5, $6, $7)
-             RETURNING id`,
-            [session.businessId, resolvedOutletId, docCode("JRN-AST"), purchaseDate, assetId, `Pembelian Aset: ${assetName}`, session.userId]
-          );
-          await client.query(
-            `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo, financial_account_id)
-             VALUES
-               ($1, $2, '1301', $4, 0.00, 'Perolehan aset tetap', NULL),
-               ($1, $2, $3, 0.00, $4, 'Pembayaran aset tetap', $5)`,
-            [jRes.rows[0].id, session.businessId, payAcc.coa_code, amtStr, payAcc.id]
-          );
-        }
+        const amtStr = acquisitionCost.toFixed(2);
+        await client.query(
+          "UPDATE public.financial_accounts SET current_balance = current_balance - $1 WHERE id = $2",
+          [amtStr, payAcc.id]
+        );
+        const jRes = await client.query<{ id: string }>(
+          `INSERT INTO public.journal_entries
+             (business_id, outlet_id, entry_number, entry_date, reference_type, reference_id, description, created_by)
+           VALUES ($1, $2, $3, $4::date, 'manual', $5, $6, $7)
+           RETURNING id`,
+          [session.businessId, resolvedOutletId, docCode("JRN-AST"), purchaseDate, assetId, `Pembelian Aset: ${assetName}`, session.userId]
+        );
+        await client.query(
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo, financial_account_id)
+           VALUES
+             ($1, $2, '1301', $4, 0.00, 'Perolehan aset tetap', NULL),
+             ($1, $2, $3, 0.00, $4, 'Pembayaran aset tetap', $5)`,
+          [jRes.rows[0].id, session.businessId, payAcc.coa_code, amtStr, payAcc.id]
+        );
 
         return { id: assetId, assetCode };
       });

@@ -4,7 +4,7 @@ import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 15 + db/admin/{auth-role,runtime-roles}.sql.
+// Only for an ephemeral database initialized with db/init/01 through 16 + db/admin/{auth-role,runtime-roles}.sql.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -343,6 +343,15 @@ try {
   assert.equal(dash.kpis.net_profit,calc.pnl.netProfit);
   assert.equal(dash.kpis.net_cash_flow,calc.cashFlow.netChange);
   check("Laba dasbor sama dengan laporan termasuk 4201, pembelian aset tetap arus investasi");
+  const {checkLedgerIntegrity} = await import("./test-ledger-integrity.mjs");
+  const accounting = loadTs("../app/api/owner/accounting/route",resolve);
+  await checkLedgerIntegrity({admin:financeAdmin,drawer:testDrawer,foreignDrawer:draw,scalar,postFinance,
+    settle:async body=>{
+      const helpers=modules["@/lib/api/routeHelpers"];
+      const original=helpers.requireRole;
+      helpers.requireRole=async()=>({session:{...financeAdmin,role:"cashier",userId:testCashier}});
+      try { return await send(operations.POST,body); } finally { helpers.requireRole=original; }
+    },journal:body=>send(accounting.POST,body),statements:computeLiveSakEmkmStatements,check});
 } finally {
   await getDbPool().end();
   delete globalThis.__lumaposPgPool;

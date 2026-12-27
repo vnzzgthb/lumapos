@@ -1,6 +1,6 @@
 'use client';
 
-import { useQrisAccount } from "@/hooks/useQrisAccount";
+import { useBankAccount, useQrisAccount } from "@/hooks/useQrisAccount";
 import { useMemo, useState } from "react";
 import Decimal from "decimal.js";
 import { AnimatePresence, motion } from "framer-motion";
@@ -33,6 +33,7 @@ const remainingOf = (ar: CustomerReceivable) =>
 export default function PosReceivablesPage() {
   const { demoMode, ops, invalidatePos } = usePosLiveData();
   const { account: qrisAccount, field: qrisField, message: qrisMessage } = useQrisAccount(ops?.financialAccounts);
+  const { account: bankAccount, field: bankField, message: bankMessage } = useBankAccount(ops?.financialAccounts);
   const demoStore = useOperationsStore();
 
   const [payTarget, setPayTarget] = useState<CustomerReceivable | null>(null);
@@ -90,16 +91,16 @@ export default function PosReceivablesPage() {
     const accounts = ops?.financialAccounts ?? [];
     const targetAccount = accounts.find((a) =>
       payMethod === "cash"
-        ? a.account_type === "cash_drawer"
+        ? a.account_type === "cash_drawer" && a.coa_code === "1101"
         : payMethod === "qris"
         ? a.id === qrisAccount?.id
-        : a.account_type === "bank" || a.account_type === "edc_settlement"
+        : a.id === bankAccount?.id
     );
 
     if (!targetAccount) {
       if (payMethod === "qris") return setErrorMsg(qrisMessage);
-      const label = payMethod === "cash" ? "Kas Laci" : "Rekening Bank";
-      setErrorMsg(`Cabang ini belum punya akun ${label} aktif. Minta Owner menambahkannya di menu Keuangan.`);
+      if (payMethod === "bank_transfer") return setErrorMsg(bankMessage);
+      setErrorMsg("Cabang ini belum punya Kas Laci aktif. Minta pemilik menambahkannya di menu Keuangan.");
       return;
     }
 
@@ -355,6 +356,7 @@ export default function PosReceivablesPage() {
               </div>
 
               {!demoMode && payMethod === "qris" && qrisField}
+              {!demoMode && payMethod === "bank_transfer" && bankField}
               {errorMsg && (
                 <div
                   role="alert"

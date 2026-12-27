@@ -170,10 +170,12 @@ class ArchiveCheck(unittest.TestCase):
 
     def test_schema_guard(self):
         with patch.object(u,'sql',return_value='f'):
-            self.assertEqual([p.name for p in u.plan('temp')],['15-tenant-retirement.sql'])
+            self.assertEqual([p.name for p in u.plan('temp')],['15-tenant-retirement.sql','16-ledger-reconciliation.sql'])
             with patch.object(u,'sql',side_effect=['t','15-tenant-retirement.sql']):
+                self.assertEqual([p.name for p in u.plan('temp')],['16-ledger-reconciliation.sql'])
+            with patch.object(u,'sql',side_effect=['t','15-tenant-retirement.sql\n16-ledger-reconciliation.sql']):
                 self.assertEqual(u.plan('temp'),[])
-            with patch.object(u,'MIGRATIONS',(('15-tenant-retirement.sql',''),)), self.assertRaises(u.Halt):
+            with patch.object(u,'MIGRATIONS',(u.MIGRATIONS[0],('16-ledger-reconciliation.sql',''))), self.assertRaises(u.Halt):
                 u.plan('temp')
             with patch.object(u,'MIGRATIONS',(('15-untested.sql',''),)), self.assertRaises(u.Halt):
                 u.plan('temp')

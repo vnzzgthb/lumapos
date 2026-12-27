@@ -356,7 +356,7 @@ export const lumaposApi = {
     entryDate?: string;
     description: string;
     outletId?: string | null;
-    lines: { accountCode: string; debit: number; credit: number; memo?: string }[];
+    lines: { accountCode: string; debit: number; credit: number; memo?: string; financialAccountId?: string }[];
   }) =>
     apiFetch<{ id: string; entryNumber: string }>("/api/owner/accounting", {
       method: "POST",

@@ -1,3 +1,4 @@
+import { writeOutlet } from "@/lib/api/outletScope";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
@@ -100,9 +101,11 @@ export async function POST(request: Request) {
 
   const description = strField(body.description, 240) || "Jurnal Penyesuaian Manual";
   const entryDate = isDateStr(body.entryDate) ? body.entryDate : wibDateStr();
-  const outletId = isUuid(body.outletId) ? body.outletId : session.outletId ?? null;
+  if (body.outletId != null && !isUuid(body.outletId)) {
+    return NextResponse.json({ error: "Cabang tidak valid." }, { status: 400 });
+  }
 
-  const parsedLines: { accountCode: string; debit: Decimal; credit: Decimal; memo: string | null }[] = [];
+  const parsedLines: { accountCode: string; accountId: string | null; debit: Decimal; credit: Decimal; memo: string | null }[] = [];
   let totalDr = new Decimal(0);
   let totalCr = new Decimal(0);
 
@@ -122,10 +125,17 @@ export async function POST(request: Request) {
     }
     if (debit.isZero() && credit.isZero()) continue;
 
+    const needsAccount = /^110[1-4]$/.test(accountCode);
+    const accountId = isUuid(ln.financialAccountId) ? ln.financialAccountId.toLowerCase() : null;
+    if (needsAccount ? !accountId : ln.financialAccountId != null) {
+      return NextResponse.json({ error: "Pilih rekening cabang yang sesuai untuk setiap baris kas, bank atau settlement." }, { status: 400 });
+    }
+
     totalDr = totalDr.plus(debit);
     totalCr = totalCr.plus(credit);
     parsedLines.push({
       accountCode,
+      accountId,
       debit,
       credit,
       memo: strField(ln.memo, 160) || null,
@@ -156,6 +166,28 @@ export async function POST(request: Request) {
         };
       }
 
+      // Lock all target accounts in a consistent order before posting either side.
+      const ids = parsedLines.flatMap(line => line.accountId ? [line.accountId] : []);
+      let outletId: string | null = session.outletId ?? null;
+      if (ids.length) {
+        const accounts = await client.query<{ id: string; outlet_id: string | null; coa_code: string }>(
+          `SELECT id, outlet_id, coa_code FROM public.financial_accounts
+           WHERE business_id=$1 AND is_active AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
+          [session.businessId, ids]
+        );
+        outletId = await writeOutlet(client, session, body.outletId ?? accounts.rows[0]?.outlet_id);
+        const byId = new Map(accounts.rows.map(a => [a.id, a]));
+        for (const line of parsedLines) {
+          if (!line.accountId) continue;
+          const account = byId.get(line.accountId);
+          if (!account || account.outlet_id !== outletId || account.coa_code !== line.accountCode) {
+            throw { code: "P0001", message: "Rekening jurnal harus aktif, sesuai kode akun dan berada di cabang yang sama." };
+          }
+        }
+      } else if (body.outletId != null) {
+        outletId = await writeOutlet(client, session, body.outletId);
+      }
+
       const entryNumber = docCode("JRN-MNL");
       const jRes = await client.query<{ id: string }>(
         `INSERT INTO public.journal_entries
@@ -167,10 +199,18 @@ export async function POST(request: Request) {
       const journalId = jRes.rows[0].id;
 
       for (const ln of parsedLines) {
+        if (ln.accountId) {
+          await client.query(
+            `UPDATE public.financial_accounts SET current_balance = current_balance + $1::numeric
+             WHERE id=$2 AND business_id=$3`,
+            [ln.debit.minus(ln.credit).toFixed(2), ln.accountId, session.businessId]
+          );
+        }
+        // The existing drawer trigger also links the movement to the active shift.
         await client.query(
-          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [journalId, session.businessId, ln.accountCode, ln.debit.toFixed(2), ln.credit.toFixed(2), ln.memo]
+          `INSERT INTO public.journal_lines (journal_entry_id, business_id, account_code, debit, credit, memo, financial_account_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [journalId, session.businessId, ln.accountCode, ln.debit.toFixed(2), ln.credit.toFixed(2), ln.memo, ln.accountId]
         );
       }
 
