@@ -151,7 +151,7 @@ docker compose --env-file .env.local up -d lumapos-db
 docker compose --env-file .env.local ps
 ```
 
-Pada volume kosong, PostgreSQL menjalankan [SQL 01–17](db/init/) sesuai urutan. Tunggu sampai inisialisasi selesai dan status sehat. Jika gagal, periksa `docker logs --tail 60 lumapos-db` secara privat. Volume yang sudah berisi data tidak menjalankan ulang SQL tersebut.
+Pada volume kosong, PostgreSQL menjalankan [SQL 01–18](db/init/) sesuai urutan. Tunggu sampai inisialisasi selesai dan status sehat. Jika gagal, periksa `docker logs --tail 60 lumapos-db` secara privat. Volume yang sudah berisi data tidak menjalankan ulang SQL tersebut.
 
 Buka konsol PostgreSQL di container lalu lanjut ke [langkah 5](#5-buat-tiga-akun-database).
 
@@ -203,6 +203,7 @@ Jalankan berkas satu per satu sesuai urutan. Hentikan pada kesalahan pertama. Ja
 \i db/init/15-tenant-retirement.sql
 \i db/init/16-ledger-reconciliation.sql
 \i db/init/17-shift-lookup.sql
+\i db/init/18-license-management.sql
 ```
 
 ## 5. Buat tiga akun database
@@ -378,7 +379,7 @@ Harapkan HTTP 200, `status` bernilai `ok` dan `database` bernilai `connected`. [
 | Login kembali ke halaman masuk | Cek `AUTH_SECRET`, HTTPS, domain dan header proxy. |
 | Perubahan URL belum terlihat | Build ulang web setelah mengubah `NEXT_PUBLIC_*`. |
 
-**Cakupan uji.** Instalasi dependensi, build produksi, `npm start`, database kosong dengan SQL 01–15, tiga role, kesehatan web dan login Super Admin diuji di Linux dengan Node.js 24 dan PostgreSQL 16. Pengujian SQL memakai driver PostgreSQL. Langkah interaktif `psql`, Docker, proxy, systemd dan Windows perlu divalidasi di lingkungan tujuan.
+**Cakupan uji.** Instalasi dependensi, build produksi, `npm start`, database kosong dengan SQL 01–18, tiga role, kesehatan web dan login Super Admin diuji di Linux dengan Node.js 24 dan PostgreSQL 16. Pengujian SQL memakai driver PostgreSQL. Langkah interaktif `psql`, Docker, proxy, systemd dan Windows perlu divalidasi di lingkungan tujuan.
 
 ## Update VPS
 
@@ -394,7 +395,7 @@ Skrip mengambil `main` dan menampilkan commit tujuan. Untuk membaca perubahan do
 
 1. Selesaikan antrean offline di perangkat dan shift asal. Selesaikan pengajuan, tutup semua shift, hentikan transaksi dan jeda pemulihan otomatis web. Pastikan ruang cukup untuk image, cadangan dan uji pemulihan.
 2. Ketik `UPDATE` hanya saat siap menghentikan web sementara. Jika memakai HP, Anda bisa membuka `tmux new -As lumamain` sebelum menjalankan perintah. Sambung kembali dengan `tmux attach -t lumamain` bila SSH terputus.
-3. Tunggu sampai backup database dan unggahan, uji pemulihan PostgreSQL, pemeriksaan agregat, pergantian web dan verifikasi selesai. Setelah uji pemulihan, skrip menerapkan migrasi yang belum tercatat secara berurutan. [SQL 15](db/init/15-tenant-retirement.sql) menangani pengarsipan akun, [SQL 16](db/init/16-ledger-reconciliation.sql) menangani rekonsiliasi, dan [SQL 17](db/init/17-shift-lookup.sql) menambah indeks untuk [mempercepat pencarian shift](docs/TAHAP-12.md). Lihat [pemeriksaan saldo lama](docs/TAHAP-11B.md). Penanda skema dasar tetap 14. Tabel `lumapos_deployments` mencatat migrasi berikutnya. Jika berhenti, baca pesannya sebelum mencoba lagi.
+3. Tunggu sampai backup database dan unggahan, uji pemulihan PostgreSQL, pemeriksaan agregat, pergantian web dan verifikasi selesai. Setelah uji pemulihan, skrip menerapkan migrasi yang belum tercatat secara berurutan. [SQL 15](db/init/15-tenant-retirement.sql) menangani pengarsipan akun, [SQL 16](db/init/16-ledger-reconciliation.sql) menangani rekonsiliasi, dan [SQL 17](db/init/17-shift-lookup.sql) menambah indeks untuk [mempercepat pencarian shift](docs/TAHAP-12.md). [SQL 18](db/init/18-license-management.sql) menambah data pelanggan dan riwayat lisensi. Lihat [pemeriksaan saldo lama](docs/TAHAP-11B.md). Penanda skema dasar tetap 14. Tabel `lumapos_deployments` mencatat migrasi berikutnya. Jika berhenti, baca pesannya sebelum mencoba lagi.
 4. Uji login pemilik dan kasir, akses cabang, stok, saldo dan laporan. Setelah sesuai, aktifkan lagi pemulihan otomatis dan buka kasir.
 
 | Perintah di `/root/lumapos` | Kegunaan |
@@ -413,7 +414,7 @@ Jika web masih berjalan dari `/root/lumapos-releases/.../app`, ikuti [aktivasi 1
 1. Selesaikan sinkronisasi dan tutup shift. Catat commit lama dengan `git rev-parse HEAD`. Cadangkan database, unggahan dan konfigurasi privat. Siapkan pemulihan dan hentikan transaksi.
 2. Periksa `git status --short` dan `git branch --show-current`. Pada `main` yang bersih, jalankan `git fetch origin main` lalu `git diff --name-status HEAD FETCH_HEAD`. Tinjau perubahan SQL dan konfigurasi sebelum melanjutkan. Jika perlu migrasi, uji pada salinan database dan ikuti urutan rilis. Jangan menjalankan semua SQL dari awal.
 3. Hentikan web saat memasuki pemeliharaan. Jalankan `git merge --ff-only FETCH_HEAD`. Bila Git menolak, pertahankan perubahan lokal dan periksa penyebabnya.
-4. Untuk pembaruan manual, gunakan pemilik skema dan pastikan database tujuan benar. Dari SQL 14 jalankan `psql -X -v ON_ERROR_STOP=1 -1 -d lumapos_db -f db/init/15-tenant-retirement.sql -f db/init/16-ledger-reconciliation.sql -f db/init/17-shift-lookup.sql`. Hilangkan setiap pasangan `-f` dan nama berkas yang sudah diterapkan. Dari SQL 16, cukup sertakan `-f db/init/17-shift-lookup.sql`. Dalam konsol Docker `psql`, gunakan `\set ON_ERROR_STOP on` lalu `BEGIN;`. Muat setiap berkas yang diperlukan sesuai urutan dengan `\i`, misalnya `\i /docker-entrypoint-initdb.d/17-shift-lookup.sql`. Jalankan `COMMIT;` hanya jika semuanya sukses. Pastikan berkas tersedia di container.
+4. Untuk pembaruan manual, gunakan pemilik skema dan pastikan database tujuan benar. Dari SQL 14 jalankan `psql -X -v ON_ERROR_STOP=1 -1 -d lumapos_db -f db/init/15-tenant-retirement.sql -f db/init/16-ledger-reconciliation.sql -f db/init/17-shift-lookup.sql -f db/init/18-license-management.sql`. Hilangkan setiap pasangan `-f` dan nama berkas yang sudah diterapkan. Dari SQL 17, cukup sertakan `-f db/init/18-license-management.sql`. Dalam konsol Docker `psql`, gunakan `\set ON_ERROR_STOP on` lalu `BEGIN;`. Muat setiap berkas yang diperlukan sesuai urutan dengan `\i`, misalnya `\i /docker-entrypoint-initdb.d/18-license-management.sql`. Jalankan `COMMIT;` hanya jika semuanya sukses. Pastikan berkas tersedia di container.
 5. Untuk A/B/D, jalankan kembali perintah web dari langkah 6 sesuai metode. Untuk C/E, ulangi instalasi dependensi dan build, lalu hidupkan kembali proses atau layanannya. Jika memakai contoh systemd, gunakan `sudo systemctl stop lumapos` sebelum build dan `sudo systemctl start lumapos` sesudah build berhasil.
 6. Ulangi verifikasi langkah 8, cek saldo, stok, laporan dan akses cabang. Jika ada migrasi, pastikan image atau kode lama kompatibel dengan skema baru sebelum memulihkan versi sebelumnya.
 
@@ -530,7 +531,13 @@ Salin juga isi `UPLOAD_DIR` dan simpan salinan `.env.local` secara terenkripsi. 
 
 #### Super Admin
 
-Di `/login`, pilih **Admin Utama** dan masukkan `PLATFORM_ADMIN_USERNAME` serta `PLATFORM_ADMIN_PASSWORD`. Setelah diarahkan ke `/superadmin`, isi **Buat Akun Pembeli (Owner UMKM)**, atur masa aktif serta kuota cabang dan pegawai. Pilih **Buat Akun Owner & Aktifkan Lisensi**. Sampaikan akun dan sandi sementara melalui jalur privat. Panel ini juga dipakai untuk mengubah masa aktif, menangguhkan akun atau mengatur ulang sandi.
+Di `/login`, pilih **Admin Utama** dan masukkan `PLATFORM_ADMIN_USERNAME` serta `PLATFORM_ADMIN_PASSWORD`. Di `/superadmin`, pelanggan berarti pemilik usaha yang berlangganan LumaPOS. Di HP, pilih **Buat akun** untuk menuju formulir.
+
+1. Isi nama pemilik, username, sandi sementara, masa aktif dan kuota. Label usaha, nama paket, nomor WhatsApp (7–15 digit, boleh diawali +) dan catatan internal bersifat opsional. Nama paket hanya penanda. Kuota dan masa aktif diatur terpisah. Kirim sandi sementara secara privat. Pemilik harus menggantinya saat login pertama.
+2. Klik angka ringkasan untuk menyaring daftar. **Habis ≤ 7 hari** termasuk dalam lisensi aktif. Cari berdasarkan nama, username, kode toko, paket, nomor atau catatan. Gunakan filter **Kuota penuh** untuk melihat usaha yang mencapai batas cabang atau pegawai aktif selain pemilik.
+3. Pilih **Kelola** untuk mengubah profil dan kuota. Kuota tidak boleh lebih kecil dari penggunaan aktif. Jika data berubah di tab lain, tutup dialog, muat ulang dan tinjau ulang sebelum menyimpan. Riwayat memuat hingga 20 tindakan terbaru sejak SQL 18 diterapkan. Nomor, sandi dan catatan tidak disalin ke riwayat.
+4. **Perpanjang** menambahkan hari dari akhir masa aktif atau dari saat perpanjangan bila sudah habis. Waktu ditampilkan dalam WIB. **Salin pengingat perpanjangan** hanya menyalin pesan untuk dikirim manual. **Jadikan Lifetime** bersifat permanen. Tidak ada penagihan otomatis.
+5. **Tangguhkan** menghentikan akses sementara. Perpanjangan dan Lifetime mempertahankan penangguhan sampai **Cabut penangguhan** dipilih. Pencabutan tidak memperpanjang masa berlaku. Sebelum menangguhkan, selesaikan sinkronisasi dan shift. Untuk penutupan akun, baca konfirmasi **Hapus Akun**. Usaha yang sudah terbentuk diarsipkan, akun tanpa usaha dapat terhapus permanen.
 
 **Hapus Akun** ada di setiap baris akun usaha. Ketik username yang ditampilkan untuk konfirmasi. Akun tanpa usaha dan tanpa keanggotaan dapat dihapus permanen. Untuk akun yang memiliki usaha, pilih **Cabut akses & arsipkan**. Sistem menutup akses pemilik dan staf serta menyimpan transaksi, stok dan username. Selesaikan shift dan pengajuan aktif terlebih dahulu. Gunakan **Suspend** jika akses akan dibuka lagi.
 

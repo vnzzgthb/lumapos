@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import crypto from "crypto";
 import { authQuery } from "@/lib/db/pool";
 
@@ -69,11 +70,11 @@ export function invalidateTenantAccessCache(businessId?: string) {
 }
 
 export async function checkTenantAccessByBusinessId(
-  businessId: string
+  businessId: string, fresh = false
 ): Promise<TenantAccessResult> {
   const now = Date.now();
   const cached = accessCache.get(businessId);
-  if (cached && cached.expiresAt > now) {
+  if (!fresh && cached && cached.expiresAt > now) {
     return cached.value;
   }
 
@@ -111,7 +112,7 @@ export async function checkTenantAccessByBusinessId(
           maxStaff: row.max_staff ?? 3,
           expiresAt: row.expires_at,
         };
-      } else if (row.expires_at && new Date(row.expires_at).getTime() < now) {
+      } else if (row.expires_at && new Date(row.expires_at).getTime() <= now) {
         result = {
           ok: false,
           reason: "expired",
@@ -130,10 +131,24 @@ export async function checkTenantAccessByBusinessId(
     }
 
     if (accessCache.size > 1000) accessCache.clear();
-    accessCache.set(businessId, { expiresAt: now + CACHE_TTL_MS, value: result });
+    const validUntil = result.ok && result.expiresAt ? Date.parse(result.expiresAt) : Infinity;
+    accessCache.set(businessId, { expiresAt: Math.min(validUntil, now + CACHE_TTL_MS), value: result });
     return result;
   } catch (err) {
     console.error("checkTenantAccessByBusinessId DB error (fail-closed):", err);
     return { ok: false, reason: "db_error", maxOutlets: 1, maxStaff: 1 };
   }
+}
+
+// Share a transaction lock with quota edits, then read current limits after
+// any concurrent outlet or staff registration has committed.
+export async function lockQuota(client: PoolClient, businessId: string) {
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 16))", [businessId]);
+}
+
+export async function currentQuotaForWrite(client: PoolClient, businessId: string) {
+  await lockQuota(client, businessId);
+  const access = await checkTenantAccessByBusinessId(businessId, true);
+  if (!access.ok) throw { code: "P0001", message: "Lisensi tidak aktif atau gagal diverifikasi." };
+  return access;
 }

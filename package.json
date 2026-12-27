@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start -p 3200",
     "lint": "next lint",
-    "test": "node --test scripts/test-pos-math.mjs scripts/test-offline-scope.mjs"
+    "test": "node --test scripts/test-pos-math.mjs scripts/test-offline-scope.mjs scripts/test-licenses.mjs"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "6.0.0",

@@ -105,17 +105,25 @@ export async function authQuery<T extends QueryResultRow = QueryResultRow>(
 }
 
 // Only for tenant administration after requireSuperAdmin has verified the session.
-export async function platformQuery<T extends QueryResultRow = QueryResultRow>(
-  text: string, params?: unknown[]
-): Promise<QueryResult<T>> {
+function platformPool(): Pool {
   const connectionString = runtimeUrl("PLATFORM_DATABASE_URL", "lumapos_platform");
   if (!connectionString) {
     if (process.env.LUMAPOS_REQUIRE_RLS === "true" || process.env.AUTH_DATABASE_URL)
       throw new Error("Koneksi administrasi belum diatur.");
-    return dbQuery<T>(text, params);
+    return getDbPool();
   }
   globalForPg.__lumaposPlatformPool ??= new Pool({
     connectionString, max: 3, idleTimeoutMillis: 30000, connectionTimeoutMillis: 5000, statement_timeout: 15000,
   });
-  return globalForPg.__lumaposPlatformPool.query<T>(text, params);
+  return globalForPg.__lumaposPlatformPool;
+}
+
+export async function platformQuery<T extends QueryResultRow = QueryResultRow>(
+  text: string, params?: unknown[]
+): Promise<QueryResult<T>> {
+  return platformPool().query<T>(text, params);
+}
+
+export function withPlatformTransaction<T>(userId: string, fn: (client: PoolClient) => Promise<T>) {
+  return withUserDbContext(userId, fn, platformPool());
 }

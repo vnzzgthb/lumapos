@@ -2,7 +2,7 @@ import { writeOutlet } from "@/lib/api/outletScope";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
-import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
+import { checkTenantAccessByBusinessId, currentQuotaForWrite } from "@/lib/auth/platformAdmin";
 import {
   isUuid,
   markSessionRevoked,
@@ -438,8 +438,8 @@ export async function POST(request: Request) {
         ? body.enabledModes.filter((m): m is string => typeof m === "string" && m.length > 0)
         : ["retail"];
 
-      const tenantQuota = await checkTenantAccessByBusinessId(session.businessId);
       const data = await withUserDbContext(session.userId, async (client) => {
+        const tenantQuota = await currentQuotaForWrite(client, session.businessId);
         const countRes = await client.query<{ cnt: number }>(
           "SELECT COUNT(*)::int AS cnt FROM public.outlets WHERE business_id = $1 AND is_active = TRUE",
           [session.businessId]
@@ -567,9 +567,8 @@ export async function POST(request: Request) {
         );
       }
 
-      const tenantQuota = await checkTenantAccessByBusinessId(session.businessId);
-
       const data = await withUserDbContext(session.userId, async (client) => {
+        const tenantQuota = await currentQuotaForWrite(client, session.businessId);
         const staffCountRes = await client.query<{ cnt: number }>(
           `SELECT COUNT(*)::int AS cnt
            FROM public.staff_memberships
@@ -604,8 +603,8 @@ export async function POST(request: Request) {
       if (role === "owner" || !EMAIL_RE.test(email) || !ALL_STAFF_ROLES.includes(role) || !maxDiscountPct) {
         return NextResponse.json({ error: "Email Google, role, atau batas diskon tidak valid." }, { status: 400 });
       }
-      const tenantQuota = await checkTenantAccessByBusinessId(session.businessId);
       const data = await withUserDbContext(session.userId, async (client) => {
+        const tenantQuota = await currentQuotaForWrite(client, session.businessId);
         const countRes = await client.query<{ cnt: number }>(
           "SELECT COUNT(*)::int AS cnt FROM public.staff_memberships WHERE business_id = $1 AND is_active = TRUE AND role <> 'owner'",
           [session.businessId]
@@ -785,8 +784,8 @@ export async function PATCH(request: Request) {
       if (!isUuid(body.membershipId) || typeof body.isActive !== "boolean") {
         return NextResponse.json({ error: "membershipId dan isActive wajib valid." }, { status: 400 });
       }
-      const tenantQuota = await checkTenantAccessByBusinessId(session.businessId);
       const updated = await withUserDbContext(session.userId, async (client) => {
+        const tenantQuota = await currentQuotaForWrite(client, session.businessId);
         const check = await client.query<{ user_id: string; role: string; is_active: boolean }>(
           "SELECT user_id, role::text AS role, is_active FROM public.staff_memberships WHERE id = $1 AND business_id = $2 FOR UPDATE",
           [body.membershipId, session.businessId]

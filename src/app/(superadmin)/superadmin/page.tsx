@@ -1,8 +1,8 @@
 'use client';
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   ShieldCheck,
   UserPlus,
@@ -17,54 +17,24 @@ import {
   Copy,
   KeyRound,
   CalendarClock,
-  Infinity as InfinityIcon,
   X,
 } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
 import { SessionIdleGuard } from "@/components/guards/SessionIdleGuard";
 import { resetTenantSessionScope } from "@/lib/storage/rehydrateStores";
-import { bentoCardVariants, bentoContainerVariants, modalVariants } from "@/lib/motion/presets";
+import { bentoCardVariants, bentoContainerVariants } from "@/lib/motion/presets";
 
-interface PlatformTenantRow {
-  id: string;
-  user_id: string | null;
-  username: string;
-  email: string;
-  full_name: string | null;
-  must_change_password: boolean | null;
-  business_label: string | null;
-  status: "active" | "suspended";
-  max_outlets: number;
-  max_staff: number;
-  expires_at: string | null;
-  notes: string | null;
-  created_at: string;
-  business_id: string | null;
-  business_name: string | null;
-  store_code: string | null;
-  last_login_at: string | null;
-  outlet_count: number | null;
-  staff_count: number | null;
-}
+import { DAY, licenseState, matchesTenant, type Tenant as PlatformTenantRow } from "@/lib/platform/licenses";
+import { LicenseDialog, dateWIB } from "./LicenseDialog";
 
 type DurationPreset = "7" | "30" | "90" | "365" | "custom" | "lifetime";
 
 function generateStrongTempPassword(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
-  let out = "LP";
-  for (let i = 0; i < 8; i += 1) {
-    out += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return out;
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return "LP" + Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function formatRemaining(expiresAt: string | null): { label: string; expired: boolean } {
-  if (!expiresAt) return { label: "Lifetime", expired: false };
-  const diffMs = new Date(expiresAt).getTime() - Date.now();
-  if (diffMs <= 0) return { label: `Habis (${expiresAt.slice(0, 10)})`, expired: true };
-  const daysLeft = Math.ceil(diffMs / 86_400_000);
-  return { label: `${daysLeft} hari lagi (${expiresAt.slice(0, 10)})`, expired: false };
-}
+const PAGE_SIZE = 10;
 
 export default function SuperAdminPage() {
   const queryClient = useQueryClient();
@@ -72,7 +42,10 @@ export default function SuperAdminPage() {
   // Form Buat Akun Pembeli Baru
   const [fullName, setFullName] = useState("");
   const [username, setUsername] = useState("");
-  const [tempPassword, setTempPassword] = useState(() => generateStrongTempPassword());
+  const [tempPassword, setTempPassword] = useState("");
+  useEffect(() => setTempPassword(generateStrongTempPassword()), []);
+  const [planName, setPlanName] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
   const [businessLabel, setBusinessLabel] = useState("");
   const [durationPreset, setDurationPreset] = useState<DurationPreset>("30");
   const [customDays, setCustomDays] = useState(45);
@@ -84,9 +57,13 @@ export default function SuperAdminPage() {
   const [deleteTarget, setDeleteTarget] = useState<PlatformTenantRow | null>(null);
   const [confirmation, setConfirmation] = useState("");
 
-  // Modal Perpanjang / Lifetime
-  const [extendTarget, setExtendTarget] = useState<PlatformTenantRow | null>(null);
-  const [extendDays, setExtendDays] = useState(30);
+  const [selected, setSelected] = useState<PlatformTenantRow | null>(null);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [sort, setSort] = useState("recent");
+  const [page, setPage] = useState(0);
+  const list = useRef<HTMLElement>(null);
+  const selectFilter = (value: string) => { setFilter(value); setPage(0); };
 
   // Kredensial sementara untuk disalin & dikirim ke pembeli via WA
   const [issuedCred, setIssuedCred] = useState<{
@@ -101,15 +78,31 @@ export default function SuperAdminPage() {
 
   const tenantsQuery = useQuery({
     queryKey: ["superadmin-tenants"],
+    refetchInterval: 60_000,
+    gcTime: 0,
     queryFn: () =>
       lumaposApi.getSuperAdminTenants() as Promise<{ tenants: PlatformTenantRow[] }>,
   });
 
   const tenants = tenantsQuery.data?.tenants ?? [];
-  const activeCount = tenants.filter((t) => {
-    const expired = t.expires_at !== null && new Date(t.expires_at).getTime() < Date.now();
-    return t.status === "active" && !expired;
-  }).length;
+  const now = Date.now();
+  const counts = { active: 0, soon: 0, expired: 0, suspended: 0, lifetime: 0 };
+  const matches = tenants.filter(t => {
+    const state = licenseState(t, now);
+    counts[state]++;
+    if (!matchesTenant(t, search)) return false;
+    if (filter === "valid") return state !== "expired" && state !== "suspended";
+    if (filter === "new") return !t.business_id;
+    if (filter === "full") return t.outlet_count >= t.max_outlets || t.staff_count >= t.max_staff;
+    return filter === "all" || state === filter;
+  });
+  const activeCount = counts.active + counts.soon + counts.lifetime;
+  const expiry = (t: PlatformTenantRow) => t.expires_at ? Date.parse(t.expires_at) : Infinity;
+  if (sort === "expiry") matches.sort((a,b) => expiry(a) - expiry(b));
+  if (sort === "name") matches.sort((a,b) => (a.full_name || a.username).localeCompare(b.full_name || b.username,"id"));
+  const lastPage = Math.max(0, Math.ceil(matches.length / PAGE_SIZE)-1);
+  const current = Math.min(page,lastPage);
+  const visible = matches.slice(current * PAGE_SIZE, (current+1) * PAGE_SIZE);
   const onboardedCount = tenants.filter((t) => Boolean(t.business_id)).length;
   const totalStaffCount = tenants.reduce((s, t) => s + Number(t.staff_count ?? 0), 0);
 
@@ -132,23 +125,27 @@ export default function SuperAdminPage() {
         username: username.trim().toLowerCase(),
         password: tempPassword,
         businessLabel: businessLabel.trim() || fullName.trim(),
+        planName: planName.trim(), contactPhone: contactPhone.trim(),
         isLifetime,
         durationDays: resolvedDays,
         maxOutlets,
         maxStaff,
         notes: notes.trim() || undefined,
-      })) as { username: string; tempPassword: string };
+      })) as { username: string };
 
       await queryClient.invalidateQueries({ queryKey: ["superadmin-tenants"] });
       const durationText = isLifetime ? "Lifetime (Selamanya)" : `${resolvedDays} Hari`;
       setIssuedCred({
         username: res.username,
-        password: res.tempPassword,
+        password: tempPassword,
         durationText,
       });
       setFeedback(
         `Akun Owner "${res.username}" aktif (${durationText}). Pembeli wajib ganti password saat login pertama.`
       );
+      selectFilter("all"); setSearch(""); setSort("recent");
+      setPlanName(""); setContactPhone("");
+      window.scrollTo(0,0);
       setFullName("");
       setUsername("");
       setBusinessLabel("");
@@ -161,71 +158,41 @@ export default function SuperAdminPage() {
     }
   };
 
-  const handleToggleStatus = async (row: PlatformTenantRow) => {
+  const save = async (row: PlatformTenantRow, fields: Record<string,unknown>, message: string) => {
+    if (busy) return;
     setErrorMsg(null);
-    const nextStatus = row.status === "active" ? "suspended" : "active";
-    try {
-      await lumaposApi.updateSuperAdminTenant({ id: row.id, status: nextStatus });
-      await queryClient.invalidateQueries({ queryKey: ["superadmin-tenants"] });
-      setFeedback(
-        `Status ${row.username} diubah menjadi ${nextStatus === "active" ? "Aktif" : "Suspended"}.`
-      );
-    } catch (err) {
-      setErrorMsg((err as Error).message);
-    }
-  };
-
-  const handleResetOwnerPassword = async (row: PlatformTenantRow) => {
-    setErrorMsg(null);
-    const nextPass = generateStrongTempPassword();
-    try {
-      await lumaposApi.updateSuperAdminTenant({ id: row.id, resetPassword: nextPass });
-      await queryClient.invalidateQueries({ queryKey: ["superadmin-tenants"] });
-      setIssuedCred({
-        username: row.username,
-        password: nextPass,
-        durationText: formatRemaining(row.expires_at).label,
-      });
-      setFeedback(
-        `Password sementara baru untuk "${row.username}" dibuat (wajib diganti saat login berikutnya).`
-      );
-    } catch (err) {
-      setErrorMsg((err as Error).message);
-    }
-  };
-
-  const handleExtendDays = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!extendTarget) return;
-    setErrorMsg(null);
+    setFeedback(null);
     setBusy(true);
     try {
-      await lumaposApi.updateSuperAdminTenant({
-        id: extendTarget.id,
-        extendDays,
-      });
+      await lumaposApi.updateSuperAdminTenant({ id:row.id, version:row.version, ...fields });
+      setSelected(null);
+      setFeedback(message);
+      if (typeof fields.resetPassword === "string") {
+        setIssuedCred({ username:row.username, password:fields.resetPassword,
+          durationText: row.expires_at ? dateWIB(row.expires_at) : "Lifetime" });
+        window.scrollTo(0,0);
+      } else if (issuedCred?.username === row.username) setIssuedCred(null);
       await queryClient.invalidateQueries({ queryKey: ["superadmin-tenants"] });
-      setFeedback(`Masa aktif "${extendTarget.username}" diperpanjang +${extendDays} hari.`);
-      setExtendTarget(null);
     } catch (err) {
       setErrorMsg((err as Error).message);
+      void tenantsQuery.refetch();
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSetLifetime = async (row: PlatformTenantRow) => {
-    setErrorMsg(null);
-    setBusy(true);
-    try {
-      await lumaposApi.updateSuperAdminTenant({ id: row.id, setLifetime: true });
-      await queryClient.invalidateQueries({ queryKey: ["superadmin-tenants"] });
-      setFeedback(`Akun "${row.username}" diubah ke paket Lifetime (tanpa batas waktu).`);
-      setExtendTarget(null);
-    } catch (err) {
-      setErrorMsg((err as Error).message);
-    } finally {
-      setBusy(false);
+  const handleToggleStatus = (row: PlatformTenantRow) => {
+    const suspend = row.status === "active";
+    if (window.confirm(suspend ? `Tangguhkan akses pemilik dan pegawai ${row.username}?` :
+        `Cabut penangguhan ${row.username}? Masa berlaku tidak berubah.`)) {
+      void save(row, {status:suspend ? "suspended" : "active"}, suspend ?
+        `Akses ${row.username} ditangguhkan.` : `Penangguhan ${row.username} dicabut.`);
+    }
+  };
+
+  const handleResetOwnerPassword = (row: PlatformTenantRow) => {
+    if (window.confirm(`Atur ulang sandi ${row.username} dan keluarkan pemilik dari semua perangkat?`)) {
+      void save(row, {resetPassword:generateStrongTempPassword()}, `Sandi sementara untuk ${row.username} dibuat.`);
     }
   };
 
@@ -250,11 +217,11 @@ export default function SuperAdminPage() {
     }
   };
 
-  const copyCredentialText = () => {
+  const copyCredentialText = async () => {
     if (!issuedCred) return;
     const origin = typeof window !== "undefined" ? window.location.origin : "";
     const msg = [
-      "Akun LumaPOS Admin Utama Anda sudah aktif:",
+      "Informasi akun LumaPOS Admin Utama Anda",
       `Link Login: ${origin}/login`,
       `Tab: Admin Utama`,
       `Username: ${issuedCred.username}`,
@@ -262,8 +229,12 @@ export default function SuperAdminPage() {
       `Masa Aktif: ${issuedCred.durationText}`,
       "Catatan: Anda wajib mengganti password pribadi saat login pertama kali.",
     ].join("\n");
-    void navigator.clipboard.writeText(msg);
-    setFeedback("Pesan kredensial login berhasil disalin (siap ditempel ke WhatsApp).");
+    try {
+      await navigator.clipboard.writeText(msg);
+      setFeedback("Pesan disalin. Kirim hanya ke pemilik melalui jalur privat.");
+    } catch {
+      setErrorMsg("Izin salin tidak tersedia. Salin informasi akun secara manual.");
+    }
   };
 
   const handleLogout = async () => {
@@ -283,7 +254,7 @@ export default function SuperAdminPage() {
         variants={bentoContainerVariants}
         initial="hidden"
         animate="visible"
-        className="glass-app-shell mx-auto max-w-[1340px] space-y-5 p-6 sm:p-8"
+        className="glass-app-shell mx-auto max-w-[1340px] space-y-5 p-3 sm:p-8"
       >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-pastel-lilac pb-5">
@@ -293,10 +264,10 @@ export default function SuperAdminPage() {
             </span>
             <div>
               <h1 className="text-xl font-bold text-ink-primary">
-                LumaPOS Super Admin — Manajemen Lisensi &amp; Akun UMKM
+                Pelanggan &amp; lisensi
               </h1>
               <p className="text-xs text-ink-secondary">
-                Buat akun Username &amp; Password pembeli, atur durasi aktif (Custom Hari / Lifetime), kuota cabang &amp; kasir.
+                LumaPOS Super Admin · Kelola akun, paket, dan akses usaha.
               </p>
             </div>
           </div>
@@ -311,32 +282,25 @@ export default function SuperAdminPage() {
           </button>
         </div>
 
-        {/* KPI Strip */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <motion.div variants={bentoCardVariants} className="bento-card p-5">
-            <p className="text-xs text-ink-secondary">Lisensi UMKM Aktif</p>
-            <p className="mt-1 text-2xl font-bold text-ink-primary tabular-nums">
-              {activeCount} / {tenants.length}
-            </p>
-          </motion.div>
-          <motion.div variants={bentoCardVariants} className="bento-card p-5">
-            <p className="text-xs text-ink-secondary">Toko Sudah Onboarding</p>
-            <p className="mt-1 text-2xl font-bold text-accent-violet tabular-nums">
-              {onboardedCount} Toko
-            </p>
-          </motion.div>
-          <motion.div variants={bentoCardVariants} className="bento-card p-5">
-            <p className="text-xs text-ink-secondary">Total Akun Kasir Turunan</p>
-            <p className="mt-1 text-2xl font-bold text-semantic-up tabular-nums">
-              {totalStaffCount} Kasir
-            </p>
-          </motion.div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {([
+            ["valid", "Lisensi aktif", activeCount],
+            ["soon", "Habis ≤ 7 hari", counts.soon],
+            ["expired", "Kedaluwarsa", counts.expired],
+            ["suspended", "Ditangguhkan", counts.suspended],
+          ] as const).map(([key,label,count]) => (
+            <button type="button" key={key} aria-pressed={filter === key}
+              onClick={() => { selectFilter(filter === key ? "all" : key); list.current?.scrollIntoView({block:"start"}); }}
+              className="bento-card p-4 text-left aria-pressed:ring-2 aria-pressed:ring-accent-violet">
+              <span className="text-xs font-semibold text-ink-secondary">{label}</span>
+              <strong className="mt-1 block text-2xl tabular-nums text-ink-primary">{tenantsQuery.data ? count : "—"}</strong>
+            </button>
+          ))}
         </div>
-
         {/* Kartu Kredensial Sekali Salin */}
         {issuedCred && (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-accent-violet/35 bg-pastel-lilac/65 p-4 text-xs">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
               <p className="font-bold text-accent-violet">
                 Kredensial Login Sementara (Kirim ke Pembeli — Wajib Ganti Password Saat Login Pertama)
               </p>
@@ -357,6 +321,7 @@ export default function SuperAdminPage() {
               </button>
               <button
                 type="button"
+                aria-label="Tutup kredensial"
                 onClick={() => setIssuedCred(null)}
                 className="flex h-9 w-9 items-center justify-center rounded-control bg-white text-ink-secondary"
               >
@@ -367,7 +332,7 @@ export default function SuperAdminPage() {
         )}
 
         {feedback && (
-          <div className="flex items-center justify-between rounded-2xl border border-semantic-up/30 bg-semantic-upBg px-4 py-3 text-xs font-semibold text-semantic-up">
+          <div role="status" className="flex items-center justify-between rounded-2xl border border-semantic-up/30 bg-semantic-upBg px-4 py-3 text-xs font-semibold text-semantic-up">
             <span className="flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={2} />
               {feedback}
@@ -378,8 +343,8 @@ export default function SuperAdminPage() {
           </div>
         )}
 
-        {errorMsg && (
-          <div className="flex items-center justify-between rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
+        {errorMsg && !selected && !deleteTarget && (
+          <div role="alert" className="flex items-center justify-between rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
             <span className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
               {errorMsg}
@@ -396,7 +361,7 @@ export default function SuperAdminPage() {
           <motion.form
             onSubmit={handleCreateOwner}
             variants={bentoCardVariants}
-            className="bento-card space-y-3.5 p-6 lg:col-span-5"
+            className="bento-card order-last min-w-0 space-y-3.5 p-4 lg:order-first lg:col-span-5 lg:p-6" id="create-owner"
           >
             <div className="flex items-center gap-2">
               <UserPlus className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
@@ -410,39 +375,49 @@ export default function SuperAdminPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                <label htmlFor="create-fullName" className="mb-1 block text-xs font-semibold text-ink-secondary">
                   Nama Pemilik
                 </label>
                 <input
                   required
-                  value={fullName}
+                  id="create-fullName" value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Contoh: Budi Santoso"
                   className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                  Label Usaha / Paket
+                <label htmlFor="create-businessLabel" className="mb-1 block text-xs font-semibold text-ink-secondary">
+                  Label usaha
                 </label>
                 <input
-                  value={businessLabel}
+                  maxLength={120} id="create-businessLabel" value={businessLabel}
                   onChange={(e) => setBusinessLabel(e.target.value)}
-                  placeholder="Kopi Senja (Pro)"
+                  placeholder="Kopi Senja"
                   className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
                 />
               </div>
             </div>
 
+            <div className="grid gap-3 text-xs font-semibold sm:grid-cols-2">
+              <label>Nama paket
+                <input value={planName} maxLength={60} onChange={e => setPlanName(e.target.value)}
+                  placeholder="Contoh: Pro" className="mt-1 h-11 w-full rounded-control border border-pastel-lilac px-3 font-normal"/>
+              </label>
+              <label>Nomor WhatsApp
+                <input type="tel" value={contactPhone} pattern="[+]?[0-9]{7,15}" onChange={e => setContactPhone(e.target.value)}
+                  placeholder="081234567890" className="mt-1 h-11 w-full rounded-control border border-pastel-lilac px-3 font-normal"/>
+              </label>
+            </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+              <label htmlFor="create-username" className="mb-1 block text-xs font-semibold text-ink-secondary">
                 Username Login Owner
               </label>
               <input
                 required
-                value={username}
+                id="create-username" value={username}
                 onChange={(e) =>
                   setUsername(e.target.value.replace(/\s+/g, "").toLowerCase())
                 }
@@ -452,7 +427,7 @@ export default function SuperAdminPage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+              <label htmlFor="create-tempPassword" className="mb-1 block text-xs font-semibold text-ink-secondary">
                 Password Sementara (Min. 8 karakter)
               </label>
               <div className="flex gap-2">
@@ -460,9 +435,9 @@ export default function SuperAdminPage() {
                   required
                   minLength={8}
                   maxLength={72}
-                  value={tempPassword}
+                  id="create-tempPassword" value={tempPassword}
                   onChange={(e) => setTempPassword(e.target.value)}
-                  className="h-10 flex-1 rounded-control border border-pastel-lavender bg-white px-3 font-mono text-xs font-bold"
+                  className="h-10 min-w-0 flex-1 rounded-control border border-pastel-lavender bg-white px-3 font-mono text-xs font-bold"
                 />
                 <button
                   type="button"
@@ -477,12 +452,12 @@ export default function SuperAdminPage() {
             </div>
 
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-ink-secondary">
+              <label htmlFor="create-customDays" className="mb-1.5 block text-xs font-semibold text-ink-secondary">
                 Jangka Waktu Aktif Akun
               </label>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                 {[
-                  { id: "7" as const, label: "Trial 7 Hr" },
+                  { id: "7" as const, label: "Trial 7 hari" },
                   { id: "30" as const, label: "30 Hari" },
                   { id: "90" as const, label: "90 Hari" },
                   { id: "365" as const, label: "1 Tahun" },
@@ -510,7 +485,7 @@ export default function SuperAdminPage() {
                     min={1}
                     max={3650}
                     required
-                    value={customDays}
+                    id="create-customDays" value={customDays}
                     onChange={(e) => setCustomDays(Number(e.target.value))}
                     className="h-10 w-28 rounded-control border border-pastel-lavender bg-white px-3 text-xs font-bold tabular-nums"
                   />
@@ -521,27 +496,27 @@ export default function SuperAdminPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                <label htmlFor="create-maxOutlets" className="mb-1 block text-xs font-semibold text-ink-secondary">
                   Kuota Cabang
                 </label>
                 <input
                   type="number"
                   min={1}
                   max={100}
-                  value={maxOutlets}
+                  id="create-maxOutlets" value={maxOutlets}
                   onChange={(e) => setMaxOutlets(Number(e.target.value))}
                   className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                  Kuota Akun Kasir
+                <label htmlFor="create-maxStaff" className="mb-1 block text-xs font-semibold text-ink-secondary">
+                  Kuota pegawai
                 </label>
                 <input
                   type="number"
                   min={1}
                   max={500}
-                  value={maxStaff}
+                  id="create-maxStaff" value={maxStaff}
                   onChange={(e) => setMaxStaff(Number(e.target.value))}
                   className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-bold tabular-nums"
                 />
@@ -549,13 +524,13 @@ export default function SuperAdminPage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                Catatan Pembeli (WA / Pembayaran)
+              <label htmlFor="create-notes" className="mb-1 block text-xs font-semibold text-ink-secondary">
+                Catatan internal
               </label>
               <input
-                value={notes}
+                maxLength={300} id="create-notes" value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="WA 0812xxx • Transfer BCA"
+                placeholder="Contoh: Transfer BCA"
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
               />
             </div>
@@ -572,15 +547,48 @@ export default function SuperAdminPage() {
           {/* Daftar UMKM */}
           <motion.section
             variants={bentoCardVariants}
-            className="bento-card p-6 lg:col-span-7"
+            ref={list} className="bento-card min-w-0 scroll-mt-3 p-3 sm:p-6 lg:col-span-7"
           >
             <div className="mb-4 flex items-center gap-2">
               <Building2 className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
               <h2 className="text-sm font-bold text-ink-primary">
-                Daftar Akun UMKM &amp; Kontrol Masa Aktif
+                Daftar pelanggan
               </h2>
+              <a className="ml-auto rounded-control bg-pastel-lilac px-3 py-3 text-xs font-bold lg:hidden" href="#create-owner">Buat akun</a>
             </div>
 
+            <div className="mb-3 space-y-2 text-xs">
+              <input type="search" aria-label="Cari pelanggan" value={search}
+                placeholder="Cari pelanggan, toko, kode, paket, WA atau catatan"
+                onChange={e => { setSearch(e.target.value); setPage(0); }}
+                className="h-11 w-full rounded-control border border-pastel-lavender bg-white px-3"/>
+              <div className="flex flex-wrap items-center gap-2">
+                <select aria-label="Filter lisensi" value={filter} onChange={e => selectFilter(e.target.value)}
+                  className="h-11 min-w-0 flex-1 rounded-control border border-pastel-lavender bg-white px-2">
+                  <option value="all">Semua status</option>
+                  <option value="valid">Semua aktif</option>
+                  <option value="soon">Habis ≤ 7 hari</option>
+                  <option value="expired">Kedaluwarsa</option>
+                  <option value="lifetime">Lifetime</option>
+                  <option value="suspended">Ditangguhkan</option>
+                  <option value="new">Belum buat toko</option>
+                  <option value="full">Kuota penuh</option>
+                </select>
+                <select aria-label="Urutan" value={sort} onChange={e => {setSort(e.target.value); setPage(0);}}
+                  className="h-11 min-w-0 flex-1 rounded-control border border-pastel-lavender bg-white px-2">
+                  <option value="recent">Terbaru</option>
+                  <option value="expiry">Jatuh tempo</option>
+                  <option value="name">Nama A–Z</option>
+                </select>
+                <button type="button" aria-label="Muat ulang" onClick={() => void tenantsQuery.refetch()} className="grid h-11 w-11 place-items-center rounded-control bg-pastel-lilac">
+                  <RefreshCw size={16} strokeWidth={1.75} className={tenantsQuery.isFetching ? "animate-spin" : ""}/>
+                </button>
+              </div>
+              <div className="flex flex-wrap justify-between gap-2 text-ink-secondary">
+                <span role="status">{matches.length} dari {tenants.length} pelanggan · {onboardedCount} toko · {totalStaffCount} pegawai</span>
+                {(filter !== "all" || search) && <button onClick={() => {selectFilter("all"); setSearch("");}} className="font-bold text-accent-violet">Hapus filter</button>}
+              </div>
+            </div>
             {tenantsQuery.isError ? (
               <div className="flex items-center gap-2 rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
                 <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
@@ -590,21 +598,20 @@ export default function SuperAdminPage() {
               </div>
             ) : tenantsQuery.isLoading ? (
               <p className="py-8 text-center text-xs text-ink-muted">Memuat daftar UMKM...</p>
-            ) : tenants.length === 0 ? (
-              <p className="py-8 text-center text-xs text-ink-muted">
-                Belum ada akun pembeli UMKM yang dibuat.
-              </p>
+            ) : !matches.length ? (
+              <p className="py-8 text-center text-xs text-ink-secondary">{tenants.length ? "Tidak ada pelanggan yang cocok." : "Belum ada pelanggan."}</p>
             ) : (
-              <div className="max-h-[540px] space-y-3 overflow-y-auto pr-1">
-                {tenants.map((t) => {
-                  const rem = formatRemaining(t.expires_at);
-                  const isActive = t.status === "active" && !rem.expired;
+              <div className="space-y-3">
+                {visible.map((t) => {
+                  const state = licenseState(t, now);
+                  const isActive = state !== "suspended" && state !== "expired";
+                  const label = {soon:"Segera habis", active:"Aktif", expired:"Kedaluwarsa", suspended:"Ditangguhkan", lifetime:"Lifetime"}[state];
                   return (
                     <div
                       key={t.id}
                       className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-pastel-lilac bg-white/90 p-4"
                     >
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 w-full [overflow-wrap:anywhere]">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-xs font-bold text-ink-primary">
                             {t.business_name || t.business_label || t.full_name || t.username}
@@ -616,60 +623,56 @@ export default function SuperAdminPage() {
                           )}
                           <span
                             className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                              isActive
+                              state === "soon" ? "bg-semantic-warnBg text-semantic-warn" : isActive
                                 ? "bg-semantic-upBg text-semantic-up"
                                 : "bg-semantic-downBg text-semantic-down"
                             }`}
                           >
-                            {rem.expired ? "Kedaluwarsa" : t.status === "active" ? "Aktif" : "Suspended"}
+                            {label}
                           </span>
                           {t.must_change_password && (
                             <span className="rounded-full bg-semantic-warnBg px-2 py-0.5 text-[10px] font-bold text-semantic-warn">
-                              Belum Ganti Pass
+                              Sandi sementara
                             </span>
                           )}
                         </div>
 
-                        <p className="mt-1 font-mono text-[11px] text-ink-secondary">
-                          Username: <strong className="text-ink-primary">{t.username}</strong> • Masa Aktif:{" "}
-                          <strong className={rem.expired ? "text-semantic-down" : "text-accent-violet"}>
-                            {rem.label}
-                          </strong>
+                        <p className="mt-1 text-xs text-ink-secondary">{t.full_name} · <strong>{t.username}</strong>{t.contact_phone && " · " + t.contact_phone}</p>
+                        <p className="mt-1 text-xs font-semibold tabular-nums">
+                          {t.plan_name || "Tanpa nama paket"} · {t.expires_at ? dateWIB(t.expires_at) : "Tanpa batas waktu"}
+                          {state === "soon" && ` · Sisa ${Math.ceil((expiry(t)-now)/DAY)} hari`}
                         </p>
-                        <p className="mt-0.5 text-[11px] text-ink-muted tabular-nums">
-                          Cabang: <strong>{t.outlet_count ?? 0}/{t.max_outlets}</strong> • Kasir:{" "}
-                          <strong>{t.staff_count ?? 0}/{t.max_staff}</strong>
-                          {t.notes ? ` • ${t.notes}` : ""}
+                        <p className="mt-1 text-xs text-ink-secondary tabular-nums">
+                          Cabang {t.outlet_count}/{t.max_outlets} · Pegawai {t.staff_count}/{t.max_staff}
                         </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <fieldset disabled={busy} className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => {
                             setErrorMsg(null);
-                            setExtendTarget(t);
-                            setExtendDays(30);
+                            setSelected(t);
                           }}
-                          className="inline-flex h-8 items-center gap-1 rounded-control border border-pastel-lavender bg-white px-2.5 text-[11px] font-bold text-accent-violet hover:bg-pastel-lilac/40"
+                          className="inline-flex min-h-10 items-center gap-1 rounded-control border border-pastel-lavender bg-white px-2.5 text-[11px] font-bold text-accent-violet hover:bg-pastel-lilac/40"
                         >
                           <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.75} />
-                          <span>Durasi</span>
+                          <span>Kelola</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => void handleResetOwnerPassword(t)}
-                          className="inline-flex h-8 items-center gap-1 rounded-control border border-pastel-lilac bg-white px-2.5 text-[11px] font-bold text-ink-secondary hover:text-accent-violet"
+                          className="inline-flex min-h-10 items-center gap-1 rounded-control border border-pastel-lilac bg-white px-2.5 text-[11px] font-bold text-ink-secondary hover:text-accent-violet"
                         >
                           <KeyRound className="h-3.5 w-3.5" strokeWidth={1.75} />
-                          <span>Reset Pass</span>
+                          <span>Reset sandi</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => void handleToggleStatus(t)}
-                          className={`inline-flex h-8 items-center gap-1 rounded-control px-2.5 text-[11px] font-bold ${
+                          className={`inline-flex min-h-10 items-center gap-1 rounded-control px-2.5 text-[11px] font-bold ${
                             t.status === "active"
                               ? "bg-semantic-downBg text-semantic-down"
                               : "bg-semantic-upBg text-semantic-up"
@@ -678,12 +681,12 @@ export default function SuperAdminPage() {
                           {t.status === "active" ? (
                             <>
                               <Ban className="h-3.5 w-3.5" strokeWidth={1.75} />
-                              <span>Suspend</span>
+                              <span>Tangguhkan</span>
                             </>
                           ) : (
                             <>
                               <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-                              <span>Aktifkan</span>
+                              <span>Cabut penangguhan</span>
                             </>
                           )}
                         </button>
@@ -699,17 +702,22 @@ export default function SuperAdminPage() {
                             setDeleteTarget(t);
                             deleteDialog.current?.showModal();
                           }}
-                          className="inline-flex h-8 items-center gap-1 rounded-control border border-semantic-down/30 bg-white px-2.5 text-[11px] font-bold text-semantic-down hover:bg-semantic-downBg"
+                          className="inline-flex min-h-10 items-center gap-1 rounded-control border border-semantic-down/30 bg-white px-2.5 text-[11px] font-bold text-semantic-down hover:bg-semantic-downBg"
                         >
                           <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                           Hapus Akun
                         </button>
-                      </div>
+                      </fieldset>
                     </div>
                   );
                 })}
               </div>
             )}
+            {lastPage > 0 && <div className="mt-4 flex items-center justify-between text-xs">
+              <button disabled={!current} className="p-3 disabled:opacity-50" onClick={() => {setPage(current-1); list.current?.scrollIntoView();}}>Sebelumnya</button>
+              <span>{current+1} / {lastPage+1}</span>
+              <button disabled={current === lastPage} className="p-3 disabled:opacity-50" onClick={() => {setPage(current+1); list.current?.scrollIntoView();}}>Berikutnya</button>
+            </div>}
           </motion.section>
         </div>
 
@@ -725,7 +733,7 @@ export default function SuperAdminPage() {
               <h3 id="delete-title" className="font-bold">Hapus akun {deleteTarget.username}?</h3>
               <p className="text-ink-secondary">
                 {deleteTarget.business_id
-                  ? `Akun akan diarsipkan. Pemilik dan staf ${deleteTarget.business_name} kehilangan akses. Stok dan transaksi tetap tersimpan. Username tidak bisa dipakai ulang. Untuk menutup akses sementara, pilih Suspend.`
+                  ? `Akun akan diarsipkan. Pemilik dan staf ${deleteTarget.business_name} kehilangan akses. Stok dan transaksi tetap tersimpan. Username tidak bisa dipakai ulang. Untuk menutup akses sementara, pilih Tangguhkan.`
                   : "Akun ini belum memiliki usaha dan akan dihapus permanen. Tindakan ini tidak dapat dibatalkan."}
               </p>
               <label className="block">
@@ -750,85 +758,9 @@ export default function SuperAdminPage() {
           )}
         </dialog>
 
-        {/* Modal Perpanjang Custom Hari / Set Lifetime */}
-        <AnimatePresence>
-          {extendTarget && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/25 p-4 backdrop-blur-sm"
-            >
-              <motion.form
-                onSubmit={handleExtendDays}
-                variants={modalVariants}
-                initial="hidden"
-                animate="visible"
-                exit="exit"
-                className="glass-app-shell max-h-[calc(100dvh-2rem)] w-full max-w-sm space-y-4 overflow-y-auto overscroll-contain p-6"
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-ink-primary">
-                    Atur Durasi: {extendTarget.username}
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setErrorMsg(null);
-                      setExtendTarget(null);
-                    }}
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
-                  >
-                    <X className="h-4 w-4" strokeWidth={1.75} />
-                  </button>
-                </div>
-
-                {errorMsg && (
-                  <div className="flex items-center gap-2 rounded-xl border border-semantic-down/30 bg-semantic-downBg px-3 py-2 text-[11px] font-semibold text-semantic-down">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-                    <span>{errorMsg}</span>
-                  </div>
-                )}
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                    Tambah Masa Aktif (Hari Custom)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="number"
-                      min={1}
-                      max={3650}
-                      required
-                      value={extendDays}
-                      onChange={(e) => setExtendDays(Number(e.target.value))}
-                      className="h-10 flex-1 rounded-control border border-pastel-lavender bg-white px-3 text-sm font-bold tabular-nums"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="cta-pastel-gradient h-10 rounded-control px-4 text-xs font-bold disabled:opacity-60"
-                    >
-                      +{extendDays} Hari
-                    </button>
-                  </div>
-                </div>
-
-                <div className="border-t border-pastel-lilac pt-3">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleSetLifetime(extendTarget)}
-                    className="flex h-10 w-full items-center justify-center gap-2 rounded-control border border-accent-violet/35 bg-pastel-lilac/60 text-xs font-bold text-accent-violet transition hover:bg-pastel-lilac disabled:opacity-60"
-                  >
-                    <InfinityIcon className="h-4 w-4" strokeWidth={1.75} />
-                    <span>Jadikan Paket Lifetime (Selamanya)</span>
-                  </button>
-                </div>
-              </motion.form>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {selected && <LicenseDialog row={selected} busy={busy} error={errorMsg}
+          onClose={() => {setSelected(null); setErrorMsg(null);}}
+          submit={(fields,message) => void save(selected, fields, message)}/>}
       </motion.div>
     </div>
   );
