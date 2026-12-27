@@ -1,6 +1,6 @@
 // Only a public recovery page. Never store application pages, receipts or API responses.
 const prefix = "lumapos-recovery-";
-const cacheName = prefix + "v1";
+const cacheName = prefix + "v2";
 const fallback = "/offline.html";
 
 self.addEventListener("install", (event) => {

@@ -227,7 +227,7 @@ export const lumaposApi = {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30000);
     try {
-      const result = await apiFetch<{ order_id: string; invoice_number: string }>("/api/pos/checkout", {
+      const result = await apiFetch<{ order_id: string; invoice_number: string; status?: string }>("/api/pos/checkout", {
         method: "POST", body: JSON.stringify(payload), signal: controller.signal,
       });
       if (!result?.order_id || !result.invoice_number) throw new TypeError("Konfirmasi server tidak lengkap.");

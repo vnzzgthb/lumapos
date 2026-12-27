@@ -58,6 +58,14 @@ def check(root, backups, live, web, db):
     balance, journals, manual, assets, qris = map(int, summary.split('|'))
     print('Selisih kelompok saldo', balance, '· jurnal tidak seimbang', journals)
     report(not (balance or journals), 'Rekonsiliasi saldo dan jurnal sebelum peluncuran.')
+    accounts = sql(DB, "BEGIN READ ONLY; SET LOCAL statement_timeout='60s';\n" +
+                   (root/'db/admin/account-review.sql').read_text() + '; COMMIT;')
+    need(re.fullmatch(r'\d+\|\d+', accounts), 'Format rekonsiliasi per rekening tidak dikenal.')
+    differences, ambiguous = map(int, accounts.split('|'))
+    print('Selisih per rekening berkode sama', differences, '· kelompok belum terpetakan', ambiguous)
+    report(not differences, 'Cocokkan saldo setiap rekening dengan jurnal dan mutasi bank.')
+    if ambiguous:
+        print('TINJAU. Jurnal tanpa tujuan pasti. Saldo per rekening belum bisa dipastikan. Lihat docs/TAHAP-18.md.')
     if manual or assets or qris:
         print('TINJAU. Jurnal manual tanpa rekening', manual, '· aset tanpa jurnal pembelian', assets,
               '· QRIS tanpa rekening sesuai', qris, '· lihat docs/TAHAP-11B.md')

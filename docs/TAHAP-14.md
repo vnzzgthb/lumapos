@@ -1,5 +1,7 @@
 # Tahap 14 — Kasir saat koneksi terputus
 
+Lihat [Tahap 18](TAHAP-18.md) untuk pemulihan otomatis saat tab muat ulang dan verifikasi pembayaran yang terputus.
+
 ## Sebelum berjualan
 
 Buka LumaPOS melalui HTTPS, masuk ke akun kasir, buka shift dan tunggu sampai katalog serta rekening cabang dimuat. Gunakan perangkat dan profil browser yang sama hingga shift ditutup. Jika tersedia, pilih pemasangan aplikasi di menu browser. Pemasangan tidak wajib.

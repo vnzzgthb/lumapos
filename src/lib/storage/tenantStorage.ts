@@ -63,6 +63,7 @@ export function clearActiveStorageScope() {
   if (typeof window !== "undefined") {
     try {
       window.sessionStorage.removeItem(SCOPE_KEY);
+      window.sessionStorage.removeItem("lumapos:queue-summary");
     } catch {
       // noop
     }

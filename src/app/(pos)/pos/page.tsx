@@ -233,7 +233,7 @@ export default function PosCashierPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState("Semua");
   const [storageError, setStorageError] = useState(false);
-  const uncertainPayment = useRef<{ key: string; request: string } | null>(null);
+  const submittingRef = useRef(false);
   const [isOnline, setIsOnline] = useState(true);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
   const [conflictOfflineCount, setConflictOfflineCount] = useState(0);
@@ -761,22 +761,33 @@ export default function PosCashierPage() {
     return () => subscription.unsubscribe();
   }, [localKey, offlineScope]);
 
+  const queueGeneration = useRef(0);
   const refreshOfflineCount = useCallback(async () => {
+    const generation = ++queueGeneration.current;
     try {
       const counts = await getOfflineQueueCounts(offlineScope);
+      if (generation !== queueGeneration.current) return;
+      if (offlineScope && !demoMode) {
+        try {
+          // Public recovery screen gets only counts for this tab, never a cart or a receipt.
+          sessionStorage.setItem("lumapos:queue-summary", JSON.stringify({
+            ...counts, at: Date.now(), businessId: offlineScope.businessId, userId: offlineScope.userId,
+          }));
+        } catch { /* The queue itself lives in IndexedDB. */ }
+      }
       setStorageError(false);
       setPendingOfflineCount(counts.pending);
       setConflictOfflineCount(counts.conflicts);
       if (counts.conflicts > 0) {
         const list = await listConflictOfflineOrders(offlineScope);
-        setConflictRecords(list);
+        if (generation === queueGeneration.current) setConflictRecords(list);
       } else {
         setConflictRecords([]);
       }
     } catch {
       setStorageError(true);
     }
-  }, [offlineScope]);
+  }, [offlineScope, demoMode]);
 
   const handleManualOfflineSync = useCallback(async () => {
     if (syncingOffline || !navigator.onLine) return;
@@ -806,6 +817,7 @@ export default function PosCashierPage() {
 
   // Monitor status online/offline browser & event sync dari engine layout
   useEffect(() => {
+    const generation = queueGeneration;
     setIsOnline(navigator.onLine);
     void refreshOfflineCount();
     const onUp = () => {
@@ -825,6 +837,7 @@ export default function PosCashierPage() {
     window.addEventListener("offline", onDown);
     window.addEventListener(OFFLINE_SYNC_EVENT, onSyncUpdated);
     return () => {
+      generation.current += 1;
       window.removeEventListener("storage", onOtherTab);
       window.removeEventListener("online", onUp);
       window.removeEventListener("offline", onDown);
@@ -1201,7 +1214,7 @@ export default function PosCashierPage() {
 
   const needsConnection = splitEnabled || payMethod === "qris" || payMethod === "bank_transfer";
   const handleCompletePayment = async () => {
-    if (submittingPay) return;
+    if (submittingPay || submittingRef.current) return;
     if (!navigator.onLine && needsConnection) {
       setPayError("QRIS, transfer dan pembayaran campuran memerlukan koneksi.");
       return;
@@ -1437,38 +1450,28 @@ export default function PosCashierPage() {
       payments: paymentLegs,
     };
 
-    // Keep the same key if a response was lost and IndexedDB also failed.
-    const request = JSON.stringify({ ...rpcPayload, idempotency_key: undefined });
-    const prior = uncertainPayment.current;
-    if (prior && prior.request !== request) {
-      setPayError("Transaksi sebelumnya belum terkonfirmasi. Periksa riwayat sebelum mengubah pembayaran.");
+    const key = idempotencyKey;
+    const localRef = `OFF-${key.slice(0, 6).toUpperCase()}`;
+    const online = navigator.onLine;
+    if (!online && needsConnection) {
+      setPayError("Pembayaran ini memerlukan koneksi.");
       return;
     }
-    const key = prior?.key ?? idempotencyKey;
-    rpcPayload.idempotency_key = key;
-    const queueOffline = async () => {
-      const localRef = `OFF-${key.slice(0, 6).toUpperCase()}`;
-      await offlineDb.offlineOrders.add({
-        idempotency_key: key,
-        verify_only: needsConnection,
-        business_id: me.businessId!,
-        cashier_id: me.userId,
-        outlet_id: effectiveOutletId,
-        shift_id: liveShift.id,
-        payload: rpcPayload,
-        local_invoice_ref: localRef,
-        net_amount: grandTotalDue,
-        sync_status: "pending",
-        retry_count: 0,
-        local_created_at: localCreatedAt,
-      });
-      uncertainPayment.current = null;
+    const record: OfflineOrderRecord = {
+      idempotency_key: key, business_id: me.businessId!, cashier_id: me.userId,
+      outlet_id: effectiveOutletId, shift_id: liveShift.id, payload: rpcPayload,
+      local_invoice_ref: localRef, net_amount: grandTotalDue, retry_count: 0,
+      local_created_at: localCreatedAt, sync_status: online ? "confirming" : "pending",
+      // If the tab disappears mid-request, only look up the original receipt.
+      verify_only: online, confirm_after: online ? Date.now() + 45000 : undefined,
+    };
+    const showPending = (verifyOnly: boolean) => {
       emitOfflineSyncUpdate();
       window.dispatchEvent(new Event("lumapos:offline-enqueued"));
       setCheckoutSuccess({
         invoice: localRef,
         localKey: key,
-        verificationOnly: needsConnection,
+        verificationOnly: verifyOnly,
         change,
         paid,
         netAmount: grandTotalDue,
@@ -1497,18 +1500,27 @@ export default function PosCashierPage() {
       setManualEdcMdrPct(0);
     };
 
+    submittingRef.current = true;
     setSubmittingPay(true);
+    let stored = false;
+    let confirmed = false;
     try {
-      if (!navigator.onLine) {
-        await queueOffline();
+      await offlineDb.offlineOrders.add(record);
+      stored = true;
+      usePosCartStore.setState({ checkoutPending: true });
+      if (!online) {
+        showPending(false);
         return;
       }
-
+      void refreshOfflineCount();
       const res = await lumaposApi.checkoutPos(rpcPayload).catch(async (err) => {
         if (isTransportFailure(err)) {
-          uncertainPayment.current = { key, request };
-          await queueOffline();
+          await offlineDb.offlineOrders.update(key, { sync_status: "pending", verify_only: needsConnection });
+          showPending(needsConnection);
         } else {
+          await offlineDb.offlineOrders.delete(key);
+          stored = false;
+          emitOfflineSyncUpdate();
           setPayError((err as Error).message || "Transaksi ditolak server.");
         }
         return null;
@@ -1526,7 +1538,14 @@ export default function PosCashierPage() {
         change_amount?: number | string;
       };
       if (!res) return;
-      uncertainPayment.current = null;
+      confirmed = true;
+      // Once confirmed, keep no payment payload. If cleanup fails the saved key remains verify-only.
+      await offlineDb.offlineOrders.delete(key).catch(() => {
+        setStorageError(true);
+        window.dispatchEvent(new Event("lumapos:offline-enqueued"));
+      });
+      stored = false;
+      void refreshOfflineCount();
       // Gunakan seluruh nominal otoritatif dari respons PostgreSQL agar struk thermal & digital 100% identik
       setCheckoutSuccess({
         invoice: res.invoice_number,
@@ -1560,11 +1579,20 @@ export default function PosCashierPage() {
       invalidatePos();
     } catch {
       setStorageError(true);
-      setPayError(uncertainPayment.current
-        ? "Respons server terputus dan antrean gagal disimpan. Jangan muat ulang. Periksa riwayat sebelum mencoba lagi dengan rincian yang sama."
-        : "Antrean gagal disimpan. Keranjang tetap ada. Periksa penyimpanan dan sambungkan internet.");
+      if (confirmed) {
+        setPayError("Transaksi diterima. Jangan bayar ulang. Periksa nota di Riwayat.");
+      } else if (stored) {
+        showPending(true);
+      } else {
+        setPayError("Antrean gagal disimpan. Transaksi belum dikirim. Periksa ruang penyimpanan dan izin browser.");
+      }
     } finally {
+      submittingRef.current = false;
       setSubmittingPay(false);
+      if (usePosCartStore.getState().checkoutPending) {
+        try { usePosCartStore.setState({ checkoutPending: false }); }
+        catch { setStorageError(true); }
+      }
     }
   };
 
@@ -3365,24 +3393,39 @@ export default function PosCashierPage() {
                         {new Date(rec.local_created_at).toLocaleString("id-ID")}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (
-                          typeof window !== "undefined" &&
-                          !window.confirm(
-                            `Hapus antrean ${rec.local_invoice_ref} dari perangkat ini? Pastikan Anda sudah mencatat transaksi secara manual bila diperlukan.`
-                          )
-                        ) {
-                          return;
-                        }
-                        await dismissConflictOfflineOrder(offlineScope, rec.idempotency_key);
-                        await refreshOfflineCount();
-                      }}
-                      className="rounded-lg border border-semantic-down/30 bg-semantic-downBg px-2.5 py-1 text-[11px] font-bold text-semantic-down"
-                    >
-                      Hapus
-                    </button>
+                    <div className="flex shrink-0 flex-col gap-1">
+                      <button type="button" disabled={!isOnline || syncingOffline}
+                        className="rounded-lg bg-pastel-lavender px-3 py-2 font-bold text-ink-primary disabled:opacity-50"
+                        onClick={async () => {
+                          setSyncingOffline(true);
+                          try {
+                            await retryConflictOfflineOrders(offlineScope, rec.idempotency_key);
+                            await refreshOfflineCount();
+                            invalidatePos();
+                          } catch { setStorageError(true); }
+                          finally { setSyncingOffline(false); }
+                        }}>
+                        {rec.verify_only ? "Cek nota" : "Coba lagi"}
+                      </button>
+                      <button disabled={syncingOffline}
+                        type="button"
+                        onClick={async () => {
+                          if (
+                            typeof window !== "undefined" &&
+                            !window.confirm(
+                              `Hapus antrean ${rec.local_invoice_ref} dari perangkat ini? Pastikan Anda sudah mencatat transaksi secara manual bila diperlukan.`
+                            )
+                          ) {
+                            return;
+                          }
+                          await dismissConflictOfflineOrder(offlineScope, rec.idempotency_key);
+                          await refreshOfflineCount();
+                        }}
+                        className="rounded-lg border border-semantic-down/30 bg-semantic-downBg px-2.5 py-1 text-[11px] font-bold text-semantic-down"
+                      >
+                        Hapus
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

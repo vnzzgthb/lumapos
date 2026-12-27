@@ -39,7 +39,7 @@ export async function getOfflineQueueCounts(scope: QueueScope | null, shiftId?: 
   let pending = 0;
   let conflicts = 0;
   for (const r of rows) {
-    if (r.sync_status === "pending" || r.sync_status === "syncing") pending += 1;
+    if (r.sync_status === "confirming" || r.sync_status === "pending" || r.sync_status === "syncing") pending += 1;
     else if (r.sync_status === "conflict") conflicts += 1;
   }
   return { pending, conflicts };
@@ -55,7 +55,7 @@ export async function listConflictOfflineOrders(
     .sort((a, b) => a.local_created_at.localeCompare(b.local_created_at));
 }
 
-export async function retryConflictOfflineOrders(scope: QueueScope | null): Promise<{
+export async function retryConflictOfflineOrders(scope: QueueScope | null, key?: string): Promise<{
   synced: number;
   remaining: number;
   conflicts: number;
@@ -64,7 +64,7 @@ export async function retryConflictOfflineOrders(scope: QueueScope | null): Prom
     return { synced: 0, remaining: 0, conflicts: 0 };
   }
   await scopedOrders(scope)
-    .filter((r) => r.sync_status === "conflict")
+    .filter((r) => r.sync_status === "conflict" && (key === undefined || key === r.idempotency_key))
     .modify({ sync_status: "pending", retry_count: 0 });
   emitOfflineSyncUpdate();
   return syncOfflineOrdersQueue(scope);
@@ -98,14 +98,19 @@ async function flush(scope: QueueScope): Promise<SyncResult> {
   let synced = 0;
   // A previous tab may have closed while waiting for the server.
   const queue = await scopedOrders(scope)
-    .filter((r) => r.sync_status === "pending" || r.sync_status === "syncing")
+    .filter((r) => r.sync_status === "confirming" || r.sync_status === "pending" || r.sync_status === "syncing")
     .toArray();
   queue.sort((a, b) => a.local_created_at.localeCompare(b.local_created_at));
 
   for (const record of queue) {
     if (!navigator.onLine) break;
     const key = record.idempotency_key;
-    await offlineDb.offlineOrders.update(key, { sync_status: "syncing" });
+    // Another tab may still be receiving the original HTTP response.
+    const confirming = record.sync_status === "confirming";
+    if (confirming && (record.confirm_after ?? 0) > Date.now()) break;
+    const verifyOnly = confirming || record.verify_only === true;
+    const claimed = await offlineDb.offlineOrders.update(key, { sync_status: "syncing", verify_only: verifyOnly });
+    if (!claimed) continue;
     let receipt;
     try {
       receipt = await lumaposApi.checkoutPos({
@@ -116,10 +121,13 @@ async function flush(scope: QueueScope): Promise<SyncResult> {
         offline_check: {
           cashier_id: record.cashier_id ?? scope.userId,
           net_amount: record.net_amount,
-          verify_only: record.verify_only === true,
+          verify_only: verifyOnly,
         },
       });
       if (!receipt?.invoice_number || !receipt.order_id) throw new TypeError("Nota belum diterima.");
+      if (receipt.status && receipt.status !== "completed") {
+        throw Object.assign(new Error("Nota dibatalkan atau direfund. Periksa riwayat sebelum melanjutkan."), { status: 409 });
+      }
     } catch (err) {
       const status = (err as {status?: number})?.status;
       const transient = !navigator.onLine || isTransportFailure(err) || status === 401 || status === 423 || status === 403;

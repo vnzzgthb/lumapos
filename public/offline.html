@@ -8,17 +8,60 @@
   <style>
     body {margin:0;display:grid;place-items:center;min-height:100dvh;background:linear-gradient(140deg,#F4E7F8,#C3C7F4);font:1rem/1.6 system-ui;color:#1F1D36}
     main {margin:1rem;padding:clamp(1.25rem,5vw,2.25rem);max-width:26rem;background:white;border-radius:1.75rem}
-    strong {color:#7C5CBF} h1 {font-size:1.5rem;line-height:1.2}
-    a {display:inline-block;margin-top:.5rem;border-radius:.8rem;background:#7C5CBF;color:white;padding:.7rem 1.2rem;font-weight:600;text-decoration:none}
+    strong {color:#1F1D36} #queue {padding:.8rem;border-radius:.8rem;background:#F4E7F8;font-variant-numeric:tabular-nums} h1 {font-size:1.5rem;line-height:1.2}
+    a {display:inline-block;margin-top:.5rem;border-radius:.8rem;background:#C8A8E9;color:#1F1D36;padding:.7rem 1.2rem;font-weight:600;text-decoration:none}
   </style>
 </head>
 <body>
   <main>
     <strong>LumaPOS</strong>
     <h1>Server belum bisa dijangkau</h1>
+    <p hidden id="queue"></p>
     <p>Periksa koneksi lalu coba lagi. Jika ada transaksi tertunda, jangan hapus data browser atau masukkan ulang penjualan.</p>
     <p>Setelah terhubung, buka kasir di perangkat dan browser yang sama dengan akun serta cabang asal. Periksa antrean sebelum menutup shift.</p>
-    <a href="/">Buka kembali LumaPOS</a>
+    <p id="status" role="status"></p>
+    <a href="/" id="retry">Buka kembali LumaPOS</a>
   </main>
+  <script>
+    if (location.pathname === "/pos" || location.pathname === "/pos/") {
+      const retry = document.getElementById("retry");
+      const status = document.getElementById("status");
+      retry.href = "/pos";
+      retry.textContent = "Coba buka kasir";
+      try {
+        const scope = JSON.parse(sessionStorage.getItem("lumapos_active_scope"));
+        const last = JSON.parse(sessionStorage.getItem("lumapos:queue-summary"));
+        if (last && scope && last.businessId === scope.businessId && last.userId === scope.userId &&
+            Date.now() >= last.at && Date.now() - last.at < 12 * 3600000 &&
+            Number.isSafeInteger(last.pending) && Number.isSafeInteger(last.conflicts)) {
+          const queue = document.getElementById("queue");
+          queue.textContent = "Catatan terakhir tab ini pukul " +
+            new Date(last.at).toLocaleTimeString("id-ID") + " · " + last.pending +
+            " menunggu · " + last.conflicts + " perlu ditinjau";
+          queue.hidden = false;
+        }
+      } catch { /* Storage may be disabled. */ }
+      let busy = false;
+      async function check() {
+        if (busy || document.hidden) return;
+        busy = true;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const res = await fetch("/api/health", {cache:"no-store",credentials:"omit",signal:controller.signal});
+          if (res.ok && (await res.json()).database === "connected") {
+            status.textContent = "Terhubung. Membuka kasir…";
+            location.replace("/pos");
+          }
+        } catch { /* Wait for the server, even if the browser reports online. */ }
+        finally {clearTimeout(timer); busy = false;}
+      }
+      status.textContent = "Kasir akan terbuka kembali saat server terhubung.";
+      window.addEventListener("online", check);
+      document.addEventListener("visibilitychange", check);
+      setInterval(check, 15000);
+      check();
+    }
+  </script>
 </body>
 </html>

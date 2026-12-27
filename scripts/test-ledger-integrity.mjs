@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
 // Invoked only against the disposable database in test-outlet-scope.
@@ -58,13 +59,26 @@ export async function checkLedgerIntegrity({admin, drawer, foreignDrawer, scalar
   await assert.rejects(checkout({method:"cash",financial_account_id:bank,amount:10000}),/rekening/);
   await assert.rejects(checkout({method:"bank_transfer",financial_account_id:drawer,amount:10000}),/rekening/);
   const payment = {method:"bank_transfer",financial_account_id:bank,amount:10100,base_amount:10000,surcharge_pct:1};
+  const bank2=await insert("INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code) VALUES ($1,$2,'Bank Dua','bank','1103')",[b,o]);
+  const auditSql=readFileSync(new URL("../db/admin/account-review.sql",import.meta.url),"utf8");
+  const audit=()=>value(`SELECT json_build_array(rekening_selisih,kelompok_ambigu) r FROM (${auditSql}) t`);
+  assert.deepEqual(await audit(),[0,0]);
   const sale = await checkout(payment);
   assert.equal(sale.net_amount,10100);
+  assert.deepEqual(await audit(),[0,0]);
+  // Two equal and opposite differences cancel in the old grouped check.
+  const drift=amount=>value("UPDATE financial_accounts SET current_balance=current_balance+CASE WHEN id=$1 THEN $3::numeric ELSE -$3::numeric END WHERE id IN ($1,$2) RETURNING id r",[bank2,bank,amount]);
+  await drift("125.25");
+  assert.deepEqual(await audit(),[2,0]);
+  await drift("-125.25");
+  assert.deepEqual(await audit(),[0,0]);
   await reconcile();
   const req=await insert("INSERT INTO approval_requests(business_id,outlet_id,reference_id,request_type,reason,requested_by) VALUES($1,$2,$3,'void_order','Uji',$4)",[b,o,sale.order_id,user]);
   await value("SELECT approve_void_refund($1,'approved') r",[req]);
   await reconcile();
   assert.equal(await balance(bank),"450000.00");
+  assert.deepEqual(await audit(),[0,0]);
+  check("Selisih berlawanan di dua bank 1103 terdeteksi, penjualan dan void cocok per rekening");
   check("Omzet tanpa biaya admin dan pembulatan, HPP dan beban sesuai jurnal, void membalik pembulatan");
   for(let i=0;i<100;i++) {
     if (i%4===0) await checkout(payment);
@@ -94,5 +108,10 @@ export async function checkLedgerIntegrity({admin, drawer, foreignDrawer, scalar
   assert.equal(await balance(qr),"1000.00");
   assert.equal(await balance(bank),"628475.00");
   await reconcile();
+  assert.deepEqual(await audit(),[0,0]);
+  const untagged = await insert("INSERT INTO journal_entries(business_id,outlet_id,reference_type,description,created_by) VALUES ($1,$2,'capital','Riwayat lama',$3)",[b,o,user]);
+  await value("INSERT INTO journal_lines(journal_entry_id,business_id,account_code,debit,credit) VALUES ($1,$2,'1103',100,0),($1,$2,'1103',0,100) RETURNING id r",[untagged,b]);
+  assert.deepEqual(await audit(),[0,1]);
+  check("Riwayat rekening ambigu ditandai tanpa menebak tujuan");
   check("Kasir menerima cicilan bank dan QRIS, metode tidak sesuai membatalkan seluruh mutasi");
 }

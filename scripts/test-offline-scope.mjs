@@ -127,3 +127,36 @@ test("Kirim serentak hanya menghasilkan satu checkout", async () => {
   await Promise.all([api.syncOfflineOrdersQueue(scope), api.syncOfflineOrdersQueue(scope)]);
   assert.deepEqual(calls, ["a"]);
 });
+
+test("Tab ditutup saat menunggu server: tunggu tenggat, lalu hanya verifikasi nota", async () => {
+  const rows = [row("a",{sync_status:"confirming",confirm_after: Date.now()+45000}),row("b")];
+  const sent = [];
+  const api = fixture(rows,async p => {
+    sent.push([p.idempotency_key,p.offline_check.verify_only]);
+    return {order_id:"ok",invoice_number:"INV"};
+  });
+  assert.equal((await api.syncOfflineOrdersQueue(scope)).remaining,2);
+  assert.deepEqual(sent,[]);
+  rows[0].confirm_after=Date.now()-1;
+  await api.syncOfflineOrdersQueue(scope);
+  assert.deepEqual(sent,[["a",true],["b",false]]);
+});
+
+test("Kasir bisa mengulang satu konflik tanpa mengirim konflik lainnya", async () => {
+  const rows = ["a","b"].map(k=>row(k,{sync_status:"conflict"}));
+  const sent = [];
+  const api = fixture(rows,async p => {
+    sent.push(p.idempotency_key);
+    return {order_id:"ok",invoice_number:"INV"};
+  });
+  await api.retryConflictOfflineOrders(scope,"b");
+  assert.deepEqual(sent,["b"]);
+  assert.equal(rows[0].sync_status,"conflict");
+});
+
+test("Nota yang sudah dibatalkan tidak muncul sebagai penjualan berhasil", async () => {
+  const rows=[row("a")];
+  const api=fixture(rows,async()=>({order_id:"ok",invoice_number:"INV",status:"voided"}));
+  assert.equal((await api.syncOfflineOrdersQueue(scope)).conflicts,1);
+  assert.equal(rows[0].sync_status,"conflict");
+});

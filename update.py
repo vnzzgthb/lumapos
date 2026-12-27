@@ -28,6 +28,7 @@ MIGRATIONS = (
     ("16-ledger-reconciliation.sql", "5d59c28074ca3e69fb41d00341069600fbdb458778ae2147a59c6dba523db526"),
     ("17-shift-lookup.sql", "3a5b632e96c8fc74cc486433340cdccf6e98d3f0bb7ecb761ca1fc9ac37d2379"),
     ("18-license-management.sql", "8972ca8e3b4a4c9703bc64412eb23bda5a461a47a72138888407723950eee844"),
+    ("19-account-postings.sql", "1faf813cfd0fc222736e9e50a60838b29118db7be2ee9cde834dffd026f1b80c"),
 )
 LOCAL = 'http://127.0.0.1:3200'
 

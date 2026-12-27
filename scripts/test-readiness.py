@@ -23,6 +23,7 @@ class Readiness(unittest.TestCase):
         (self.root/'db/admin').mkdir(parents=True)
         (self.root/'db/admin/readiness.sql').write_text('roles')
         (self.root/'db/admin/ledger-review.sql').write_text('fixture')
+        (self.root/'db/admin/account-review.sql').write_text('accounts')
         self.live = {'AUTH_SECRET':'a'*40, 'PLATFORM_ADMIN_PASSWORD':'b'*22}
         self.status = {'State':{'Health':{'Status':'healthy'}}}
         self.stamp = '2026-12-27_0200'
@@ -35,9 +36,9 @@ class Readiness(unittest.TestCase):
         self.sha.write_text(ready.daily.manifest_text((self.db,self.uploads)))
         self.now=time.time()
 
-    def run_check(self,roles='t',ledger='0|0|0|0|9',gb=3):
+    def run_check(self,roles='t',ledger='0|0|0|0|9',gb=3,accounts='0|0'):
         with patch.dict(os.environ, BACKUP_DIR=''), patch('builtins.print') as output, \
-             patch.object(ready,'sql',side_effect=[roles, ledger]), \
+             patch.object(ready,'sql',side_effect=[roles, ledger, accounts]), \
              patch.object(ready.shutil,'disk_usage',return_value=SimpleNamespace(free=gb*1024**3)):
             try:
                 ready.check(self.root,self.root,self.live,self.status,self.status)
@@ -48,6 +49,12 @@ class Readiness(unittest.TestCase):
 
     def test_legacy_qris_advisory(self):
         self.assertIn('TINJAU',self.run_check())
+
+    def test_individual_accounts(self):
+        self.assertIn('belum bisa dipastikan',self.run_check(ledger='0|0|0|0|0',accounts='0|1'))
+        for result in ('2|0','invalid'):
+            with self.assertRaises(ready.Halt):
+                self.run_check(ledger='0|0|0|0|0',accounts=result)
 
     def test_blocks(self):
         for args in [dict(roles='f'),dict(ledger='1|0|0|0|0'),dict(ledger='0|1|0|0|0'),dict(ledger=''),dict(gb=1)]:

@@ -9,7 +9,8 @@ export interface OfflineOrderRecord {
   payload: Record<string, unknown>;
   local_invoice_ref: string;
   net_amount: number;
-  sync_status: "pending" | "syncing" | "synced" | "conflict";
+  confirm_after?: number;
+  sync_status: "confirming" | "pending" | "syncing" | "synced" | "conflict";
   retry_count: number;
   verify_only?: boolean;
   last_error?: string;

@@ -184,7 +184,7 @@ class ArchiveCheck(unittest.TestCase):
                 self.assertTrue((f/'release.tar').is_file())
 
     def test_schema_guard(self):
-        files=['15-tenant-retirement.sql','16-ledger-reconciliation.sql','17-shift-lookup.sql','18-license-management.sql']
+        files=['15-tenant-retirement.sql','16-ledger-reconciliation.sql','17-shift-lookup.sql','18-license-management.sql','19-account-postings.sql']
         for i in range(len(files)+1):
             replies=['t','\n'.join(files[:i])] if i else ['f']
             with self.subTest(installed=i), patch.object(u,'sql',side_effect=replies):

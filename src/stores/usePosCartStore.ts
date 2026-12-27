@@ -35,6 +35,7 @@ export interface HeldCart {
 }
 
 interface PosCartState {
+  checkoutPending: boolean;
   orderType: PosOrderType;
   customerId: string | null;
   customerName: string | null;
@@ -67,6 +68,7 @@ interface PosCartState {
 export const usePosCartStore = create<PosCartState>()(
   persist(
     (set, get) => ({
+      checkoutPending: false,
       orderType: "retail",
       customerId: null,
       customerName: null,
@@ -243,6 +245,11 @@ export const usePosCartStore = create<PosCartState>()(
     {
       name: "lumapos-cart-storage",
       storage: createScopedStorage("user"),
+      // Once IndexedDB owns this sale a reload must not offer the same cart for a new checkout.
+      partialize: (state) => state.checkoutPending ? {
+        ...state, checkoutPending: false, items: [], customerId: null, customerName: null,
+        voucherCode: "", voucherDiscountAmount: 0,
+      } : state,
     }
   )
 );

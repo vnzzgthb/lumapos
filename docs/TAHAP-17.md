@@ -1,5 +1,7 @@
 # Tahap 17 — Kesiapan komersial dan uji beban
 
+Sejak [Tahap 18](TAHAP-18.md), pemeriksaan juga mendeteksi selisih yang saling menutup pada rekening berkode sama. Hasil uji di bawah berasal dari Tahap 17.
+
 ## Keputusan rilis
 
 Uji lokal mendukung pilot terbatas setelah verifikasi VPS dan uji operasional toko. Kapasitas pelanggan berbayar perlu diukur pada perangkat dan jaringan sasaran. Tahap ini tidak menambahkan migrasi. Instalasi tahap 15 masih memerlukan SQL 18 dari tahap 16. Skrip update menerapkan migrasi yang tertunda.
