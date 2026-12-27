@@ -13,7 +13,7 @@ type KdsStation = KdsTicket["station"];
 type LiveKdsTicket = KdsTicket & { stations: KdsStation[] };
 
 export default function PosKdsPage() {
-  const { demoMode, ops, invalidatePos } = usePosLiveData();
+  const { demoMode, ops, effectiveOutletId, invalidatePos } = usePosLiveData();
   const { kdsTickets: demoTickets, advanceKdsTicket } = useAdminStore();
   const [stationFilter, setStationFilter] = useState<"Semua" | "Bar" | "Dapur">("Semua");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -87,13 +87,14 @@ export default function PosKdsPage() {
       await lumaposApi.patchPosOperations({
         action: "update_kds_status",
         orderId: ticketId,
+        outletId: effectiveOutletId,
         kdsStatus: nextStatus,
       });
-      invalidatePos();
     } catch (err) {
       setErrorMsg((err as Error).message || "Gagal memperbarui status KDS.");
     } finally {
       setBusyId(null);
+      invalidatePos();
     }
   };
 

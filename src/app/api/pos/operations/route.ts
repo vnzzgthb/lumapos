@@ -14,7 +14,7 @@ import {
 const POS_ROLES = ["owner", "co_owner_finance", "outlet_manager", "cashier"] as const;
 const TABLE_STATUSES = ["available", "occupied", "awaiting_payment"] as const;
 const JOB_STATUSES = ["queued", "in_progress", "completed", "picked_up", "cancelled"] as const;
-const KDS_STATUSES = ["queued", "preparing", "ready", "served"] as const;
+const KDS_STATUSES = ["preparing", "ready", "served"] as const;
 const CASH_LOG_TYPES = ["cash_in", "petty_cash_out", "cash_drop"] as const;
 const CANCEL_TYPES = ["item_removed", "qty_decreased", "cart_cleared"] as const;
 const ORDER_TYPES = ["retail", "wholesale", "dine_in", "takeaway", "delivery", "ojol", "service"] as const;
@@ -890,20 +890,25 @@ export async function PATCH(request: Request) {
       if (!isUuid(body.orderId) || !KDS_STATUSES.includes(body.kdsStatus as (typeof KDS_STATUSES)[number])) {
         return NextResponse.json({ error: "orderId dan kdsStatus valid wajib diisi." }, { status: 400 });
       }
-      const updated = await withUserDbContext(session.userId, async (client) => {
+      if (body.outletId != null && !isUuid(body.outletId)) {
+        return NextResponse.json({ error: "Cabang tidak valid." }, { status: 400 });
+      }
+      const outletId = canSwitchOutlet ? body.outletId ?? null : scopedOutletId;
+      if (!canSwitchOutlet && (!outletId || (body.outletId && body.outletId !== outletId))) {
+        return NextResponse.json({ error: "Cabang tidak sesuai sesi." }, { status: 403 });
+      }
+      const status = await withUserDbContext(session.userId, async (client) => {
         const res = await client.query(
-          `UPDATE public.orders
-           SET kds_status = $1
-           WHERE id = $2 AND business_id = $3
-             AND ($4::uuid IS NULL OR outlet_id = $4::uuid)
-             AND order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')
-           RETURNING id, kds_status`,
-          [body.kdsStatus, body.orderId, session.businessId, scopedOutletId]
+          "SELECT public.advance_kds_status($1, $2, $3, $4) AS kds_status",
+          [session.businessId, outletId, body.orderId, body.kdsStatus]
         );
-        return res.rows[0] ?? null;
+        return res.rows[0].kds_status;
       });
-      if (!updated) return NextResponse.json({ error: "Tiket KDS tidak ditemukan." }, { status: 404 });
-      return NextResponse.json({ data: updated });
+      if (!status) return NextResponse.json({ error: "Tiket KDS tidak ditemukan." }, { status: 404 });
+      if (status === "stale") {
+        return NextResponse.json({ error: "Status tiket sudah berubah. Periksa kembali antrean." }, { status: 409 });
+      }
+      return NextResponse.json({ data: { id: body.orderId, kds_status: status } });
     }
 
     return NextResponse.json({ error: "Action tidak dikenali." }, { status: 400 });

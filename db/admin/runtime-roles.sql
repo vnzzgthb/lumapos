@@ -70,6 +70,9 @@ END $identity$;
 GRANT EXECUTE ON FUNCTION public.platform_counts(uuid,uuid) TO lumapos_platform;
 DO $grant$
 BEGIN
+ IF to_regprocedure('public.advance_kds_status(uuid,uuid,uuid,text)') IS NOT NULL THEN
+   GRANT EXECUTE ON FUNCTION public.advance_kds_status(uuid,uuid,uuid,text) TO lumapos_app;
+ END IF;
  IF to_regprocedure('public.retire_tenant(uuid,text,uuid,text)') IS NOT NULL THEN
    GRANT EXECUTE ON FUNCTION public.retire_tenant(uuid,text,uuid,text) TO lumapos_platform;
  END IF;

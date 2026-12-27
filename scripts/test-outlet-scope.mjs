@@ -4,7 +4,7 @@ import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 18 + db/admin/{auth-role,runtime-roles}.sql.
+// Only for an ephemeral database initialized with db/init/01 through 20 + db/admin/{auth-role,runtime-roles}.sql.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -183,7 +183,7 @@ try {
   assert.equal(await scalar(owner,"SELECT current_balance r FROM financial_accounts WHERE id=$1",[drawB]),"-2000.00");
   check("katalog, PO gudang dan rekening penerima");
   const shift=await scalar(clerk,"SELECT id r FROM open_cashier_shift($1,$2,0)",[b,a]);
-  const payload={business_id:b,outlet_id:a,shift_id:shift,idempotency_key:randomUUID(),items:[{product_id:p,qty:1}],payments:[{method:"cash",amount:10000,financial_account_id:draw}]};
+  const payload={business_id:b,outlet_id:a,order_type:"dine_in",shift_id:shift,idempotency_key:randomUUID(),items:[{product_id:p,qty:1}],payments:[{method:"cash",amount:10000,financial_account_id:draw}]};
   const sale=()=>scalar(clerk,"SELECT process_pos_checkout($1::jsonb) r",[payload]);
   const receipt=await sale();
   assert.equal(receipt.status,"completed");
@@ -369,6 +369,34 @@ try {
     pin:"157239",role:"cashier",outletId:a}),{code:"P0001"});
   assert.equal(await scalar(owner,"SELECT count(*)::int r FROM audit_logs WHERE business_id=$1 AND action='STAFF_ACCOUNT_CREATED' AND new_data->>'outlet_id'=$2",[b,z]),1);
   check("pemilik melihat semua cabang aktif dan menempatkan pegawai di B saat filter A");
+  const operations=loadTs("../app/api/pos/operations/route",resolve);
+  const kdsHelpers = modules["@/lib/api/routeHelpers"];
+  const savedRole = kdsHelpers.requireRole;
+  const ticket = receipt.order_id;
+  const advance = (actor, kdsStatus, outletId = a) => {
+    kdsHelpers.requireRole = async () => ({session:actor});
+    return operations.PATCH(new Request("http://localhost/api/pos/operations", {
+      method:"PATCH", body:JSON.stringify({action:"update_kds_status",orderId:ticket,kdsStatus,outletId}),
+    }));
+  };
+  const readTicket = () => query(clerk,"SELECT to_jsonb(o) - 'kds_status' AS original,kds_status FROM orders o WHERE id=$1",[ticket]);
+  try {
+    const [before] = await readTicket();
+    assert.equal(before.kds_status,"queued");
+    const first = await advance(scope,"preparing");
+    assert.equal(first.status,200,await first.clone().text());
+    assert.deepEqual((await first.json()).data,{id:ticket,kds_status:"preparing"});
+    assert.equal((await advance(scope,"served")).status,409);
+    assert.equal((await advance({...admin,userId:manager,role:"outlet_manager",outletId:z},"ready",z)).status,404);
+    assert.equal((await advance({...admin,userId:other,businessId:b2,outletId:x},"ready",x)).status,404);
+    assert.equal((await advance(admin,"ready",z)).status,404);
+    assert.equal((await advance(scope,"ready")).status,200);
+    assert.equal((await advance(admin,"ready")).status,200);
+    assert.equal((await advance(scope,"preparing")).status,409);
+    assert.equal((await advance(admin,"served")).status,200);
+    assert.deepEqual(await readTicket(),[{...before,kds_status:"served"}]);
+    check("KDS dine-in, urutan, pengulangan, isolasi cabang dan usaha");
+  } finally { kdsHelpers.requireRole = savedRole; }
   await query(owner,"UPDATE staff_memberships SET outlet_id=$1 WHERE user_id=$2 AND business_id=$3",[z,clerk,b]);
   assert.equal(await withUserDbContext(clerk,c=>hasCurrentAssignment(c,scope)),false);
   assert.deepEqual(await branchList(clerk),["B"]);
@@ -379,7 +407,6 @@ try {
   });
   const financeRoute=loadTs("../app/api/owner/finance/route",resolve);
   const postFinance=body=>send(financeRoute.POST,body);
-  const operations=loadTs("../app/api/pos/operations/route",resolve);
   const requestVoid=orderId=>send(operations.POST,{action:"request_void",orderId,reason:"Uji"});
   modules["@/lib/storage/tenantStorage"]={createScopedStorage:()=>undefined};
   modules["@/stores/useFinanceStore"]=loadTs("../stores/useFinanceStore",resolve);

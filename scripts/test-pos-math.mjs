@@ -279,7 +279,9 @@ test("KDS hanya untuk kanal F&B: order ritel tidak masuk walau kategorinya Bar",
   assert.equal(isKdsItemVisible("takeaway", "none"), false);
 
   assert.equal(opsRoute.includes("AND o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')"), true, "Fallback KDS lintas-shift wajib hanya kanal F&B");
-  assert.equal(opsRoute.includes("AND order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')"), true, "PATCH KDS wajib menolak order non-F&B");
+  const kdsSql = fs.readFileSync(path.join(root, "db/init/20-kds-status.sql"), "utf8");
+  assert.ok(opsRoute.includes("SELECT public.advance_kds_status("));
+  assert.equal(kdsSql.includes("AND o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')"), true, "PATCH KDS wajib menolak order non-F&B");
   assert.equal(overviewRoute.includes("AND o.order_type IN ('dine_in', 'takeaway', 'ojol', 'delivery')"), true, "Overview Owner KDS wajib memfilter kanal F&B");
   assert.equal(sql03.includes("WHERE order_type NOT IN ('dine_in', 'takeaway', 'ojol', 'delivery')"), true, "Migrasi wajib membersihkan kds_status order lama non-F&B");
   for (const [label, sql] of [["01-schema", sql01], ["03-migration", sql03]]) {
