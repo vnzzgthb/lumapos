@@ -1,4 +1,5 @@
 """Recover a trusted daily pair into new volumes. Never overwrite the source volumes."""
+from contextlib import contextmanager
 import gzip
 import json
 import os
@@ -163,7 +164,31 @@ def names(project,suffix):
     return (project+'_lumapos_pgdata'+suffix,project+'_lumapos_uploads'+suffix)
 
 
-def stage(info, volumes, files, rehearsal):
+@contextmanager
+def staged_volumes(project,original):
+    """Remove only scratch volumes, never either side of a pending switch."""
+    suffix='_restore_'+secrets.token_hex(8)
+    target=names(project,suffix)
+    existing=run('docker','volume','ls','-q').splitlines()
+    need(set(target).isdisjoint(existing),'Nama volume tujuan sudah digunakan.')
+    created=[]
+    try:
+        for name in target:
+            need(run('docker','volume','create','--label','lumapos.recovery='+suffix,name)==name and
+                 run('docker','volume','inspect','-f','{{index .Labels "lumapos.recovery"}}',name)==suffix,
+                 'Volume uji tidak unik.')
+            created.append(name)
+        yield suffix,target
+    finally:
+        if not PENDING.exists() and CONFIG.read_bytes()==original:
+            for name in created:
+                try:
+                    run('docker','volume','rm',name)
+                except Halt:
+                    print('Periksa volume uji yang tertinggal:',name,file=sys.stderr)
+
+
+def stage(info, volumes, files, rehearsal, audit=None):
     db=info[4]
     env=identity(db)
     password=secrets.token_hex(32) if rehearsal else env['POSTGRES_PASSWORD']
@@ -184,15 +209,23 @@ def stage(info, volumes, files, rehearsal):
                 'exec psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
                 source=data,timeout=3600,label='Pemulihan SQL')
         totals=validate(temp)
-        print('Backup:',sql(temp,SUMMARY))
+        if audit:
+            audit(temp)
+        print('Database tujuan:',sql(temp,SUMMARY))
         businesses=sql(temp,BUSINESSES)
     finally:
         run('docker','stop','--time','60',temp,timeout=95,label='Menutup PostgreSQL uji')
-    with archive.open('rb') as data:
-        run('docker','run','--rm','-i','--network','none','--pull','never','--entrypoint','sh',
-            '-v',uploads+':/files',db['Image'],'-ec',
-            'cd /files; tar -xf -; chown -R 1001:1001 .; chmod 700 .',
-            source=data,timeout=1800,label='Memulihkan unggahan')
+    command=('docker','run','--rm','-i','--network','none','--pull','never','--entrypoint','sh',
+             '-v',uploads+':/files',db['Image'],'-ec')
+    permissions='chown -R 1001:1001 .; chmod 700 .'
+    if archive is None:
+        need(audit,'Arsip unggahan tidak ada.')
+        run(*command,'cd /files; files=$(ls -A); test -z "$files"; '+permissions,
+            data=b'',label='Memeriksa volume unggahan kosong')
+    else:
+        with archive.open('rb') as data:
+            run(*command,'cd /files; tar -xf -; '+permissions,
+                source=data,timeout=1800,label='Memulihkan unggahan')
     return totals,businesses
 
 
@@ -250,7 +283,7 @@ def snapshot(info, folder, original, rev):
     return totals
 
 
-def switch(info, suffix, totals, stamp, rev, original):
+def switch(info, suffix, totals, stamp, rev, original, guard=None):
     web,db=info[3:]
     tag=web['Config']['Image']
     target=names(info[0],suffix)
@@ -270,10 +303,18 @@ def switch(info, suffix, totals, stamp, rev, original):
                    old=before,new=target,stamp=stamp)
         (folder/'recovery.json').write_text(json.dumps(state))
         up.unchanged(info,original,old_totals,rev)
+        if guard:
+            guard()
         up.write_atomic(PENDING,folder.name.encode())
         up.write_atomic(CONFIG,new_config)
         up.unchanged(info,new_config,old_totals,rev)
         activate(info,tag,target,totals)
+        if guard:
+            old,live=identity(web),identity(inspect(WEB))
+            need(old['AUTH_SECRET']!=live['AUTH_SECRET'] and
+                 all(old.get(k)==live.get(k) for k in
+                     ('PLATFORM_ADMIN_USERNAME','PLATFORM_ADMIN_PASSWORD','PLATFORM_ADMIN_EMAILS')),
+                 'Periksa konfigurasi sesi dan Super Admin.')
         PENDING.unlink()
     except BaseException:
         if PENDING.exists():
@@ -283,7 +324,7 @@ def switch(info, suffix, totals, stamp, rev, original):
               and CONFIG.read_bytes()==original and not inspect(WEB)['State']['Running']):
             run('docker','start',web['Id'])
         raise
-    print('Restore selesai. Volume lama tetap tersimpan:',*before)
+    print('Reset selesai.' if guard else 'Restore selesai.', 'Volume lama tetap tersimpan:',*before)
     print('Periksa login, cabang, nota, saldo, stok, jurnal dan foto sebelum membuka kasir.')
 
 
@@ -348,21 +389,12 @@ def execute(mode, stamp=None):
         need(status(DB)==(14,0,0),'Tutup shift dan selesaikan pengajuan dahulu.')
     print('Backup terpilih:',stamp,'· hanya gunakan backup tepercaya dari VPS ini.')
     print('Saat ini:',sql(DB,SUMMARY))
-    suffix='_restore_'+secrets.token_hex(8)
-    target=names(project,suffix)
-    created=[]
-    retain=False
-    try:
+    with staged_volumes(project,original) as (suffix,target):
         with tempfile.TemporaryDirectory(prefix='test-',dir=BACKUPS) as scratch:
             files=prepare(paths,Path(scratch))
             estimate=sum(f.stat().st_size for f in files)
             current=int(sql(DB,'SELECT pg_database_size(current_database())'))
             need(free(BACKUPS)>estimate*3+current*2,'Ruang terlalu sempit untuk restore dan backup.')
-            for name in target:
-                need(run('docker','volume','create','--label','lumapos.recovery='+suffix,name)==name and
-                     run('docker','volume','inspect','-f','{{index .Labels "lumapos.recovery"}}',name)==suffix,
-                     'Volume uji tidak unik.')
-                created.append(name)
             totals,businesses=stage(info,target,files,mode=='check')
         live_businesses=sql(DB,BUSINESSES)
         same=businesses==live_businesses
@@ -377,19 +409,7 @@ def execute(mode, stamp=None):
         print('Web akan berhenti untuk backup, uji dan pergantian volume. Perlu rekonsiliasi setelahnya.')
         confirm('PULIHKAN '+stamp+(' SEMUA USAHA' if not same else ''))
         need(sql(DB,BUSINESSES)==live_businesses,'Daftar usaha berubah. Ulangi pemeriksaan.')
-        # Keep staged volumes whenever the switch might have begun.
-        try:
-            switch(info,suffix,totals,stamp,rev,original)
-            retain=True
-        finally:
-            retain=retain or PENDING.exists() or CONFIG.read_bytes()!=original
-    finally:
-        if not retain:
-            for name in created:
-                try:
-                    run('docker','volume','rm',name)
-                except Halt:
-                    print('Periksa volume uji yang tertinggal:',name,file=sys.stderr)
+        switch(info,suffix,totals,stamp,rev,original)
 
 
 if __name__=='__main__':

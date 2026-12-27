@@ -419,6 +419,18 @@ Jika web masih berjalan dari `/root/lumapos-releases/.../app`, ikuti [aktivasi 1
 5. Untuk A/B/D, jalankan kembali perintah web dari langkah 6 sesuai metode. Untuk C/E, ulangi instalasi dependensi dan build, lalu hidupkan kembali proses atau layanannya. Jika memakai contoh systemd, gunakan `sudo systemctl stop lumapos` sebelum build dan `sudo systemctl start lumapos` sesudah build berhasil.
 6. Ulangi verifikasi langkah 8, cek saldo, stok, laporan dan akses cabang. Jika ada migrasi, pastikan image atau kode lama kompatibel dengan skema baru sebelum memulihkan versi sebelumnya.
 
+### Reset seluruh instalasi percobaan
+
+Gunakan [reset.sh](reset.sh) hanya pada VPS Docker Compose yang dikelola [update.sh](update.sh) dan **semua usahanya berisi data uji**. Reset mengganti database dan unggahan aktif untuk semua cabang. Seluruh pemilik, staf, lisensi, produk, stok, transaksi, saldo, jurnal dan foto harus disiapkan ulang. Kredensial Super Admin dari konfigurasi tetap berlaku. Semua sesi berakhir karena kunci sesi diganti.
+
+1. Selesaikan sinkronisasi perangkat, tutup shift dan pengajuan, hentikan kasir serta penulis lain dan jeda auto-heal. Gunakan terminal stabil atau masuk dulu ke sesi `tmux new -As lumamain`.
+2. Jalankan `cd /root/lumapos && bash update.sh && bash reset.sh check`. Update dapat menghentikan web sebentar. Opsi `check` hanya menampilkan cakupan dan memeriksa prasyarat. Tanpa argumen, `reset.sh` juga hanya memeriksa.
+3. Pastikan jumlah usaha dan data sesuai. Untuk mengganti **seluruh instalasi**, jalankan `bash reset.sh apply`. Ketik frasa yang ditampilkan. Masukan lain membatalkan sebelum web dihentikan.
+4. Skrip menyiapkan dua volume kosong, memeriksa migrasi, izin dan jurnal, lalu menghentikan web. Sebelum pindah, skrip mencadangkan konfigurasi, database dan unggahan di `~/lumapos-backups/before-restore-*`, menguji pemulihan PostgreSQL dan memeriksa arsip unggahan. Simpan folder privat ini dan volume lama. Reset mengubah penunjuk volume dan kunci sesi di `.env.local`. Jangan menggantinya dengan salinan lama atau menjalankan pembersihan volume.
+5. Setelah sukses, masuk kembali sebagai Super Admin. Pastikan daftar pelanggan kosong. Buat usaha baru dan periksa cabang, kasir, saldo serta stok. Pastikan perangkat uji tidak mengirim antrean lama. Buat cadangan harian baru dengan `bash scripts/backup-lumapos.sh`, uji dengan `bash restore.sh check`, lalu jalankan `bash update.sh ready`. Cadangan harian sebelum reset masih memuat data lama.
+
+Jika perpindahan tertunda dan belum ada transaksi baru, gunakan `bash restore.sh rollback` dari folder aplikasi. Setelah sukses, rollback otomatis ini tidak berlaku lagi. Backup usaha lama yang tidak memiliki ID usaha bersama dengan instalasi baru memerlukan pemulihan manual. Reset tidak menghapus permanen data dari volume lama atau cadangan.
+
 ## Backup dan pemulihan
 
 ### Instalasi Docker

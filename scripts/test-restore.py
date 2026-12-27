@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import restore as r
+import reset
 
 STAMP='2026-12-26_0200'
 SUFFIX='_restore_1234567890abcdef'
@@ -112,6 +113,8 @@ class Restore(unittest.TestCase):
             self.calls.append(args)
             if args[1] in ('stop','start'):
                 w['State']['Running']=args[1]=='start'
+            if args[1:3]==('volume','ls'):
+                return ''
             if args[1:3]==('volume','create'):
                 return args[-1]
             if args[1:3]==('volume','inspect'):
@@ -179,6 +182,121 @@ class Restore(unittest.TestCase):
             r.execute('restore',STAMP)
             self.assertEqual(activate.call_args.args[2],r.names('shop',SUFFIX))
             self.assertFalse(r.PENDING.exists())
+            self.assertFalse(any(c[1:3]==('volume','rm') for c in self.calls))
+            self.assertEqual(next(self.root.glob('before-restore-*/.env.local')).read_bytes(),self.original)
+
+    @contextlib.contextmanager
+    def reset_fixture(self):
+        def sql(db,statement,**kw):
+            if statement==reset.SUMMARY:
+                return '{"usaha":2,"nota":19}'
+            if 'pg_database_size' in statement:
+                return '500000'
+            return 'fixture'
+        with self.simulation(), contextlib.ExitStack() as stack:
+            stack.enter_context(patch.multiple(r.ops,sql=sql,status=lambda *a:(14,0,0),run=lambda *a:'44 /app/uploads'))
+            stack.enter_context(patch.object(r.up,'deploy'))
+            self.stage=stack.enter_context(patch.object(r,'stage',return_value=('','')))
+            self.backup=stack.enter_context(patch.object(r.ops,'backup'))
+            yield
+
+    def test_reset_default_check_and_cancellation_never_stop_web(self):
+        with self.reset_fixture():
+            reset.execute('check')
+            with patch.object(r,'confirm',side_effect=r.Halt('cancel')) as confirm,self.assertRaises(r.Halt):
+                reset.execute('apply')
+            confirm.assert_called_once_with('RESET SEMUA rev')
+            self.stage.assert_not_called()
+            self.assertFalse(self.calls)
+            self.assertEqual(self.config.read_bytes(),self.original)
+
+    def test_reset_rejects_active_shift_pending_recovery_or_empty_scope(self):
+        with self.reset_fixture():
+            for state in [(14,1,0),(14,0,1)]:
+                with patch.object(r.ops,'status',return_value=state),self.assertRaises(r.Halt):
+                    reset.execute('apply')
+            with patch.object(reset,'scope',return_value=('{"usaha":0}','','')),self.assertRaises(r.Halt):
+                reset.execute('apply')
+            r.PENDING.touch()
+            with self.assertRaises(r.Halt):
+                reset.execute('apply')
+            self.assertFalse(self.calls)
+
+    def test_reset_rejects_existing_volume_and_nonempty_destination(self):
+        with self.reset_fixture():
+            with patch.object(r,'run',return_value=r.names('shop',SUFFIX)[0]) as cmd,self.assertRaises(r.Halt):
+                reset.execute('apply')
+            cmd.assert_called_once_with('docker','volume','ls','-q')
+            self.stage.return_value=('','another-business')
+            with self.assertRaises(r.Halt):
+                reset.execute('apply')
+            self.backup.assert_not_called()
+            self.assertFalse(any(c[1]=='stop' for c in self.calls))
+
+    def test_reset_checks_scope_again_while_offline(self):
+        with self.reset_fixture():
+            initial=reset.scope()
+            with patch.object(reset,'scope',side_effect=[initial,initial,('changed','','')]),self.assertRaises(r.Halt):
+                reset.execute('apply')
+            self.backup.assert_called_once()
+            self.assertIn(('docker','start',r.WEB),self.calls)
+            self.assertEqual(self.config.read_bytes(),self.original)
+            self.assertFalse(r.PENDING.exists())
+
+    def test_reset_failed_backup_and_interrupted_switch(self):
+        with self.reset_fixture(),patch.object(r,'activate') as activate:
+            self.backup.side_effect=r.Halt('failed')
+            with self.assertRaises(r.Halt):
+                reset.execute('apply')
+            activate.assert_not_called()
+            self.assertIn(('docker','start',r.WEB),self.calls)
+            self.assertEqual(self.config.read_bytes(),self.original)
+            self.backup.side_effect=None
+            self.calls.clear()
+            activate.side_effect=r.Halt('interrupted')
+            with self.assertRaises(r.Halt):
+                reset.execute('apply')
+            self.assertTrue(r.PENDING.is_file())
+            self.assertFalse(any(c[1:3]==('volume','rm') for c in self.calls))
+            activate.side_effect=None
+            r.rollback()
+            self.assertEqual(self.config.read_bytes(),self.original)
+
+    def test_reset_unchanged_session_key_keeps_recovery_marker(self):
+        with self.reset_fixture(),patch.object(r,'activate'),self.assertRaises(r.Halt):
+            reset.execute('apply')
+        self.assertTrue(r.PENDING.exists())
+        self.assertFalse(any(c[1:3]==('volume','rm') for c in self.calls))
+
+    def test_reset_prepare_empty_volumes(self):
+        with self.simulation():
+            info=self.info
+            info[4]['Config']['Env']=['POSTGRES_DB=test','POSTGRES_USER=test','POSTGRES_PASSWORD=test']
+            files=reset.bootstrap(self.root)
+            self.assertIn('CREATE EXTENSION',files[0].read_text())
+            self.assertNotIn('CREATE TABLE IF NOT EXISTS public.lumapos_deployments',files[0].read_text())
+        with patch.object(r,'run',return_value='a'*64) as cmd, patch.object(r,'ready'), \
+             patch.object(r,'configure'),patch.object(r,'validate',return_value=''), \
+             patch.object(r,'sql',return_value=''),patch.object(reset,'check_empty') as audit:
+            self.assertEqual(r.stage(info,r.names('shop',SUFFIX),files,False,audit),('',''))
+            audit.assert_called_once_with('a'*64)
+            self.assertIn('ls -A',cmd.call_args.args[-1])
+            self.assertIn('shop_lumapos_uploads'+SUFFIX+':/files',cmd.call_args.args)
+
+    def test_reset_success_preserves_superadmin_and_volumes(self):
+        with self.reset_fixture():
+            old=r.inspect
+            def inspect(name):
+                if name==r.WEB and r.PENDING.exists():
+                    return {'Config':{'Env':['AUTH_SECRET=new','PLATFORM_ADMIN_PASSWORD=example']}}
+                return old(name)
+            with patch.object(r,'inspect',side_effect=inspect),patch.object(r,'activate') as activate:
+                reset.execute('apply')
+            self.backup.assert_called_once()
+            self.assertEqual(activate.call_args.args[2:],(r.names('shop',SUFFIX),''))
+            self.assertFalse(r.PENDING.exists())
+            self.assertIn(b"PLATFORM_ADMIN_PASSWORD='example'",self.config.read_bytes())
+            self.assertNotIn(b'AUTH_SECRET=old',self.config.read_bytes())
             self.assertFalse(any(c[1:3]==('volume','rm') for c in self.calls))
             self.assertEqual(next(self.root.glob('before-restore-*/.env.local')).read_bytes(),self.original)
 
