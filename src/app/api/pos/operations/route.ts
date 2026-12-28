@@ -50,13 +50,16 @@ export async function GET(request: Request) {
         geofence_enabled: boolean;
         enabled_modes: string[] | null;
         receipt_footer: string | null;
+        native_qris: import("@/lib/pos/nativeQris").NativeQris | null;
         qris_image_path: string | null;
         receipt_logo_path: string | null;
         rounding_unit: string;
       }>(
         `SELECT o.id, o.name, o.code, o.address, o.phone, o.tax_rate, o.tax_inclusive,
                 o.service_charge_rate, o.geofence_enabled, o.enabled_modes,
-                o.receipt_footer, o.qris_image_path, o.receipt_logo_path, b.rounding_unit
+                o.receipt_footer, o.qris_image_path, o.receipt_logo_path, b.rounding_unit,
+                (SELECT json_build_object('payload',n.payload,'accountId',n.account_id,'revision',n.revision)
+                 FROM public.native_qris n WHERE n.outlet_id=o.id AND n.business_id=o.business_id) AS native_qris
          FROM public.outlets o
          JOIN public.businesses b ON b.id = o.business_id
          WHERE o.business_id = $1 AND o.is_active = TRUE

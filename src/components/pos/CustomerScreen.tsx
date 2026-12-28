@@ -2,11 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { QRCodeSVG } from "qrcode.react";
+import type { QrisDisplay } from "@/lib/pos/nativeQris";
 import { Monitor } from "lucide-react";
 import { formatIDR } from "@/lib/utils";
 
 export type CustomerView = {
   outlet: string;
+  qris?: QrisDisplay | null;
   lines: { name: string; qty: number; amount: number }[];
   total: number;
   state: "cart" | "pending" | "confirmed";
@@ -61,15 +64,22 @@ export function CustomerScreen({ view }: { view: CustomerView }) {
             footer{background:#1F1D36;color:white;border-radius:1em;padding:1em} strong{font-size:1.45em}
           `}</style>
           <header>LumaPOS · {view.outlet}</header>
-          <section>
+          {view.qris && view.state === "cart" ? (
+            <section style={{textAlign:"center",display:"flex",flexDirection:"column",alignItems:"center",gap:8}}>
+              <b>{view.qris.merchant} · {view.qris.city}</b>
+              <QRCodeSVG title="QRIS nominal pelanggan" value={view.qris.code} marginSize={4} level="M"
+                size={340} style={{width:"min(100%, 45vh)",height:"auto",flexShrink:0}} />
+              <small>Pastikan nama dan nominal sesuai sebelum membayar.</small>
+            </section>
+          ) : <section>
             {view.lines.length === 0 && <h1>Selamat datang</h1>}
             {view.lines.map((line,i) => <article key={i}>
               <span><small>{line.qty} × </small>{line.name}</span><b>{formatIDR(line.amount)}</b>
             </article>)}
-          </section>
+          </section>}
           <footer aria-live="polite">
-            <span>{view.state === "pending" ? "Menunggu konfirmasi" : view.state === "confirmed" ? "Transaksi tercatat" : "Total pesanan"}</span>
-            <strong>{formatIDR(view.total)}</strong>
+            <span>{view.qris ? "Bayar dengan QRIS" : view.state === "pending" ? "Menunggu konfirmasi" : view.state === "confirmed" ? "Transaksi tercatat" : "Total pesanan"}</span>
+            <strong>{formatIDR(view.qris?.amount ?? view.total)}</strong>
             {view.state === "confirmed" && view.change > 0 && <span>Kembalian {formatIDR(view.change)}</span>}
           </footer>
         </main>, screen.document.body)}

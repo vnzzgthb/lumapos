@@ -47,6 +47,24 @@ export async function POST(request: Request) {
         );
         if (!existing.rowCount) throw new Error("Nota belum ditemukan. Periksa mutasi pembayaran dan riwayat sebelum memproses ulang.");
       }
+      const payments: Record<string, unknown>[] = Array.isArray(payload?.payments) ? payload.payments : [];
+      const qr = payments.filter(p => p?.method === "qris");
+      const native = payload?.native_qris_revision;
+      if (!check?.verify_only && (qr.length || native)) {
+        const { rows: [config] } = await client.query(
+          `SELECT revision,account_id FROM public.native_qris
+           WHERE business_id=$1 AND outlet_id=$2`,
+          [session.businessId, payload.outlet_id]
+        );
+        if (native || config) {
+          if (!config || config.revision !== native || qr.length !== 1 ||
+              config.account_id !== qr[0].financial_account_id || qr[0].surcharge_pct ||
+              typeof qr[0].amount !== "number" || !Number.isSafeInteger(qr[0].amount) ||
+              qr[0].amount < 1 || qr[0].amount > 10_000_000) {
+            throw new Error("Pengaturan atau nominal QRIS tidak sesuai. Periksa mutasi sebelum memuat ulang.");
+          }
+        }
+      }
       const res = await client.query("SELECT public.process_pos_checkout($1::jsonb) AS result", [
         JSON.stringify(payload),
       ]);
@@ -56,6 +74,12 @@ export async function POST(request: Request) {
 
       if (!checkoutResult?.invoice_number || (check?.verify_only && !checkoutResult.idempotent_replay)) {
         throw new Error("Konfirmasi nota belum tersedia.");
+      }
+      if (native && !check?.verify_only) {
+        const paid = payments.reduce((sum, p) => sum.plus(String(p.amount)), new Decimal(0));
+        if (!paid.eq(checkoutResult.net_amount ?? "NaN")) {
+          throw new Error("Tagihan berubah. Periksa mutasi QRIS sebelum memproses ulang.");
+        }
       }
       if (check && !new Decimal(checkoutResult.net_amount ?? "NaN").equals(check.net_amount)) {
         // Throw inside the transaction to roll back stock, payments and journal together.
