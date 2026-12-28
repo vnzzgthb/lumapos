@@ -411,7 +411,7 @@ Skrip mengambil `main` dan menampilkan commit tujuan. Untuk membaca perubahan do
 | --- | --- |
 | `bash update.sh check` | Memeriksa prasyarat tanpa mengambil commit baru |
 | `bash update.sh verify` | Mencocokkan web aktif dengan commit lokal, volume, koneksi dan domain |
-| `bash update.sh ready` | [Kesiapan komersial](docs/TAHAP-17.md) setelah update. Memeriksa web, akses database, jurnal, saldo, ruang dan backup harian tanpa menghentikan layanan. |
+| `bash update.sh ready` | [Kesiapan produksi](docs/TAHAP-23.md) setelah update. Memeriksa web, isolasi database, tagihan, jurnal, saldo, ruang dan backup harian tanpa menghentikan layanan. |
 | `bash update.sh cleanup` | Memeriksa ulang salinan rilis lama yang identik dan sudah tidak dipakai |
 | `bash update.sh rollback` | Mengembalikan image web sebelumnya jika tersedia dan sesuai, tanpa memundurkan transaksi |
 
@@ -657,5 +657,7 @@ npm run lint
 npm run build
 npx tsc --noEmit
 ```
+
+Ikuti [Tahap 23](docs/TAHAP-23.md) untuk `npm run test:release`, simulasi 20 kasir, pencabutan sesi, pemulihan database uji dan keputusan pilot.
 
 Lihat [hasil uji beban dan langkah pengujian lokal](docs/TAHAP-17.md) untuk `npm run test:integration` dan `npm run test:load` dengan PostgreSQL 16 sementara. Jangan jalankan skenario pengujian yang menulis transaksi pada database produksi.

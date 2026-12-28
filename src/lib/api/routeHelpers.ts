@@ -13,36 +13,27 @@ import {
 import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
 import { authQuery, withUserDbContext } from "@/lib/db/pool";
 
-const SESSION_CHECK_TTL_MS = 15_000;
-const revokedSessionCache = new Map<string, { expiresAt: number; isRevoked: boolean }>();
+// Cache denials only. Another web process or an operator may revoke an
+// active session between any two requests.
+const revokedSessionCache = new Map<string, number>();
 
 export function markSessionRevoked(sessionId: string) {
-  revokedSessionCache.set(sessionId, {
-    expiresAt: Date.now() + 2 * 60 * 60 * 1000,
-    isRevoked: true,
-  });
+  if (revokedSessionCache.size >= 2000) revokedSessionCache.clear();
+  revokedSessionCache.set(sessionId, Date.now() + 2 * 60 * 60 * 1000);
 }
 
-async function checkSessionRevokedStatus(
-  sessionId: string
+export async function checkSessionRevokedStatus(
+  sessionId: string, userId: string
 ): Promise<"active" | "revoked" | "db_error"> {
-  const now = Date.now();
-  const cached = revokedSessionCache.get(sessionId);
-  if (cached && cached.expiresAt > now) {
-    return cached.isRevoked ? "revoked" : "active";
-  }
-
+  if ((revokedSessionCache.get(sessionId) ?? 0) > Date.now()) return "revoked";
   try {
-    const res = await authQuery<{ is_revoked: boolean }>(
-      "SELECT is_revoked FROM public.active_sessions WHERE id = $1 LIMIT 1",
-      [sessionId]
+    const result = await authQuery(
+      "SELECT 1 FROM public.active_sessions WHERE id=$1 AND user_id=$2 AND NOT is_revoked",
+      [sessionId, userId]
     );
-    const isRevoked = res.rows.length === 0 || res.rows[0].is_revoked === true;
-    if (revokedSessionCache.size > 2000) revokedSessionCache.clear();
-    revokedSessionCache.set(sessionId, { expiresAt: now + SESSION_CHECK_TTL_MS, isRevoked });
-    return isRevoked ? "revoked" : "active";
-  } catch (err) {
-    console.error("isSessionRevoked DB check failed (fail-closed):", err);
+    return result.rowCount === 1 ? "active" : "revoked";
+  } catch {
+    console.error("Pemeriksaan sesi gagal.");
     return "db_error";
   }
 }
@@ -120,7 +111,7 @@ export async function requireRole(
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
   if (!demoMode && process.env.DATABASE_URL) {
     if (session.sessionId) {
-      const sesStatus = await checkSessionRevokedStatus(session.sessionId);
+      const sesStatus = await checkSessionRevokedStatus(session.sessionId, session.userId);
       if (sesStatus === "db_error") {
         return {
           response: NextResponse.json(
@@ -210,6 +201,7 @@ export function strField(raw: unknown, maxLen = 200): string {
 }
 
 export function pgErrorResponse(err: unknown, context: string): NextResponse {
+  if (err instanceof SyntaxError) return NextResponse.json({ error: "Data JSON tidak valid." }, { status: 400 });
   const pgErr = err as { code?: string; message?: string };
   if (pgErr?.code === "P0001" && pgErr.message) {
     return NextResponse.json({ error: pgErr.message }, { status: 400 });
@@ -229,6 +221,6 @@ export function pgErrorResponse(err: unknown, context: string): NextResponse {
       { status: 400 }
     );
   }
-  console.error(`${context} Error:`, err);
+  console.error(context, /^[A-Z0-9]{5}$/.test(pgErr?.code ?? "") ? pgErr.code : "DB_ERROR");
   return NextResponse.json({ error: "Terjadi kesalahan server database." }, { status: 500 });
 }

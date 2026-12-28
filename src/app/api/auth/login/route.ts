@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authQuery } from "@/lib/db/pool";
-import { markSessionRevoked } from "@/lib/api/routeHelpers";
+import { markSessionRevoked, readJson } from "@/lib/api/routeHelpers";
 import {
   getSessionCookieOptions,
   LAST_ACTIVE_COOKIE_NAME,
@@ -53,12 +53,8 @@ export async function POST(request: Request) {
     );
   }
 
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: "Payload login tidak valid." }, { status: 400 });
-  }
+  const body = await readJson(request);
+  if (!body) return NextResponse.json({ error: "Payload login tidak valid." }, { status: 400 });
 
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
   const cookieOpts = getSessionCookieOptions(request);
@@ -407,8 +403,8 @@ export async function POST(request: Request) {
       response.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
       response.cookies.delete(PIN_LOCK_COOKIE_NAME);
       return response;
-    } catch (err) {
-      console.error("POST /api/auth/login (owner) error:", err);
+    } catch {
+      console.error("POST /api/auth/login (owner) error");
       return NextResponse.json(
         { error: "Koneksi ke database PostgreSQL belum aktif atau migrasi belum dijalankan." },
         { status: 500 }
@@ -658,8 +654,8 @@ export async function POST(request: Request) {
     response.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
     response.cookies.delete(PIN_LOCK_COOKIE_NAME);
     return response;
-  } catch (err) {
-    console.error("POST /api/auth/login (staff) error:", err);
+  } catch {
+    console.error("POST /api/auth/login (staff) error");
     return NextResponse.json(
       { error: "Koneksi ke database PostgreSQL belum aktif atau terjadi kesalahan server." },
       { status: 500 }

@@ -20,6 +20,7 @@ export interface SessionPayload {
   sessionId?: string | null;
   isPlatformAdmin?: boolean;
   mustChangePassword?: boolean;
+  expiresAtMs?: number;
 }
 
 function getSecretKey(): Uint8Array {
@@ -64,11 +65,12 @@ export async function signSessionToken(payload: SessionPayload): Promise<string>
 
 export async function verifySessionToken(token: string): Promise<SessionPayload | null> {
   try {
-    const { payload } = await jwtVerify(token, getSecretKey());
-    if (payload.v !== SESSION_SCHEMA_VERSION) {
+    const { payload } = await jwtVerify(token, getSecretKey(), { algorithms: ["HS256"], requiredClaims: ["exp", "iat"] });
+    if (payload.v !== SESSION_SCHEMA_VERSION || typeof payload.exp !== "number") {
       return null;
     }
     return {
+      expiresAtMs: payload.exp * 1000,
       userId: String(payload.userId),
       email: String(payload.email),
       fullName: String(payload.fullName),

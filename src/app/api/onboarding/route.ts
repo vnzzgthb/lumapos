@@ -283,8 +283,8 @@ export async function POST(request: Request) {
     response.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
     response.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
     return response;
-  } catch (err) {
-    console.error("Onboarding Error:", err);
+  } catch {
+    console.error("Onboarding Error");
     return NextResponse.json(
       { error: "Gagal menyimpan setup usaha ke database." },
       { status: 500 }

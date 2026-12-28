@@ -56,8 +56,8 @@ export async function GET(request: Request) {
     }));
 
     return NextResponse.json({ data: { tenants } }, { headers: { "Cache-Control": "private, no-store" } });
-  } catch (err) {
-    console.error("GET /api/superadmin/tenants error:", err);
+  } catch {
+    console.error("GET /api/superadmin/tenants error");
     return NextResponse.json(
       {
         error:
@@ -301,8 +301,8 @@ export async function DELETE(request: Request) {
     for (const sid of outcome.revoked ?? []) markSessionRevoked(sid);
     invalidateTenantAccessCache();
     return NextResponse.json({ data: { deleted: true, archived: outcome.result === "archived" } });
-  } catch (err) {
-    console.error("DELETE /api/superadmin/tenants error:", err);
+  } catch {
+    console.error("DELETE /api/superadmin/tenants error");
     return NextResponse.json({ error: "Gagal menghapus akun UMKM." }, { status: 500 });
   }
 }

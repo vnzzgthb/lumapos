@@ -111,8 +111,8 @@ export async function POST(request: Request) {
       },
       { status: 201 }
     );
-  } catch (err) {
-    console.error("POST /api/uploads Error:", err);
+  } catch {
+    console.error("POST /api/uploads Error");
     return NextResponse.json({ error: "Gagal menyimpan file unggahan." }, { status: 500 });
   }
 }
@@ -162,7 +162,7 @@ export async function GET(request: Request) {
       headers: {
         "Content-Type": MIME_BY_EXT[ext] ?? "application/octet-stream",
         "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-store",
         "Content-Disposition": "inline",
       },
     });
@@ -170,7 +170,7 @@ export async function GET(request: Request) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
       return NextResponse.json({ error: "File tidak ditemukan." }, { status: 404 });
     }
-    console.error("GET /api/uploads Error:", err);
+    console.error("GET /api/uploads Error");
     return NextResponse.json({ error: "Gagal membaca file." }, { status: 500 });
   }
 }

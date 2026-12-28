@@ -12,6 +12,9 @@
     "test:qris": "node scripts/test-load.mjs --qris",
     "test:commerce": "node scripts/test-load.mjs --commerce",
     "test:billing": "node scripts/test-load.mjs --billing",
+    "test:release": "bash scripts/test-release.sh",
+    "test:security": "node scripts/test-load.mjs --security",
+    "test:stress": "node scripts/test-load.mjs --stress",
     "test:load": "node scripts/test-load.mjs",
     "test": "node --test scripts/test-pos-math.mjs scripts/test-offline-scope.mjs scripts/test-licenses.mjs scripts/test-hardware.mjs"
   },

@@ -139,11 +139,7 @@ def validate(container):
         sql(container,(ROOT/'db/admin/check-release-13.sql').read_text())
         sql(container,(ROOT/'db/init/14-profit-and-qris.sql').read_text(),'Migrasi 14',900)
     up.migrate(container,up.plan(container),totals)
-    sql(container,"""REVOKE ALL ON FUNCTION public.platform_counts(uuid,uuid),
-        public.remove_staff_membership(uuid,uuid),public.retire_tenant(uuid,text,uuid,text) FROM PUBLIC;
-        REVOKE ALL ON public.order_fifo_allocations FROM PUBLIC;
-        UPDATE public.active_sessions SET is_revoked=true, revoked_at=now() WHERE NOT is_revoked;""")
-    for script in ('auth-role.sql','runtime-roles.sql'):
+    for script in ('restore-access.sql','auth-role.sql','runtime-roles.sql'):
         sql(container,(ROOT/'db/admin'/script).read_text(),'Memeriksa izin '+script)
     need(sql(container,TOTALS,timeout=120)==totals,'Agregat pemulihan berubah.')
     return totals

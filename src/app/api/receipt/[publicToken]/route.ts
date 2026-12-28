@@ -16,7 +16,7 @@ export async function GET(
       return NextResponse.json({ error: "Struk tidak ditemukan" }, { status: 404 });
     }
     return NextResponse.json({ data: receipt });
-  } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: "Gagal memuat struk." }, { status: 500 });
   }
 }

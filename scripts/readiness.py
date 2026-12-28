@@ -53,6 +53,21 @@ def check(root, backups, live, web, db):
             print('Ruang tersedia', name, free // 1024**2, 'MiB')
             report(free >= 2 * 1024**3, 'Ruang ' + name + ' di bawah ambang 2 GiB.')
     report(sql(DB, (root/'db/admin/readiness.sql').read_text()) == 't', 'Periksa hak akses tiga role database.')
+    report(live.get('LUMAPOS_REQUIRE_RLS') == 'true', 'Aktifkan isolasi role database produksi.')
+    controls = sql(DB, (root/'db/admin/release-review.sql').read_text())
+    need(re.fullmatch(r'[tf](?:\|[tf]){3}', controls), 'Hasil pemeriksaan akses dan tagihan tidak lengkap.')
+    rls, grants, recent, billing = controls.split('|')
+    report(rls == 't', 'Periksa RLS pada 18 tabel inti dan platform.')
+    report(grants == 't', 'Periksa hak akses identitas, transaksi, audit dan penagihan.')
+    report(billing == 't', 'Cocokkan tagihan terbuka dengan paket, harga dan masa lisensi.')
+    worker = live.get('LUMAPOS_BILLING_WORKER', 'false')
+    report(worker in ('true', 'false'), 'Gunakan true atau false untuk LUMAPOS_BILLING_WORKER.')
+    if worker == 'true':
+        report(recent == 't', 'Penjadwal tagihan belum berhasil dalam 90 menit terakhir.')
+        if recent == 't':
+            print('Penjadwal tagihan berhasil dalam 90 menit terakhir.')
+    elif worker == 'false':
+        print('Penjadwal tagihan nonaktif. Penerbitan manual tersedia.')
     summary = sql(DB, (root/'db/admin/ledger-review.sql').read_text())
     need(re.fullmatch(r'\d+(?:\|\d+){4}', summary), 'Format hasil rekonsiliasi tidak dikenal.')
     balance, journals, manual, assets, qris = map(int, summary.split('|'))
