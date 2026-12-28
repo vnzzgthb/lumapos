@@ -520,7 +520,7 @@ export async function GET(request: Request) {
     const data = await withUserDbContext(session.userId, async (client) => {
       const [outlets, products, categories, units] = await Promise.all([
         client.query(
-          "SELECT id, name FROM public.outlets WHERE business_id=$1 AND is_active ORDER BY created_at,id",
+          "SELECT id, name, enabled_modes FROM public.outlets WHERE business_id=$1 AND is_active ORDER BY created_at,id",
           [session.businessId]
         ),
         client.query(

@@ -1,5 +1,6 @@
 'use client';
 
+import { Term, useBeginner } from "@/components/owner/Beginner";
 import { useReportPages } from "@/hooks/useReportPages";
 import { useMemo, useState } from "react";
 import { journalReport, shiftReport } from "@/lib/exports/periodReports";
@@ -215,6 +216,7 @@ function toWibDateTime(iso?: string | null): string {
 }
 
 export default function OwnerReportsPage() {
+  const beginner = useBeginner();
   const {
     journals: demoJournals,
     accounts: demoAccounts,
@@ -1122,6 +1124,36 @@ export default function OwnerReportsPage() {
     (no >= 8 && no <= 11 && inventoryQuery.isPending) || (no === 12 && purchasesQuery.isPending) ||
     (no === 13 && shiftQuery.isPending) || (no === 14 && securityQuery.isPending));
   const exportDisabled = Boolean(activeQueryError) || loadingPeriod;
+
+  if (beginner) {
+    if (!demoMode && accountingQuery.isError) return <div role="alert" className="bento-card p-5 text-sm">
+      Laporan belum bisa dimuat. Periksa koneksi dan periode.
+      <button type="button" onClick={() => void accountingQuery.refetch()} className="ml-2 py-2 font-bold underline">Coba lagi</button>
+    </div>;
+    if (!demoMode && (!canQueryLive || accountingQuery.isPending)) return <p role="status">Memuat laporan…</p>;
+    const rows: [string, number][] = [
+      ["Penjualan bersih setelah diskon dan retur", st.pnl.netSales],
+      ["Biaya barang terjual", -st.pnl.cogs],
+      ["Laba kotor", st.pnl.grossProfit],
+      ["Pendapatan lain", st.pnl.otherRevenue],
+      ["Biaya usaha", -st.pnl.totalOpex],
+      ["Pajak yang tercatat", -st.pnl.taxExpense],
+    ];
+    return <section className="bento-card mx-auto max-w-3xl p-5 text-ink-primary">
+      <h2 className="text-lg font-bold">Keuntungan usaha</h2>
+      <p className="my-2 text-xs text-ink-secondary tabular-nums">{startDate} hingga {endDate}</p>
+      <dl>
+        {rows.map(([label, amount]) => <div key={label} className="flex flex-wrap justify-between gap-2 border-b border-pastel-lilac py-3 text-sm">
+          <dt>{label}</dt><dd className="font-semibold tabular-nums">{formatIDR(amount || 0)}</dd>
+        </div>)}
+        <div className="mt-3 flex flex-wrap justify-between gap-2 rounded-xl bg-pastel-lilac p-4 font-bold">
+          <dt>{st.pnl.netProfit < 0 ? "Rugi bersih" : "Laba bersih"}</dt><dd className="tabular-nums">{formatIDR(st.pnl.netProfit)}</dd>
+        </div>
+      </dl>
+      <div className="my-3 flex flex-wrap gap-x-5"><Term name="HPP" /><Term name="Laba bersih" /></div>
+      <p className="text-xs text-ink-secondary">Pilih mode Lanjutan untuk membuka 23 laporan dan mengunduh rinciannya.</p>
+    </section>;
+  }
 
   return (
     <motion.div

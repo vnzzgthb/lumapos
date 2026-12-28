@@ -1,5 +1,6 @@
 'use client';
 
+import { useBeginner, Term } from "@/components/owner/Beginner";
 import { RecordAction } from "@/components/owner/RecordAction";
 import { useMemo, useState } from "react";
 import Decimal from "decimal.js";
@@ -106,7 +107,21 @@ type PayableWithOutlet = SupplierPayable & { outletId?: string | null };
 const wibTodayStr = () =>
   new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
 
+const entryLabels = {
+  opex: "Bayar biaya",
+  other_income: "Pemasukan lain",
+  capital_injection: "Tambah modal",
+  prive: "Ambil uang pribadi",
+};
+const entryHints = {
+  opex: "Pilih keperluan, lalu masukkan jumlah yang sudah dibayar. Untuk pembelian barang dagangan, gunakan Pembelian di mode Lanjutan.",
+  other_income: "Untuk pendapatan di luar penjualan, misalnya bunga bank. Penjualan kasir sudah tercatat otomatis.",
+  capital_injection: "Uang pemilik yang disetor ke usaha. Saldo bertambah tanpa menaikkan laba.",
+  prive: "Uang usaha untuk kebutuhan pribadi. Saldo berkurang tanpa mengurangi laba.",
+};
+
 export default function OwnerFinancePage() {
+  const beginner = useBeginner();
   const demoStore = useFinanceStore();
   const { demoMode, me } = useOwnerSession();
   const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
@@ -205,7 +220,8 @@ export default function OwnerFinancePage() {
       });
   }, [demoMode, demoStore.payables, financeQuery.data?.apArLedgers]);
 
-  const [tab, setTab] = useState<"accounts" | "opex" | "assets" | "payables">("accounts");
+  const [chosenTab, setTab] = useState<"accounts" | "opex" | "assets" | "payables">();
+  const tab = beginner ? (chosenTab === "accounts" ? "accounts" : "opex") : chosenTab ?? "accounts";
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -237,11 +253,12 @@ export default function OwnerFinancePage() {
   // Transfer / Pencairan QRIS State
   const [fromAccId, setFromAccId] = useState("");
   const [toAccId, setToAccId] = useState("");
-  const [transferAmt, setTransferAmt] = useState<number>(1000000);
-  const [transferNote, setTransferNote] = useState("Pencairan Settlement QRIS ke Rekening Bank");
+  const [transferAmt, setTransferAmt] = useState<number>(0);
+  const [transferNote, setTransferNote] = useState("");
 
   // OPEX / Prive / Modal State
-  const [entryKind, setEntryKind] = useState<"opex" | "prive" | "capital_injection">("opex");
+  const [entryKind, setEntryKind] = useState<ExpenseRecord["entryKind"]>("opex");
+  const inflow = entryKind === "capital_injection" || entryKind === "other_income";
   const [expCoa, setExpCoa] = useState("6103");
   const [expAccId, setExpAccId] = useState("");
   const [expAmount, setExpAmount] = useState<number>(0);
@@ -256,7 +273,7 @@ export default function OwnerFinancePage() {
     : accounts[0]?.id ?? "";
   const activeExpAccId = accounts.some((a) => a.id === expAccId)
     ? expAccId
-    : accounts[0]?.id ?? "";
+    : beginner && accounts.length > 1 ? "" : accounts[0]?.id ?? "";
 
   const totalLiquidCash = useMemo(
     () =>
@@ -297,9 +314,12 @@ export default function OwnerFinancePage() {
 
   const handleTransferSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeFromAccId || !activeToAccId || activeFromAccId === activeToAccId || transferAmt <= 0) return;
+    if (busy || !activeFromAccId || !activeToAccId || transferAmt <= 0) return;
+    setFeedback(null);
+    if (activeFromAccId === activeToAccId) return setErrorMsg("Pilih rekening tujuan yang berbeda dari rekening asal.");
     setErrorMsg(null);
     if (demoMode) {
+      setTransferAmt(0);
       demoStore.transferBetweenAccounts(activeFromAccId, activeToAccId, transferAmt, transferNote);
       setFeedback(
         `Transfer ${formatIDR(transferAmt)} berhasil diproses dan jurnal pemindahan kas otomatis tercatat di Akuntansi.`
@@ -315,9 +335,10 @@ export default function OwnerFinancePage() {
         amount: transferAmt,
         description: transferNote,
       });
+      setTransferAmt(0);
       await invalidateFinance();
       setFeedback(
-        `Transfer ${formatIDR(transferAmt)} berhasil diproses di PostgreSQL dan jurnal pemindahan kas otomatis tercatat.`
+        `Transfer ${formatIDR(transferAmt)} berhasil dicatat. Saldo kedua rekening sudah diperbarui.`
       );
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -328,10 +349,13 @@ export default function OwnerFinancePage() {
 
   const handleRecordOpex = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (expAmount <= 0 || !expDesc.trim() || !activeExpAccId) return;
+    if (busy || expAmount <= 0 || !activeExpAccId) return;
+    if (!expDesc.trim()) return setErrorMsg("Isi deskripsi singkat, misalnya listrik bulan ini.");
+    setFeedback(null);
     setErrorMsg(null);
     const resolvedCoa =
-      entryKind === "prive" ? "3102" : entryKind === "capital_injection" ? "3101" : expCoa;
+      entryKind === "prive" ? "3102" : entryKind === "capital_injection" ? "3101" : entryKind === "other_income" ? "4201" : expCoa;
+    const saved = entryLabels[entryKind] + " sebesar " + formatIDR(expAmount) + " berhasil dicatat.";
     const todayStr = wibTodayStr();
 
     if (demoMode) {
@@ -343,17 +367,10 @@ export default function OwnerFinancePage() {
         expenseDate: todayStr,
         description: expDesc.trim(),
         isRecurring: entryKind === "opex" ? expRecurring : false,
-        recurringDay: expRecurring ? 10 : undefined,
+        recurringDay: entryKind === "opex" && expRecurring ? 10 : undefined,
       });
-      setFeedback(
-        `Pencatatan ${
-          entryKind === "prive"
-            ? "Prive Pemilik (CoA 3102)"
-            : entryKind === "capital_injection"
-            ? "Suntikan Modal (CoA 3101)"
-            : `OPEX (${expCoa})`
-        } sebesar ${formatIDR(expAmount)} tersimpan & terjurnal seimbang.`
-      );
+      setFeedback(saved);
+      setExpRecurring(false);
       setExpAmount(0);
       setExpDesc("");
       return;
@@ -374,15 +391,8 @@ export default function OwnerFinancePage() {
         recurringDayOfMonth: entryKind === "opex" && expRecurring ? 10 : undefined,
       });
       await invalidateFinance();
-      setFeedback(
-        `Pencatatan ${
-          entryKind === "prive"
-            ? "Prive Pemilik (CoA 3102)"
-            : entryKind === "capital_injection"
-            ? "Suntikan Modal (CoA 3101)"
-            : `OPEX (${expCoa})`
-        } sebesar ${formatIDR(expAmount)} tersimpan & terjurnal otomatis di PostgreSQL.`
-      );
+      setFeedback(saved);
+      setExpRecurring(false);
       setExpAmount(0);
       setExpDesc("");
     } catch (err) {
@@ -560,6 +570,13 @@ export default function OwnerFinancePage() {
     }
   };
 
+  if (beginner && !demoMode && financeQuery.isPending) return <p role="status">Memuat rekening…</p>;
+  if (beginner && !demoMode && financeQuery.isError) return (
+    <div role="alert" className="bento-card p-5 text-sm">
+      Rekening belum bisa dimuat. Periksa koneksi dan cabang.
+      <button type="button" onClick={() => void financeQuery.refetch()} className="ml-2 py-2 font-bold underline">Coba lagi</button>
+    </div>
+  );
   const currentMonthKey = demoMode ? "2026-12" : wibTodayStr().slice(0, 7);
 
   return (
@@ -569,6 +586,7 @@ export default function OwnerFinancePage() {
       animate="visible"
       className="flex flex-col gap-5"
     >
+      {beginner && <p className="text-xs leading-relaxed text-ink-secondary">Penjualan dari kasir sudah tercatat. Pilih rekening sesuai cabang. Untuk selisih uang di laci, periksa penutupan shift.</p>}
       {/* Top KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <motion.div variants={bentoCardVariants} className="bento-card p-5">
@@ -577,7 +595,7 @@ export default function OwnerFinancePage() {
               <Wallet className="h-5 w-5" strokeWidth={1.75} />
             </span>
             <div>
-              <p className="text-xs text-ink-secondary">Total Saldo Kas, Bank &amp; Settlement</p>
+              <p className="text-xs text-ink-secondary">Saldo kas, bank dan QRIS</p>
               <p className="mt-0.5 text-lg font-bold text-ink-primary tabular-nums">
                 {formatIDR(totalLiquidCash)}
               </p>
@@ -591,7 +609,7 @@ export default function OwnerFinancePage() {
               <Building2 className="h-5 w-5" strokeWidth={1.75} />
             </span>
             <div>
-              <p className="text-xs text-ink-secondary">Nilai Buku Bersih Aset Tetap</p>
+              <p className="text-xs text-ink-secondary">Nilai aset setelah penyusutan</p>
               <p className="mt-0.5 text-lg font-bold text-ink-primary tabular-nums">
                 {formatIDR(totalNetAssetBook)}
               </p>
@@ -605,7 +623,7 @@ export default function OwnerFinancePage() {
               <Landmark className="h-5 w-5" strokeWidth={1.75} />
             </span>
             <div>
-              <p className="text-xs text-ink-secondary">Hutang Usaha Supplier (AP 2101)</p>
+              <p className="text-xs text-ink-secondary">Utang ke pemasok</p>
               <p className="mt-0.5 text-lg font-bold text-semantic-warn tabular-nums">
                 {formatIDR(totalUnpaidAp)}
               </p>
@@ -615,7 +633,7 @@ export default function OwnerFinancePage() {
       </div>
 
       {feedback && (
-        <div className="flex items-center justify-between rounded-2xl border border-semantic-up/30 bg-semantic-upBg px-4 py-3 text-xs font-semibold text-semantic-up">
+        <div role="status" className="flex items-center justify-between rounded-2xl border border-semantic-up/30 bg-semantic-upBg px-4 py-3 text-xs font-semibold text-semantic-up">
           <span className="flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={2} />
             {feedback}
@@ -627,7 +645,7 @@ export default function OwnerFinancePage() {
       )}
 
       {(errorMsg || (!demoMode && financeQuery.isError)) && (
-        <div className="flex items-center justify-between rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
+        <div role="alert" className="flex items-center justify-between rounded-2xl border border-semantic-down/30 bg-semantic-downBg px-4 py-3 text-xs font-semibold text-semantic-down">
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} />
             {errorMsg || (financeQuery.error as Error)?.message || "Gagal memuat data keuangan."}
@@ -643,14 +661,14 @@ export default function OwnerFinancePage() {
       {/* Navigation Tabs */}
       <div className="flex w-fit flex-wrap rounded-full border border-pastel-lilac bg-white/80 p-1">
         {[
-          { id: "accounts" as const, label: "Multi-Kas & Transfer" },
-          { id: "opex" as const, label: "OPEX, Prive & Modal" },
+          { id: "accounts" as const, label: beginner ? "Rekening & pencairan QRIS" : "Multi-Kas & Transfer" },
+          { id: "opex" as const, label: beginner ? "Catat uang" : "Biaya, Pendapatan, Prive & Modal" },
           { id: "assets" as const, label: "Aset Tetap & Penyusutan" },
           { id: "payables" as const, label: "Hutang Supplier (AP)" },
-        ].map((t) => (
+        ].filter(t => !beginner || t.id === "accounts" || t.id === "opex").map((t) => (
           <button
             key={t.id}
-            onClick={() => setTab(t.id)}
+            aria-pressed={tab === t.id} onClick={() => setTab(t.id)}
             className={`relative rounded-full px-4 py-2 text-xs font-semibold transition ${
               tab === t.id ? "text-accent-violet" : "text-ink-secondary"
             }`}
@@ -680,9 +698,9 @@ export default function OwnerFinancePage() {
                 <div className="flex items-start justify-between">
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span className="rounded-full bg-white/20 px-2.5 py-0.5 font-mono text-[10px] font-bold">
+                      {!beginner && <span className="rounded-full bg-white/20 px-2.5 py-0.5 font-mono text-[10px] font-bold">
                         CoA {acc.coaCode}
-                      </span>
+                      </span>}
                       {(demoMode || me?.role === "owner") && (
                         <RecordAction kind="account" id={acc.id} name={acc.name}
                           simulate={() => useFinanceStore.setState(state => ({ accounts: state.accounts.filter(item => item.id !== acc.id) }))} />
@@ -747,56 +765,57 @@ export default function OwnerFinancePage() {
               <div>
                 <h3 className="text-sm font-bold text-ink-primary">Transfer Antar Kas / Cairkan QRIS</h3>
                 <p className="text-[11px] text-ink-secondary">
-                  Memindahkan saldo laci/settlement ke bank dan menerbitkan jurnal otomatis
+                  Catat dana yang sudah berpindah. Untuk pencairan QRIS, pilih sumber QRIS dan tujuan bank. Aplikasi tidak mengirim uang.
                 </p>
               </div>
             </div>
 
+            {beginner && <Term name="MDR" />}
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Dari Akun</label>
-              <select
+              <label htmlFor="activeFromAccId" className="mb-1 block text-xs font-semibold text-ink-secondary">Dari Akun</label>
+              <select id="activeFromAccId"
                 value={activeFromAccId}
                 onChange={(e) => setFromAccId(e.target.value)}
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-medium"
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name} ({formatIDR(a.currentBalance)})
+                    {a.name}{a.outletName && " · " + a.outletName} ({formatIDR(a.currentBalance)})
                   </option>
                 ))}
               </select>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Ke Akun Tujuan</label>
-              <select
+              <label htmlFor="activeToAccId" className="mb-1 block text-xs font-semibold text-ink-secondary">Ke Akun Tujuan</label>
+              <select id="activeToAccId"
                 value={activeToAccId}
                 onChange={(e) => setToAccId(e.target.value)}
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-medium"
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name} ({formatIDR(a.currentBalance)})
+                    {a.name}{a.outletName && " · " + a.outletName} ({formatIDR(a.currentBalance)})
                   </option>
                 ))}
               </select>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Nominal Transfer (Rp)</label>
-              <input
+              <label htmlFor="transferAmt" className="mb-1 block text-xs font-semibold text-ink-secondary">Nominal Transfer (Rp)</label>
+              <input id="transferAmt"
                 type="number"
                 min={1000}
                 required
-                value={transferAmt}
+                value={transferAmt || ""}
                 onChange={(e) => setTransferAmt(Number(e.target.value))}
                 className="h-11 w-full rounded-control border border-pastel-lavender bg-white px-3.5 text-sm font-bold tabular-nums"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Catatan</label>
-              <input
+              <label htmlFor="transferNote" className="mb-1 block text-xs font-semibold text-ink-secondary">Catatan</label>
+              <input id="transferNote"
                 value={transferNote}
                 onChange={(e) => setTransferNote(e.target.value)}
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
@@ -808,7 +827,7 @@ export default function OwnerFinancePage() {
               disabled={busy || accounts.length < 2}
               className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-60"
             >
-              Proses Transfer &amp; Jurnal Otomatis
+              {busy ? "Menyimpan…" : "Catat transfer"}
             </button>
           </motion.form>
         </div>
@@ -824,41 +843,34 @@ export default function OwnerFinancePage() {
           >
             <div className="flex items-center gap-2">
               <Receipt className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
-              <h3 className="text-sm font-bold text-ink-primary">Catat Biaya OPEX / Prive / Modal</h3>
+              <h3 className="text-sm font-bold text-ink-primary">{beginner ? "Untuk apa uang ini?" : "Catat transaksi keuangan"}</h3>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { id: "opex" as const, label: "Biaya OPEX" },
-                { id: "prive" as const, label: "Prive Pemilik" },
-                { id: "capital_injection" as const, label: "Suntik Modal" },
-              ].map((k) => (
-                <button
-                  type="button"
-                  key={k.id}
-                  onClick={() => setEntryKind(k.id)}
-                  className={`h-9 rounded-control border text-xs font-semibold transition ${
-                    entryKind === k.id
-                      ? "border-accent-violet bg-pastel-lilac text-accent-violet"
-                      : "border-pastel-lilac bg-white text-ink-secondary"
-                  }`}
-                >
-                  {k.label}
+            <div className="grid grid-cols-2 gap-2">
+              {(Object.keys(entryLabels) as ExpenseRecord["entryKind"][]).map(kind => (
+                <button type="button" key={kind} disabled={busy} aria-pressed={entryKind === kind}
+                  onClick={() => { setEntryKind(kind); setExpRecurring(false); }}
+                  className={`min-h-11 rounded-control border px-2 text-xs font-semibold transition ${
+                    entryKind === kind ? "border-accent-violet bg-pastel-lilac text-ink-primary" : "border-pastel-lilac bg-white text-ink-secondary"
+                  }`}>
+                  {!beginner && kind === "prive" ? "Prive pemilik" : entryLabels[kind]}
                 </button>
               ))}
             </div>
+            <p aria-live="polite" className="text-xs leading-relaxed text-ink-secondary">{entryHints[entryKind]}</p>
+            {entryKind === "prive" && <Term name="Prive" />}
 
             {entryKind === "opex" && (
               <div>
-                <label className="mb-1 block text-xs font-semibold text-ink-secondary">Akun Beban (CoA)</label>
-                <select
+                <label htmlFor="expCoa" className="mb-1 block text-xs font-semibold text-ink-secondary">{beginner ? "Keperluan" : "Akun Beban (CoA)"}</label>
+                <select id="expCoa"
                   value={expCoa}
                   onChange={(e) => setExpCoa(e.target.value)}
                   className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
                 >
                   {OPEX_COA_OPTIONS.map((c) => (
                     <option key={c.code} value={c.code}>
-                      {c.label}
+                      {beginner ? c.label.replace(/^\[\d+\] Beban /, "") : c.label}
                     </option>
                   ))}
                 </select>
@@ -866,25 +878,27 @@ export default function OwnerFinancePage() {
             )}
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                {entryKind === "capital_injection" ? "Masuk ke Rekening" : "Dibayar dari Rekening"}
+              <label htmlFor="activeExpAccId" className="mb-1 block text-xs font-semibold text-ink-secondary">
+                {inflow ? "Masuk ke Rekening" : "Dibayar dari Rekening"}
               </label>
-              <select
+              <select id="activeExpAccId"
+                required
                 value={activeExpAccId}
                 onChange={(e) => setExpAccId(e.target.value)}
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
               >
+                {!activeExpAccId && <option value="">Pilih rekening dan cabang</option>}
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name}
+                    {a.name}{a.outletName && " · " + a.outletName}
                   </option>
                 ))}
               </select>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Nominal (Rp)</label>
-              <input
+              <label htmlFor="expAmount" className="mb-1 block text-xs font-semibold text-ink-secondary">Nominal (Rp)</label>
+              <input id="expAmount"
                 type="number"
                 min={1000}
                 required
@@ -896,8 +910,8 @@ export default function OwnerFinancePage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-secondary">Deskripsi</label>
-              <input
+              <label htmlFor="expDesc" className="mb-1 block text-xs font-semibold text-ink-secondary">Deskripsi</label>
+              <input id="expDesc"
                 required
                 value={expDesc}
                 onChange={(e) => setExpDesc(e.target.value)}
@@ -914,22 +928,24 @@ export default function OwnerFinancePage() {
                   onChange={(e) => setExpRecurring(e.target.checked)}
                   className="h-4 w-4 accent-[#7C5CBF]"
                 />
-                <span>Tandai sebagai Biaya Berulang Bulanan (Recurring OPEX)</span>
+                <span>Tandai sebagai biaya rutin setiap tanggal 10</span>
               </label>
             )}
 
+            {!accounts.length && <p className="text-xs text-ink-secondary">Buka tab rekening dan tambahkan kas atau bank untuk cabang ini.</p>}
             <button
               type="submit"
               disabled={busy || accounts.length === 0}
               className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-60"
             >
-              Simpan &amp; Terbitkan Jurnal Otomatis
+              {busy ? "Menyimpan…" : "Simpan catatan"}
             </button>
           </motion.form>
 
           <motion.section variants={bentoCardVariants} className="bento-card p-6 lg:col-span-7">
-            <h3 className="mb-4 text-sm font-bold text-ink-primary">Riwayat OPEX, Prive &amp; Modal</h3>
+            <h3 className="mb-4 text-sm font-bold text-ink-primary">Riwayat uang masuk dan keluar</h3>
             <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
+              {!expenses.length && !financeQuery.isFetching && !financeQuery.isError && <p className="text-xs text-ink-secondary">Belum ada catatan untuk periode ini.</p>}
               {expenses.map((ex) => (
                 <div
                   key={ex.id}
@@ -937,9 +953,9 @@ export default function OwnerFinancePage() {
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-pastel-lilac px-2 py-0.5 font-mono text-[10px] font-bold text-accent-violet">
+                      {!beginner && <span className="rounded-full bg-pastel-lilac px-2 py-0.5 font-mono text-[10px] font-bold text-accent-violet">
                         {ex.coaCode}
-                      </span>
+                      </span>}
                       <span className="text-xs font-bold text-ink-primary">{ex.description}</span>
                       {ex.isRecurring && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-pastel-periwinkle/35 px-2 py-0.5 text-[10px] font-semibold text-accent-periwinkle">
@@ -951,7 +967,7 @@ export default function OwnerFinancePage() {
                     <p className="mt-1 text-[11px] text-ink-muted">
                       {ex.expenseDate} •{" "}
                       {ex.entryKind === "prive"
-                        ? "Prive Pemilik (Tidak mengurangi Laba Usaha)"
+                        ? "Pengambilan pribadi"
                         : ex.entryKind === "capital_injection"
                         ? "Tambahan Modal Disetor"
                         : ex.entryKind === "other_income"
@@ -1087,7 +1103,7 @@ export default function OwnerFinancePage() {
       {/* TAB 4: HUTANG SUPPLIER (AP) */}
       {tab === "payables" && (
         <motion.div variants={bentoCardVariants} className="bento-card p-6 space-y-3.5">
-          <h3 className="text-sm font-bold text-ink-primary">Daftar Hutang Usaha Supplier (AP 2101)</h3>
+          <h3 className="text-sm font-bold text-ink-primary">Daftar Utang ke pemasok</h3>
           <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
           {payables.map((ap) => {
             const remaining = Decimal.max(
@@ -1187,12 +1203,14 @@ export default function OwnerFinancePage() {
               )}
               <input
                 required
+                aria-label="Nama rekening"
                 value={newAccName}
                 onChange={(e) => setNewAccName(e.target.value)}
                 placeholder="Nama Akun (Misal: BCA Operasional / QRIS)"
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs"
               />
               <select
+                aria-label="Jenis rekening"
                 value={newAccType}
                 onChange={(e) => {
                   const next = e.target.value as typeof newAccType;
@@ -1207,13 +1225,13 @@ export default function OwnerFinancePage() {
                 }}
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs"
               >
-                <option value="bank">Rekening Bank (CoA 1103)</option>
-                <option value="cash_drawer">Kas Laci Cabang (CoA 1101)</option>
-                <option value="cash_vault">Kas Brankas Pusat (CoA 1102)</option>
-                <option value="qris_settlement">Settlement QRIS / Ojol (CoA 1104)</option>
-                <option value="edc_settlement">Settlement EDC / Kartu Debit-Kredit (CoA 1104)</option>
-                <option value="ojol_settlement">Settlement Ojol / Delivery (CoA 1104)</option>
-                <option value="ewallet">Dompet Digital / E-Wallet (CoA 1104)</option>
+                <option value="bank">Rekening Bank{!beginner && " (CoA 1103)"}</option>
+                <option value="cash_drawer">Kas Laci Cabang{!beginner && " (CoA 1101)"}</option>
+                <option value="cash_vault">Kas Brankas Pusat{!beginner && " (CoA 1102)"}</option>
+                <option value="qris_settlement">Settlement QRIS / Ojol{!beginner && " (CoA 1104)"}</option>
+                <option value="edc_settlement">Settlement EDC / Kartu Debit-Kredit{!beginner && " (CoA 1104)"}</option>
+                <option value="ojol_settlement">Settlement Ojol / Delivery{!beginner && " (CoA 1104)"}</option>
+                <option value="ewallet">Dompet Digital / E-Wallet{!beginner && " (CoA 1104)"}</option>
               </select>
               {newAccType !== "cash_drawer" && newAccType !== "cash_vault" && (
                 <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-pastel-lilac bg-pastel-lilac/25 p-2.5">
@@ -1248,6 +1266,7 @@ export default function OwnerFinancePage() {
                 </div>
               )}
               <input
+                aria-label="Nomor rekening atau keterangan"
                 value={newAccNumber}
                 onChange={(e) => setNewAccNumber(e.target.value)}
                 placeholder="Nomor Rekening / Info MDR (Opsional)"
@@ -1256,6 +1275,7 @@ export default function OwnerFinancePage() {
               <input
                 type="number"
                 min={0}
+                aria-label="Saldo awal dalam rupiah"
                 value={newAccOpening || ""}
                 onChange={(e) => setNewAccOpening(Number(e.target.value))}
                 placeholder="Saldo Awal (Rp)"

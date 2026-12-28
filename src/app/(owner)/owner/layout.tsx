@@ -41,6 +41,7 @@ import {
 import { useAdminStore } from "@/stores/useAdminStore";
 import { usePosCartStore } from "@/stores/usePosCartStore";
 import { SessionIdleGuard } from "@/components/guards/SessionIdleGuard";
+import { BeginnerContext, HelpCenter, usePreference } from "@/components/owner/Beginner";
 import { OwnerAiAssistant } from "@/components/owner/OwnerAiAssistant";
 import {
   resetTenantSessionScope,
@@ -59,6 +60,20 @@ const OWNER_NAV_ITEMS = [
   { label: "SDM & Cabang", href: "/owner/staff", icon: UserCheck, title: "SDM, Komisi & Cabang", subtitle: "Kelola akun login pegawai (Username + PIN), absensi shift, gaji/komisi, struk & QRIS." },
   { label: "Security Hub", href: "/owner/security", icon: ShieldCheck, title: "Security & Anti-Fraud", subtitle: "Remote approval, active devices kill switch, immutable audit trail & cart audit." },
 ];
+
+const simplePages: Record<string, [string, string]> = {
+  "/owner": ["Beranda", "Pantau penjualan, keuntungan dan stok cabang."],
+  "/owner/products": ["Produk", "Atur barang atau jasa, harga jual dan stok awal."],
+  "/owner/inventory": ["Stok", "Lihat sisa barang dan cocokkan dengan hitungan fisik."],
+  "/owner/finance": ["Uang masuk & keluar", "Catat biaya, modal dan perpindahan uang."],
+  "/owner/reports": ["Laporan", "Lihat keuntungan dan penjualan sesuai periode."],
+  "/owner/staff": ["Pegawai & cabang", "Atur akun kasir, shift dan pembayaran cabang."],
+  "/owner/security": ["Keamanan", "Periksa permintaan persetujuan dan perangkat yang masuk."],
+};
+const simpleNav = OWNER_NAV_ITEMS.filter(item => simplePages[item.href]).map(item => {
+  const [label, subtitle] = simplePages[item.href];
+  return { ...item, label, title: label, subtitle };
+});
 
 export default function OwnerLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -113,14 +128,18 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
   useEffect(() => setCalendarReady(true), []);
   const [dateOpen, setDateOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState("");
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [liveToast, setLiveToast] = useState<LiveOwnerAlert | null>(null);
 
   const isWarehouseStaff = me?.role === "warehouse_staff";
   const canOpenPos = demoMode || me?.role === "owner";
+  const modeKey = demoMode ? "demo" : me?.businessId && me.role === "owner" ? me.businessId + ":" + me.userId : "";
+  const [simple, setSimple] = usePreference(modeKey ? "lumapos:beginner:" + modeKey : "", true);
+  const beginner = Boolean(modeKey) && simple && !isWarehouseStaff;
   const visibleNavItems = isWarehouseStaff
     ? OWNER_NAV_ITEMS.filter((i) => i.href === "/owner/inventory" || i.href === "/owner/purchases")
-    : OWNER_NAV_ITEMS;
+    : beginner ? simpleNav : OWNER_NAV_ITEMS;
 
   const navRef = useActiveRail(pathname, calendarReady ? visibleNavItems.length : 0);
   const query = quickSearch.trim().toLowerCase();
@@ -185,7 +204,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     : (securityQuery.data?.approvals ?? []).filter((a) => a.status === "pending").length;
 
   const activeMeta =
-    OWNER_NAV_ITEMS.find((i) => i.href === pathname) ?? OWNER_NAV_ITEMS[0];
+    visibleNavItems.find(i => i.href === pathname) ?? OWNER_NAV_ITEMS.find((i) => i.href === pathname) ?? OWNER_NAV_ITEMS[0];
 
   const adminWa = (process.env.NEXT_PUBLIC_ADMIN_WHATSAPP ?? "").replace(/\D/g, "");
   const expiryDaysLeft = (() => {
@@ -315,6 +334,18 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
               )}
             </div>
 
+            {modeKey && !isWarehouseStaff && (
+              <div className="flex flex-wrap items-center gap-x-2 md:block">
+                <div role="group" aria-label="Mode tampilan" className="mb-2 flex flex-1 rounded-xl bg-pastel-lilac/80 p-1">
+                  {[true, false].map(value => (
+                    <button key={String(value)} type="button" aria-pressed={value === beginner}
+                      className={`min-h-9 flex-1 rounded-lg px-1 text-xs font-semibold text-ink-primary ${value === beginner ? "bg-white shadow-sm" : ""}`}
+                      onClick={() => setSimple(value)}>{value ? "Pemula" : "Lanjutan"}</button>
+                  ))}
+                </div>
+                <div className="px-1"><HelpCenter /></div>
+              </div>
+            )}
             <nav ref={navRef} aria-label="Menu pengelola" className="scroll-panel flex gap-1 overflow-x-auto pb-1.5 md:flex-col md:overflow-visible md:pb-0">
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
@@ -362,9 +393,9 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
                 <div className="mb-2 flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-periwinkle/35 text-accent-periwinkle">
                   <Clock className="h-4 w-4" strokeWidth={1.75} />
                 </div>
-                <p className="text-xs font-bold text-ink-primary">Operasional POS Live</p>
+                <p className="text-xs font-bold text-ink-primary">Status kasir</p>
                 <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
-                  {outletCount} cabang aktif • {pendingApprovals} approval menunggu.
+                  {outletCount} cabang • {pendingApprovals} permintaan persetujuan.
                 </p>
                 <Link
                   href="/pos"
@@ -428,7 +459,14 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
             </div>
 
             <div className="flex min-w-0 w-full flex-wrap items-center gap-2 sm:w-auto">
-              <div className="relative flex w-full items-center sm:w-auto">
+              {!isWarehouseStaff && (
+                <button type="button" aria-expanded={assistantOpen} aria-label="Asisten Audit AI"
+                  onClick={() => setAssistantOpen(!assistantOpen)}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-pastel-lilac text-ink-primary md:hidden">
+                  <Sparkles size={17} strokeWidth={1.75} />
+                </button>
+              )}
+              <div className="relative flex min-w-0 flex-1 basis-4/5 items-center sm:flex-none sm:basis-auto">
                 <Search
                   className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-muted"
                   strokeWidth={1.75}
@@ -650,11 +688,11 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
             </div>
           )}
 
-          <main className="flex-1 px-3.5 pt-3.5 pb-20 sm:px-4 sm:pt-4">{children}</main>
+          <main className="flex-1 px-3.5 pt-3.5 pb-20 sm:px-4 sm:pt-4"><BeginnerContext.Provider value={beginner}>{children}</BeginnerContext.Provider></main>
         </div>
       </div>
       <BackToTop className="bottom-5 left-5 md:hidden" />
-      {!isWarehouseStaff && <OwnerAiAssistant demoMode={demoMode} />}
+      {!isWarehouseStaff && <OwnerAiAssistant demoMode={demoMode} open={assistantOpen} setOpen={setAssistantOpen} />}
     </div>
   );
 }

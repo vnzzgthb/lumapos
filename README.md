@@ -591,6 +591,8 @@ Jika jaringan putus, pertahankan data browser dan ikuti [panduan antrean offline
 
 ### Panduan pemilik
 
+Pemilik mulai di mode **Pemula**. Pilih **Lanjutan** untuk mengakses seluruh menu dan ekspor. Lihat [panduan awal, stok, pembayaran dan laporan keuntungan](docs/TAHAP-19.md).
+
 #### Cabang, pembelian dan persediaan
 
 - **Stok cepat** di `/owner/products` dipakai pemilik untuk penyesuaian. Pilih cabang dan varian sebelum mengisi jumlah. Untuk pembelian yang menimbulkan pembayaran atau utang, gunakan PO.
