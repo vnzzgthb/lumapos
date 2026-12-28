@@ -25,3 +25,8 @@ export function formatCompactIDR(value: number): string {
 export function isDemoPreviewEnabled(): boolean {
   return process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
 }
+
+// Settlement entries retain two decimal places, including fractional MDR.
+export const formatSettlementIDR = new Intl.NumberFormat("id-ID", {
+  style: "currency", currency: "IDR", minimumFractionDigits: 0, maximumFractionDigits: 2,
+}).format;

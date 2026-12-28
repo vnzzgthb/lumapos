@@ -165,6 +165,7 @@ export interface LivePosOperationsData {
     account_type: string;
     coa_code: string;
     mdr_rate_pct?: string | number;
+    allow_pos_qris_mdr?: boolean;
     mdr_min_amount?: string | number;
   }[];
   customers: {

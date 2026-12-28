@@ -7,7 +7,8 @@ import { QRCodeSVG } from "qrcode.react";
 import { apiFetch, lumaposApi } from "@/lib/api/client";
 import { convertQris, inspectQris } from "@/lib/pos/nativeQris";
 import { readQrisImage } from "@/lib/pos/readQrisImage";
-import { formatIDR } from "@/lib/utils";
+import { computeMdrPreview } from "@/lib/pos/mdr";
+import { formatIDR, formatSettlementIDR } from "@/lib/utils";
 
 type Branch = {
   name: string;
@@ -15,7 +16,7 @@ type Branch = {
   payload: string | null;
   accountId: string | null;
   revision: string | null;
-  accounts: { id: string; name: string }[];
+  accounts: { id: string; name: string; mdr_rate_pct: string; mdr_min_amount: string | null }[];
 };
 const endpoint = "/api/owner/native-qris";
 const button =
@@ -46,6 +47,10 @@ export function NativeQrisPanel({ outletId, scope }: { outletId: string; scope: 
       return null;
     }
   })();
+
+  const preview = selected && result
+    ? computeMdrPreview(result.amount, Number(selected.mdr_rate_pct), Number(selected.mdr_min_amount ?? 0))
+    : null;
 
   async function scan(file?: File) {
     setBusy(true);
@@ -246,7 +251,19 @@ export function NativeQrisPanel({ outletId, scope }: { outletId: string; scope: 
                       value={result.code}
                       title="Pratinjau QRIS nominal"
                     />
-                    <strong className="text-xl">{formatIDR(result.amount)}</strong>
+                    <strong className="text-xl tabular-nums">{formatIDR(result.amount)}</strong>
+                    {preview && selected && (
+                      <div className="mt-2 space-y-1 text-left text-xs tabular-nums" aria-live="polite">
+                        <p className="flex justify-between gap-2">
+                          <span>MDR toko ({preview.isFreeByThreshold ? "bebas" : Number(selected.mdr_rate_pct) + "%"})</span>
+                          <span>{formatSettlementIDR(preview.fee)}</span>
+                        </p>
+                        <p className="flex justify-between gap-2 font-semibold">
+                          <span>Bersih ke settlement</span><span>{formatSettlementIDR(preview.netSettle)}</span>
+                        </p>
+                        <p className="text-ink-secondary">Atur tarif rekening di Keuangan atau sesuaikan saat transaksi di kasir.</p>
+                      </div>
+                    )}
                   </>
                 )}
                 <p className="mt-2 text-xs text-ink-secondary">

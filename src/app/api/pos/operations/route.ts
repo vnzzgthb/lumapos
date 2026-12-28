@@ -230,7 +230,7 @@ export async function GET(request: Request) {
             [session.businessId]
           ),
           client.query(
-            `SELECT id, name, account_type, coa_code, mdr_rate_pct, mdr_min_amount
+            `SELECT id, name, account_type, coa_code, mdr_rate_pct, mdr_min_amount, allow_pos_qris_mdr
              FROM public.financial_accounts
              WHERE business_id = $1 AND is_active = TRUE
                AND outlet_id = $2::uuid

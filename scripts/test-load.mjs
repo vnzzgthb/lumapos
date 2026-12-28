@@ -329,21 +329,28 @@ try {
     await seed();
     const {b,o,owner,product}=branches[0];
     await db.query(readFileSync("db/init/24-native-qris.sql","utf8"));
+    await db.query(readFileSync("db/init/25-qris-mdr.sql","utf8"));
     const account=await id(`INSERT INTO financial_accounts
       (business_id,outlet_id,name,account_type,coa_code,mdr_rate_pct,mdr_min_amount)
       VALUES($1,$2,'QR Toko','qris_settlement','1104',0.7,0)`,[b,o]);
+    const bank=await id(`INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code)
+      VALUES($1,$2,'Bank Uji','bank','1103')`,[b,o]);
     execFileSync("python3",["scripts/test-native-qris.py"],{
       stdio:["pipe","inherit","inherit"],timeout:120000,
-      input:JSON.stringify({base,owner:owner.cookie,cashier:clerks[0].cookie,outlet:o,account,second:branches[1].o})
+      input:JSON.stringify({base,owner:owner.cookie,cashier:clerks[0].cookie,outlet:o,account,bank,second:branches[1].o})
     });
     const {rows}=await db.query(`SELECT net_amount::int,payment_surcharge_amount::int,
         p.method,p.amount::int,p.mdr_fee_amount::int,p.net_settlement_amount::int,p.financial_account_id,
         (SELECT qty_on_hand::int FROM inventory_balances WHERE product_id=$1) stock
       FROM orders o JOIN order_payments p ON o.id=p.order_id`,[product]);
     assert.deepEqual(rows,[{net_amount:5000,payment_surcharge_amount:0,method:"qris",amount:5000,
-      mdr_fee_amount:35,net_settlement_amount:4965,financial_account_id:account,stock:initial-1}]);
+      mdr_fee_amount:50,net_settlement_amount:4950,financial_account_id:account,stock:initial-1}]);
     assert.equal((await db.query("SELECT count(*)::int n FROM audit_logs WHERE action IN ('QRIS_ACTIVATE','QRIS_DISABLE')")).rows[0].n,2);
-    console.log("OK Satu nota, pembayaran Rp5.000, MDR toko Rp35, settlement Rp4.965, stok dan audit sesuai");
+    assert.equal((await db.query("SELECT count(*)::int n FROM audit_logs WHERE action='QRIS_MDR_OVERRIDE'")).rows[0].n,1);
+    assert.equal((await db.query("SELECT count(*)::int n FROM audit_logs WHERE action='QRIS_MDR_PERMISSION'")).rows[0].n,1);
+    const balances=await db.query("SELECT current_balance::int AS balance FROM financial_accounts WHERE id IN ($1,$2) ORDER BY coa_code",[bank,account]);
+    assert.deepEqual(balances.rows,[{balance:4950},{balance:0}]);
+    console.log("OK Satu nota, pembayaran Rp5.000, MDR toko Rp50, settlement Rp4.950, stok dan audit sesuai");
   } else if(commerce) {
     await seed();
     const {testCommerce}=await import("./test-commerce.mjs");

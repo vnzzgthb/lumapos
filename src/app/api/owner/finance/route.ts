@@ -199,6 +199,10 @@ export async function POST(request: Request) {
     }
 
     if (action === "update_account_mdr") {
+      const allowCustom = body.allowPosQrisMdr;
+      if (allowCustom !== undefined && (session.role !== "owner" || typeof allowCustom !== "boolean")) {
+        return NextResponse.json({ error: "Izin MDR kasir hanya dapat diatur pemilik." }, { status: 403 });
+      }
       const mdrRatePct = parseDecimal(body.mdrRatePct ?? 0, { max: new Decimal(50) });
       const mdrMinAmount = parseDecimal(body.mdrMinAmount ?? 0);
       if (!isUuid(body.accountId) || !mdrRatePct || !mdrMinAmount) {
@@ -208,21 +212,31 @@ export async function POST(request: Request) {
         );
       }
       const updated = await withUserDbContext(session.userId, async (client) => {
-        const accCheck = await client.query<{ account_type: string }>(
-          "SELECT account_type FROM public.financial_accounts WHERE is_active AND id = $1 AND business_id = $2",
+        const accCheck = await client.query<{ account_type: string; allow_pos_qris_mdr: boolean }>(
+          "SELECT account_type, allow_pos_qris_mdr FROM public.financial_accounts WHERE is_active AND id = $1 AND business_id = $2 FOR UPDATE",
           [body.accountId, session.businessId]
         );
         if (!accCheck.rows[0]) return null;
+        if (allowCustom !== undefined && accCheck.rows[0].account_type !== "qris_settlement") {
+          throw { code: "P0001", message: "Pilih rekening QRIS untuk izin MDR kasir." };
+        }
         if (CASH_ACCOUNT_TYPES.has(accCheck.rows[0].account_type) && mdrRatePct.gt(0)) {
           throw { code: "P0001", message: "Akun Kas Tunai (Laci/Brankas) tidak dapat dikenakan biaya MDR." };
         }
         const res = await client.query(
           `UPDATE public.financial_accounts
-           SET mdr_rate_pct = $1, mdr_min_amount = $2
+           SET mdr_rate_pct = $1, mdr_min_amount = $2, allow_pos_qris_mdr = COALESCE($5,allow_pos_qris_mdr)
            WHERE id = $3 AND business_id = $4 AND is_active
-           RETURNING id, name, mdr_rate_pct, mdr_min_amount`,
-          [mdrRatePct.toFixed(2), mdrMinAmount.toFixed(2), body.accountId, session.businessId]
+           RETURNING id, name, mdr_rate_pct, mdr_min_amount, allow_pos_qris_mdr`,
+          [mdrRatePct.toFixed(2), mdrMinAmount.toFixed(2), body.accountId, session.businessId, allowCustom ?? null]
         );
+        if (allowCustom !== undefined && allowCustom !== accCheck.rows[0].allow_pos_qris_mdr) {
+          await client.query(
+            `INSERT INTO public.audit_logs(business_id,actor_id,actor_role,action,entity_name,entity_id,new_data)
+             VALUES($1,$2,'owner','QRIS_MDR_PERMISSION','financial_accounts',$3,$4)`,
+            [session.businessId, session.userId, body.accountId, { allowPosQrisMdr: allowCustom }]
+          );
+        }
         return res.rows[0] ?? null;
       });
       if (!updated) return NextResponse.json({ error: "Akun tidak ditemukan." }, { status: 404 });
@@ -237,13 +251,16 @@ export async function POST(request: Request) {
       const description = strField(body.description, 240) || "Transfer Antar Akun Kas/Bank";
 
       const data = await withUserDbContext(session.userId, async (client) => {
-        const res = await client.query<{ id: string; coa_code: string; name: string; outlet_id: string | null }>(
-          "SELECT id, coa_code, name, outlet_id FROM public.financial_accounts WHERE is_active AND business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
+        const res = await client.query<{ id: string; account_type: string; current_balance: string; outlet_id: string | null; coa_code: string; name: string }>(
+          "SELECT id, coa_code, name, outlet_id, account_type, current_balance FROM public.financial_accounts WHERE is_active AND business_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE",
           [session.businessId, [body.fromAccountId, body.toAccountId]]
         );
         const fromAcc = res.rows.find((r) => r.id === body.fromAccountId);
         const toAcc = res.rows.find((r) => r.id === body.toAccountId);
         if (!fromAcc || !toAcc) throw { code: "P0001", message: "Rekening asal atau tujuan tidak ditemukan." };
+        if (fromAcc.account_type === "qris_settlement" && amount.gt(fromAcc.current_balance)) {
+          throw { code: "P0001", message: "Pencairan melebihi saldo QRIS bersih. Periksa riwayat pencairan." };
+        }
         if (fromAcc.outlet_id !== toAcc.outlet_id) {
           throw {
             code: "P0001",

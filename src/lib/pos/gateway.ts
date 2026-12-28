@@ -138,7 +138,10 @@ export async function startPayment(s: AuthedSession, scope: Scope, raw: Record<s
         kitchen_notes,
       }),
     ),
-    payments: [{ method: "qris", amount: leg.amount, financial_account_id: leg.financial_account_id }],
+    payments: [{
+      method: "qris", amount: leg.amount, financial_account_id: leg.financial_account_id,
+      qris_mdr: leg.qris_mdr,
+    }],
   };
   const first = await withUserDbContext(s.userId, async (c) => {
     await writeOutlet(c, s, scope.outletId);
