@@ -145,6 +145,37 @@ export async function GET(request: Request) {
         ),
       ]);
 
+      // Track the first sale independently of the reporting period. Never combine
+      // setup tasks from different outlets when the dashboard covers all branches.
+      const setup = session.role === "owner" ? await client.query(
+        `WITH branches AS (
+           SELECT id, name FROM public.outlets
+           WHERE business_id = $1 AND is_active AND ($2::uuid IS NULL OR id = $2)
+           LIMIT 2
+         ), branch AS (
+           SELECT * FROM branches WHERE (SELECT count(*) FROM branches) = 1
+         ), catalog AS NOT MATERIALIZED (
+           SELECT p.id, p.product_type, p.track_inventory FROM public.products p
+           JOIN branch b ON public.product_at_outlet(p.outlet_overrides, b.id)
+           WHERE p.business_id = $1 AND p.is_active AND p.is_sellable
+         )
+         SELECT b.id AS outlet_id, b.name,
+           EXISTS (SELECT FROM public.financial_accounts WHERE business_id = $1 AND outlet_id = b.id
+                   AND is_active AND account_type = 'cash_drawer') AS payment,
+           EXISTS (SELECT FROM catalog) AS product,
+           EXISTS (SELECT FROM catalog p WHERE p.product_type = 'service' OR NOT p.track_inventory
+                   OR EXISTS (SELECT FROM public.inventory_balances i WHERE i.business_id = $1
+                     AND i.outlet_id = b.id AND i.product_id = p.id AND i.qty_on_hand > 0)) AS stock,
+           EXISTS (SELECT FROM public.staff_memberships WHERE business_id = $1 AND outlet_id = b.id
+                   AND is_active AND role = 'cashier') AS cashier,
+           EXISTS (SELECT FROM public.cashier_shifts WHERE business_id = $1 AND outlet_id = b.id
+                   AND cashier_id = $3 AND status = 'open') AS shift,
+           EXISTS (SELECT FROM public.orders WHERE business_id = $1 AND outlet_id = b.id
+                   AND status = 'completed') AS sale
+         FROM branch b`,
+        [session.businessId, outletId, session.userId]
+      ) : null;
+
       const overview = (ovRes.rows[0]?.overview ?? {}) as Record<string, unknown>;
       const kdsOrders = kdsRes.rows;
       const serviceJobs = jobsRes.rows;
@@ -155,6 +186,7 @@ export async function GET(request: Request) {
 
       return {
         ...overview,
+        setup: setup?.rows[0] ?? null,
         abc_products: abcProductsRes.rows,
         active_shifts: activeShiftsRes.rows,
         live_operations: {

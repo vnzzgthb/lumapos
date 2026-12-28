@@ -248,6 +248,40 @@ try {
     requireRole: async () => ({session:admin}),
     pgErrorResponse: err => { throw err; },
   };
+  const overview = loadTs("../app/api/owner/overview/route",resolve);
+  const progress = async (outletId) => {
+    const url = new URL("http://localhost/api/owner/overview");
+    url.searchParams.set("startDate","2020-01-01");
+    url.searchParams.set("endDate","2020-01-02");
+    if (outletId) url.searchParams.set("outletId",outletId);
+    const response = await overview.GET(new Request(url));
+    assert.equal(response.status,200);
+    return (await response.json()).data.setup;
+  };
+  assert.equal(await progress(),null, "jangan gabungkan progres beberapa cabang");
+  const branchA = await progress(a);
+  assert.equal(branchA.cashier,true);
+  assert.equal(branchA.shift,false);
+  assert.equal(branchA.sale,true, "nota selesai di luar periode tetap menyelesaikan panduan");
+  assert.equal((await progress(z)).sale,false);
+  assert.equal((await progress(z)).cashier,false);
+  const [{id:emptyBranch}] = await query(other,"INSERT INTO outlets(business_id,name,code) VALUES ($1,'BARU','BARU') RETURNING id",[b2]);
+  const originalSession = { ...admin };
+  Object.assign(admin,{businessId:b2,userId:other,outletId:emptyBranch});
+  assert.deepEqual(await progress(emptyBranch),{
+    name:"BARU",outlet_id:emptyBranch,payment:false,product:false,stock:false,cashier:false,shift:false,sale:false,
+  });
+  await query(other,"INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code) VALUES ($1,$2,'Laci','cash_drawer','1101')",[b2,emptyBranch]);
+  const [{id:itemId}] = await query(other,`INSERT INTO products(business_id,sku,name,sell_price,track_inventory,outlet_overrides)
+    VALUES ($1,$2,'Uji',10000,true,$3) RETURNING id`,[b2,randomUUID(),{allowed_outlet_ids:[emptyBranch]}]);
+  assert.equal((await progress(emptyBranch)).payment,true);
+  assert.equal((await progress(emptyBranch)).product,true);
+  assert.equal((await progress(emptyBranch)).stock,false);
+  assert.equal((await progress(x)).product,false);
+  await query(other,"UPDATE products SET product_type='service',track_inventory=false WHERE id=$1",[itemId]);
+  assert.equal((await progress(emptyBranch)).stock,true);
+  Object.assign(admin,originalSession);
+  check("Panduan per cabang, akun kasir terpisah dari shift, stok kosong dan jasa");
   let activeStreams = 0;
   const events = loadTs("../app/api/events/route", name => name === "@/lib/db/realtimeHub" ? {
     subscribeBusinessEvents() {

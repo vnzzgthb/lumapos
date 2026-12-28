@@ -60,7 +60,7 @@ export interface JournalEntry {
 
 export interface ExpenseRecord {
   id: string;
-  entryKind: "opex" | "prive" | "capital_injection";
+  entryKind: "opex" | "prive" | "capital_injection" | "other_income";
   coaCode: string;
   accountId: string;
   amount: number;
@@ -309,16 +309,17 @@ export const useFinanceStore = create<FinanceState>()(
         if (!targetAcc || rec.amount <= 0) return;
 
         const isInjection = rec.entryKind === "capital_injection";
+        const inflow = isInjection || rec.entryKind === "other_income";
         const nextAccounts = accounts.map((a) =>
           a.id === rec.accountId
-            ? { ...a, currentBalance: a.currentBalance + (isInjection ? rec.amount : -rec.amount) }
+            ? { ...a, currentBalance: new Decimal(a.currentBalance).plus(inflow ? rec.amount : -rec.amount).toNumber() }
             : a
         );
 
-        const lines: JournalLine[] = isInjection
+        const lines: JournalLine[] = inflow
           ? [
               { accountCode: targetAcc.coaCode, debit: rec.amount, credit: 0 },
-              { accountCode: "3101", debit: 0, credit: rec.amount },
+              { accountCode: isInjection ? "3101" : "4201", debit: 0, credit: rec.amount },
             ]
           : [
               { accountCode: rec.entryKind === "prive" ? "3102" : rec.coaCode, debit: rec.amount, credit: 0 },

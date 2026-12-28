@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Decimal from "decimal.js";
 import { motion } from "framer-motion";
 import {
@@ -17,6 +17,7 @@ import {
   Warehouse,
   Wrench,
 } from "lucide-react";
+import { Term } from "@/components/owner/Beginner";
 import { SILKY_EASE } from "@/lib/motion/presets";
 import { cn, formatIDR } from "@/lib/utils";
 
@@ -36,11 +37,20 @@ const BUSINESS_TYPE_OPTIONS: {
   Icon: typeof Store;
 }[] = [
   { value: "retail", label: "Ritel", Icon: Store },
-  { value: "fnb", label: "F&B", Icon: UtensilsCrossed },
+  { value: "fnb", label: "Kuliner", Icon: UtensilsCrossed },
   { value: "service", label: "Jasa", Icon: Wrench },
   { value: "wholesale", label: "Grosir", Icon: Warehouse },
-  { value: "hybrid", label: "Hybrid", Icon: Layers },
+  { value: "hybrid", label: "Campuran", Icon: Layers },
 ];
+
+const templates: Record<BusinessType, string> = {
+  retail: "Ritel untuk penjualan satuan, seperti toko kelontong. Siapkan harga dan jumlah barang.",
+  fnb: "Kuliner untuk pesanan makanan dan minuman. Anda bisa menambahkan resep bahan setelah masuk.",
+  service: "Jasa untuk layanan seperti potong rambut. Pilih tipe Jasa saat menambah layanan agar tidak perlu mengisi stok.",
+  wholesale: "Grosir untuk penjualan dalam jumlah besar. Atur harga bertingkat pada produk setelah masuk.",
+  hybrid: "Campuran mengaktifkan semua jenis penjualan. Pilih ini jika menjual barang sekaligus jasa.",
+};
+const stages = ["Profil usaha", "Cabang pertama", "Uang awal"];
 
 const inputClassName =
   "h-11 w-full rounded-control border border-pastel-lavender/70 bg-white/90 px-3.5 text-sm text-ink-primary placeholder:text-ink-muted transition focus:border-accent-violet focus:outline-none focus:ring-2 focus:ring-accent-violet/20";
@@ -57,6 +67,13 @@ function safeAmount(raw: string): Decimal {
 }
 
 export default function OnboardingPage() {
+  const [stage, setStage] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  function goTo(next: number) {
+    setStage(next);
+    setErrorText(null);
+    heading.current?.focus();
+  }
   const [user, setUser] = useState<ActiveUser | null>(null);
   const [businessName, setBusinessName] = useState("");
   const [businessType, setBusinessType] = useState<BusinessType>("hybrid");
@@ -105,6 +122,10 @@ export default function OnboardingPage() {
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitting) return;
+    if (stage === 0 && businessName.trim().length < 2) return setErrorText("Isi nama usaha dengan minimal dua karakter.");
+    if (stage === 1 && outletName.trim().length < 2) return setErrorText("Isi nama cabang dengan minimal dua karakter.");
+    if (stage < 2) return goTo(stage + 1);
     setErrorText(null);
     setSubmitting(true);
 
@@ -126,7 +147,9 @@ export default function OnboardingPage() {
       });
       const json = (await res.json()) as { error?: string };
       if (!res.ok) {
-        setErrorText(json.error || "Gagal menyimpan setup usaha.");
+        setErrorText(res.status === 409 ? "Usaha sudah dibuat. Muat ulang halaman untuk masuk."
+          : res.status >= 500 ? "Usaha belum bisa disiapkan. Periksa koneksi dan coba lagi."
+          : json.error || "Periksa kembali isian usaha Anda.");
         setSubmitting(false);
         return;
       }
@@ -154,31 +177,38 @@ export default function OnboardingPage() {
             <div>
               <h1 className="text-xl font-bold tracking-tight text-ink-primary">LumaPOS</h1>
               <p className="text-xs font-medium text-ink-secondary">
-                Setup Awal Usaha &amp; Pembukuan SAK EMKM
+                Siapkan usaha Anda
               </p>
             </div>
           </div>
           {user && (
-            <span className="rounded-full border border-pastel-lilac bg-white/85 px-3 py-1 text-xs font-medium text-ink-secondary">
+            <span className="max-w-full break-all rounded-full border border-pastel-lilac bg-white/85 px-3 py-1 text-xs font-medium text-ink-secondary">
               {user.email}
             </span>
           )}
         </div>
 
         <div className="mb-6">
-          <h2 className="text-2xl font-bold tracking-tight text-ink-primary">
-            Siapkan Workspace Pertama Anda
+          <p className="mb-2 text-xs font-semibold text-ink-secondary tabular-nums">Langkah {stage + 1} dari 3</p>
+          <div aria-hidden="true" className="mb-4 flex gap-2">
+            {stages.map((name, i) => <span key={name} className={cn("h-1.5 flex-1 rounded-full", i <= stage ? "bg-accent-violet" : "bg-pastel-lilac")} />)}
+          </div>
+          <h2 ref={heading} tabIndex={-1} aria-live="polite" className="text-2xl font-bold tracking-tight text-ink-primary">
+            {stages[stage]}
           </h2>
           <p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">
-            Data ini otomatis membuat 29 akun CoA SAK EMKM, cabang pertama, akun kas/bank awal, dan jurnal modal pembukaan.
+            {["Pilih jenis usaha untuk menyiapkan cara berjualan di kasir.",
+              "Satu toko cukup memakai Cabang Pusat. Kode singkat membantu membedakan cabang.",
+              "Masukkan uang usaha yang sudah ada. Jika belum ada, biarkan nol."][stage]}
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5">
-          <section className="bento-card space-y-4 p-5">
+          {stage === 0 && (
+          <section key="profile" className="bento-card space-y-4 p-5">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
               <Building2 className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
-              <span>Profil &amp; Kebijakan Usaha</span>
+              <span>Nama dan jenis usaha</span>
             </div>
 
             <div>
@@ -201,7 +231,7 @@ export default function OnboardingPage() {
 
             <div>
               <span className="mb-1.5 block text-xs font-semibold text-ink-secondary">
-                Tipe Usaha
+                Pilih template usaha
               </span>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 {BUSINESS_TYPE_OPTIONS.map(({ value, label, Icon }) => {
@@ -228,10 +258,13 @@ export default function OnboardingPage() {
               </div>
             </div>
 
+            <p aria-live="polite" className="rounded-xl bg-pastel-lilac/60 p-3 text-xs leading-relaxed text-ink-primary">{templates[businessType]}</p>
+            <details>
+              <summary className="cursor-pointer py-2 text-sm font-semibold">Pengaturan usaha · {taxEntityType === "individual" ? "Pribadi" : "Badan"} · {costingMethod === "fifo" ? "FIFO" : "Rata-rata"}</summary>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <span className="mb-1.5 block text-xs font-semibold text-ink-secondary">
-                  Entitas Pajak (PPh Final 0,5%)
+                  Bentuk usaha
                 </span>
                 <div className="grid grid-cols-2 gap-2">
                   {(
@@ -260,13 +293,13 @@ export default function OnboardingPage() {
 
               <div>
                 <span className="mb-1.5 block text-xs font-semibold text-ink-secondary">
-                  Metode HPP Persediaan
+                  Cara menghitung biaya stok
                 </span>
                 <div className="grid grid-cols-2 gap-2">
                   {(
                     [
-                      { value: "moving_average", label: "Moving Average" },
-                      { value: "fifo", label: "FIFO Batch" },
+                      { value: "moving_average", label: "Rata-rata" },
+                      { value: "fifo", label: "FIFO" },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -287,12 +320,14 @@ export default function OnboardingPage() {
                 </div>
               </div>
             </div>
-          </section>
+            <Term name="FIFO" />
+            </details>
+          </section>)}
 
-          <section className="bento-card space-y-4 p-5">
+          {stage === 1 && <section key="outlet" className="bento-card space-y-4 p-5">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
               <Store className="h-4 w-4 text-accent-periwinkle" strokeWidth={1.75} />
-              <span>Cabang Pertama &amp; Pajak PB1/PPN</span>
+              <span>Nama dan kode cabang</span>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -321,6 +356,8 @@ export default function OnboardingPage() {
                 <input
                   id="outletCode"
                   name="outletCode"
+                  pattern="[A-Z0-9_\-]{2,20}"
+                  title="Gunakan 2–20 huruf, angka, tanda hubung atau garis bawah"
                   type="text"
                   required
                   minLength={2}
@@ -335,7 +372,7 @@ export default function OnboardingPage() {
 
             <div className="max-w-xs">
               <label htmlFor="taxRate" className="mb-1.5 block text-xs font-semibold text-ink-secondary">
-                Tarif Pajak PB1 / PPN (%)
+                Pajak penjualan (%)
               </label>
               <input
                 id="taxRate"
@@ -351,8 +388,10 @@ export default function OnboardingPage() {
                 className={cn(inputClassName, "tabular-nums")}
               />
             </div>
-          </section>
+            <p className="text-xs text-ink-secondary">Biarkan 0 jika toko tidak memungut pajak penjualan.</p>
+          </section>}
 
+          {stage === 2 && <>
           <section className="bento-card space-y-4 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
@@ -368,7 +407,7 @@ export default function OnboardingPage() {
               <div>
                 <label htmlFor="initialCash" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
                   <Wallet className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  <span>Kas Laci (CoA 1101)</span>
+                  <span>Uang di laci (Rp)</span>
                 </label>
                 <input
                   id="initialCash"
@@ -387,7 +426,7 @@ export default function OnboardingPage() {
               <div>
                 <label htmlFor="initialBank" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
                   <Landmark className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  <span>Rekening Bank (CoA 1103)</span>
+                  <span>Uang di bank (Rp)</span>
                 </label>
                 <input
                   id="initialBank"
@@ -406,8 +445,8 @@ export default function OnboardingPage() {
 
             <p className="text-xs text-ink-secondary">
               {totalCapital.gt(0)
-                ? "Jurnal modal awal seimbang (Dr 1101/1103, Cr 3101) akan dicatat otomatis."
-                : "Jika saldo awal 0, jurnal modal pembukaan tidak dibuat."}
+                ? "Uang ini dicatat sebagai modal awal. Jangan masukkan lagi sebagai penjualan."
+                : "Anda dapat menambahkan modal nanti di menu Uang masuk & keluar."}
             </p>
           </section>
 
@@ -415,10 +454,13 @@ export default function OnboardingPage() {
             <div className="flex items-start gap-3">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent-violet" strokeWidth={1.75} />
               <p className="text-xs leading-relaxed text-ink-secondary">
-                Seluruh proses berjalan dalam satu transaksi PostgreSQL RLS terisolasi. Jika satu langkah gagal, tidak ada data parsial yang tersimpan.
+                <strong className="block break-words text-ink-primary">{businessName} · {outletName} ({outletCode})</strong>
+                {BUSINESS_TYPE_OPTIONS.find(t => t.value === businessType)?.label} · Pajak <span className="tabular-nums">{taxRate || "0"}%</span>. Kas laci, rekening bank dan akun QRIS dibuat otomatis. Periksa pengaturan QRIS sebelum menerima pembayaran.
               </p>
             </div>
           </div>
+
+          </>}
 
           {errorText && (
             <div
@@ -430,15 +472,19 @@ export default function OnboardingPage() {
             </div>
           )}
 
+          <div className="flex gap-3">
+          {stage > 0 && <button type="button" disabled={submitting} onClick={() => goTo(stage - 1)}
+            className="rounded-control bg-white px-4 text-sm font-semibold text-ink-primary">Kembali</button>}
           <motion.button
             type="submit"
             whileTap={{ scale: 0.985 }}
             disabled={submitting}
             className="cta-pastel-gradient flex h-12 w-full items-center justify-center gap-2.5 rounded-control text-sm font-semibold shadow-bento disabled:opacity-60"
           >
-            <span>{submitting ? "Menyiapkan Workspace..." : "Buat Usaha & Masuk Dashboard"}</span>
+            <span>{submitting ? "Menyiapkan usaha…" : stage === 2 ? "Buat usaha" : "Lanjut"}</span>
             <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
           </motion.button>
+          </div>
         </form>
       </motion.div>
     </main>

@@ -1889,8 +1889,11 @@ export default function PosCashierPage() {
             <p className="mt-1 max-w-xs text-xs text-ink-secondary">
               {hasCatalogFilter
                 ? "Coba kata kunci atau kategori lain."
-                : "Tambahkan produk di Dashboard Owner (menu Produk & BOM) agar tampil di layar kasir."}
+                : "Periksa cabang yang dipilih atau minta pemilik menambahkan produk untuk cabang ini."}
             </p>
+            {!hasCatalogFilter && me?.role === "owner" && (
+              <Link href="/owner/products" className="mt-3 rounded-control bg-pastel-lilac px-4 py-3 text-xs font-bold text-ink-primary">Kelola produk</Link>
+            )}
             {hasCatalogFilter && (
               <button
                 type="button"

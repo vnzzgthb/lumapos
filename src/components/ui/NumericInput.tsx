@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 interface NumericInputProps {
+  id?: string;
   value: number;
   onChange: (value: number) => void;
   allowDecimal?: boolean;
@@ -15,6 +16,7 @@ interface NumericInputProps {
  * Input nominal tanpa tombol naik-turun dan tanpa angka 0 lengket saat dikosongkan.
  */
 export function NumericInput({
+  id,
   value,
   onChange,
   allowDecimal = false,
@@ -62,6 +64,7 @@ export function NumericInput({
 
   return (
     <input
+      id={id}
       type="text"
       inputMode={allowDecimal ? "decimal" : "numeric"}
       disabled={disabled}

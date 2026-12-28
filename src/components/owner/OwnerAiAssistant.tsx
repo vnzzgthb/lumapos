@@ -40,11 +40,14 @@ const QUICK_PROMPTS = [
   "Cek shift & selisih kasir",
 ];
 
-export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
+export function OwnerAiAssistant({ demoMode, open, setOpen }: {
+  demoMode: boolean;
+  open: boolean;
+  setOpen: (value: boolean) => void;
+}) {
   const pathname = usePathname();
   const { selectedOutletId } = useOwnerFilterStore();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [aiMode, setAiMode] = useState<"idle" | "gemini" | "local">("idle");
@@ -148,10 +151,10 @@ export function OwnerAiAssistant({ demoMode }: { demoMode: boolean }) {
     <>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
         aria-expanded={open}
         aria-label={open ? "Tutup Asisten Audit AI" : "Buka Asisten Audit AI"}
-        className="cta-pastel-gradient fixed bottom-5 right-5 z-30 inline-flex h-12 items-center justify-center gap-2 rounded-full w-12 sm:w-auto sm:px-4 text-xs font-bold shadow-shell transition hover:brightness-105"
+        className="cta-pastel-gradient fixed bottom-5 right-5 z-30 hidden md:inline-flex h-12 items-center justify-center gap-2 rounded-full w-12 sm:w-auto sm:px-4 text-xs font-bold shadow-shell transition hover:brightness-105"
       >
         <Sparkles className="h-4 w-4" strokeWidth={2} />
         <span className="hidden sm:inline">Asisten AI</span>

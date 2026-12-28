@@ -1,5 +1,6 @@
 'use client';
 
+import { Term } from "@/components/owner/Beginner";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
@@ -546,7 +547,7 @@ export default function PosShiftPage() {
                         <Lock className="h-5 w-5" strokeWidth={1.75} />
                       </span>
                       <div>
-                        <p className="text-xs font-bold text-white">Mulai Blind Closing Shift</p>
+                        <p className="text-xs font-bold text-white">Hitung uang &amp; tutup shift</p>
                         <p className="text-[11px] text-white/85">
                           Hitung fisik laci &amp; kirim laporan selisih ke Pemilik
                         </p>
@@ -970,11 +971,12 @@ export default function PosShiftPage() {
                   <div className="flex items-start gap-2.5">
                     <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-semantic-warn" strokeWidth={2} />
                     <p className="text-xs leading-relaxed text-semantic-warn">
-                      <strong>Mode Blind Closing:</strong> Hitung uang fisik di laci secara jujur. Angka ekspektasi sistem dan selisih kas baru dihitung oleh server PostgreSQL setelah tombol finalisasi ditekan.
+                      <strong>Sebelum menutup shift</strong>, hitung semua uang tunai di laci dan periksa kembali jumlahnya. Selisih akan muncul setelah shift ditutup.
                     </p>
                   </div>
                 </div>
 
+                <Term name="Selisih kas" />
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-ink-secondary">
                     Total Uang Tunai Fisik di Laci (Rp)

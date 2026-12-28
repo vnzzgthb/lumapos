@@ -1,5 +1,7 @@
 'use client';
 
+import Link from "next/link";
+import { Term, useBeginner } from "@/components/owner/Beginner";
 import { RecordAction } from "@/components/owner/RecordAction";
 import { useEffect, useMemo, useState } from "react";
 import Decimal from "decimal.js";
@@ -77,6 +79,7 @@ interface LiveInventoryPayload {
 }
 
 export default function OwnerInventoryPage() {
+  const beginner = useBeginner();
   const { demoMode, me } = useOwnerSession();
   const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
   const queryClient = useQueryClient();
@@ -386,6 +389,13 @@ export default function OwnerInventoryPage() {
     }
   };
 
+  if (beginner && !demoMode && invQuery.isPending) return <p role="status">Memuat stok…</p>;
+  if (beginner && !demoMode && invQuery.isError) return (
+    <div role="alert" className="bento-card p-5 text-sm">
+      Stok belum bisa dimuat. Periksa koneksi dan cabang.
+      <button type="button" onClick={() => void invQuery.refetch()} className="ml-2 py-2 font-bold underline">Coba lagi</button>
+    </div>
+  );
   return (
     <motion.div
       variants={bentoContainerVariants}
@@ -401,7 +411,7 @@ export default function OwnerInventoryPage() {
               <Boxes className="h-5 w-5" strokeWidth={1.75} />
             </span>
             <div>
-              <p className="text-xs text-ink-secondary">Total Valuasi Persediaan (Aset 1201)</p>
+              <p className="text-xs text-ink-secondary">{beginner ? "Nilai seluruh stok" : "Total Valuasi Persediaan (Aset 1201)"}</p>
               <p className="mt-0.5 text-lg font-bold text-ink-primary tabular-nums">
                 {formatIDR(totalInventoryValuation)}
               </p>
@@ -415,7 +425,7 @@ export default function OwnerInventoryPage() {
               <AlertTriangle className="h-5 w-5" strokeWidth={1.75} />
             </span>
             <div>
-              <p className="text-xs text-ink-secondary">Stok di Bawah Reorder Point (ROP)</p>
+              <p className="text-xs text-ink-secondary">{beginner ? "Barang yang perlu diisi ulang" : "Stok di Bawah Reorder Point (ROP)"}</p>
               <p className="mt-0.5 text-lg font-bold text-semantic-warn tabular-nums">
                 {lowStockCount} Item Kritis
               </p>
@@ -429,7 +439,7 @@ export default function OwnerInventoryPage() {
               <CalendarClock className="h-5 w-5" strokeWidth={1.75} />
             </span>
             <div>
-              <p className="text-xs text-ink-secondary">Batch Mendekati Kedaluwarsa (H-30)</p>
+              <p className="text-xs text-ink-secondary">{beginner ? "Kedaluwarsa dalam 30 hari atau sudah lewat" : "Batch Mendekati Kedaluwarsa (H-30)"}</p>
               <p className="mt-0.5 text-lg font-bold text-semantic-down tabular-nums">
                 {expiringCount} Batch
               </p>
@@ -449,11 +459,12 @@ export default function OwnerInventoryPage() {
       )}
 
       {/* Tab Switcher */}
+      {beginner && <div className="flex flex-wrap items-start gap-x-5"><Term name="FIFO" /><Term name="Opname" /></div>}
       <div className="flex w-fit rounded-full border border-pastel-lilac bg-white/80 p-1">
         {[
-          { id: "stock" as const, label: "Saldo Stok & Batch FIFO" },
-          { id: "transfers" as const, label: "Transfer Antar Cabang" },
-          { id: "opname" as const, label: "Stock Opname (SO)" },
+          { id: "stock" as const, label: beginner ? "Sisa barang" : "Saldo Stok & Batch FIFO" },
+          { id: "transfers" as const, label: beginner ? "Pindah stok" : "Transfer Antar Cabang" },
+          { id: "opname" as const, label: beginner ? "Hitung stok fisik" : "Stock Opname (SO)" },
         ].map((t) => (
           <button
             key={t.id}
@@ -475,7 +486,28 @@ export default function OwnerInventoryPage() {
       </div>
 
       {/* TAB 1: STOK & BATCH EXPIRY */}
-      {tab === "stock" && (
+      {tab === "stock" && beginner && (
+        <section className="bento-card p-4 text-sm text-ink-primary">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold">Sisa barang per cabang</h2>
+            <Link href="/owner/products" className="rounded-control bg-pastel-lilac px-3 py-3 text-xs font-semibold">Tambah stok di Produk</Link>
+          </div>
+          {!inventory.length && <p className="py-3 text-ink-secondary">Belum ada stok. Isi jumlah awal saat menambah barang. Jasa tidak perlu stok.</p>}
+          <ul className="max-h-[60dvh] divide-y divide-pastel-lilac overflow-y-auto">
+            {inventory.map(item => <li key={item.id} className="flex flex-wrap justify-between gap-2 py-3">
+              <div className="min-w-0 break-words">
+                <strong>{item.name}</strong>
+                <p className="text-xs text-ink-secondary">{item.outlet} · {item.sku}</p>
+                {item.expiryDate && <p className="text-xs tabular-nums">Kedaluwarsa {item.expiryDate}</p>}
+              </div>
+              <div className="font-bold tabular-nums">{item.qtyOnHand} {item.unit}
+                {item.qtyOnHand <= item.reorderPoint && <p className="text-xs font-medium text-semantic-down">Perlu diisi ulang</p>}
+              </div>
+            </li>)}
+          </ul>
+        </section>
+      )}
+      {tab === "stock" && !beginner && (
         <motion.div variants={bentoCardVariants} className="bento-card overflow-hidden">
           <div className="max-h-[calc(100vh-330px)] overflow-auto">
             <table className="w-full text-left text-xs">

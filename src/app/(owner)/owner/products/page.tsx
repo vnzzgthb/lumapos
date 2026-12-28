@@ -1,5 +1,6 @@
 'use client';
 
+import { Term, useBeginner } from "@/components/owner/Beginner";
 import { RecordAction } from "@/components/owner/RecordAction";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -98,7 +99,7 @@ interface OwnerProductItem {
 }
 
 interface LiveProductsPayload {
-  outlets: { id: string; name: string }[];
+  outlets: { id: string; name: string; enabled_modes?: string[] }[];
   categories?: {
     id: string;
     name: string;
@@ -225,6 +226,7 @@ function computeProductHpp(p: OwnerProductItem): number {
 }
 
 export default function OwnerProductsPage() {
+  const beginner = useBeginner();
   const { demoMode, me } = useOwnerSession();
   const { selectedOutletId } = useOwnerFilterStore();
   const queryClient = useQueryClient();
@@ -698,6 +700,10 @@ export default function OwnerProductsPage() {
 
   const startCreateProduct = () => {
     setErrorMsg(null);
+    const targets = businessOutlets.filter(outlet => !selectedOutletId || outlet.id === selectedOutletId);
+    const mode = targets[0]?.enabled_modes?.[0];
+    const preset = beginner && targets.every(t => t.enabled_modes?.length === 1 && t.enabled_modes[0] === mode) ? mode : undefined;
+    const category = preset === "service" ? "Jasa" : preset === "fnb" ? "Menu" : preset === "wholesale" ? "Grosir" : "Umum";
     const defaultCat = availableCategories[0];
     setEditing({
       id: `prod-${Date.now()}`,
@@ -705,10 +711,10 @@ export default function OwnerProductsPage() {
       sku: `PRD-${Math.floor(100 + Math.random() * 899)}`,
       barcode: "",
       name: "",
-      category: defaultCat?.name ?? "Minuman",
+      category: defaultCat?.name ?? category,
       categoryColor: defaultCat?.color ?? "#C8A8E9",
       imageUrl: "",
-      productType: "single",
+      productType: preset === "service" ? "service" : "single",
       sellPrice: 0,
       ojolPrice: 0,
       directHpp: 0,
@@ -858,16 +864,17 @@ export default function OwnerProductsPage() {
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-base font-bold tracking-tight text-ink-primary">
-              Master Produk, Kategori &amp; Resep BOM
+              {beginner ? "Daftar produk" : "Master Produk, Kategori & Resep BOM"}
             </h2>
             <span className="inline-flex items-center gap-1 rounded-full bg-pastel-lilac px-2 py-0.5 text-[10px] font-bold text-accent-violet">
               <Lock className="h-3 w-3" strokeWidth={2} />
-              HPP Khusus Owner
+              {beginner ? "Biaya produk" : "HPP Khusus Owner"}
             </span>
           </div>
           <p className="text-[11px] text-ink-secondary">
-            Kelola katalog universal (Ritel, Grosir, F&amp;B BOM, Jasa) dengan kategori warna &amp; kalkulasi HPP otomatis
+            {beginner ? "Isi nama, harga jual dan biaya per unit. Gunakan tombol tambah stok jika barang sudah ada." : "Kelola katalog universal (Ritel, Grosir, F&B BOM, Jasa) dengan kategori warna & kalkulasi HPP otomatis"}
           </p>
+          {beginner && <Term name="HPP" />}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -879,7 +886,7 @@ export default function OwnerProductsPage() {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari produk atau SKU..."
+              aria-label="Cari produk atau SKU" placeholder="Cari produk atau SKU..."
               className="h-9 w-48 rounded-full border border-white/90 bg-white/85 pl-9 pr-3 text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
             />
           </div>
@@ -894,6 +901,7 @@ export default function OwnerProductsPage() {
             <Tag className="h-3.5 w-3.5" strokeWidth={1.75} />
             <span>Kategori ({availableCategories.length})</span>
           </button>
+          {!beginner && <>
           <button
             type="button"
             disabled={filtered.length === 0}
@@ -922,7 +930,9 @@ export default function OwnerProductsPage() {
               className="hidden"
             />
           </label>
+          </>}
           <button
+            disabled={!demoMode && productsQuery.isPending}
             onClick={startCreateProduct}
             className="cta-pastel-gradient flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold shadow-bento"
           >
@@ -970,7 +980,7 @@ export default function OwnerProductsPage() {
         {[
           { id: "all" as const, label: "Semua Tipe" },
           { id: "single" as const, label: "Produk Tunggal / Grosir" },
-          { id: "variant" as const, label: "Varian & F&B BOM" },
+          { id: "variant" as const, label: beginner ? "Varian" : "Varian & F&B BOM" },
           { id: "service" as const, label: "Jasa / Layanan" },
           { id: "bundle" as const, label: "Paket Bundling" },
         ].map((t) => (
@@ -997,8 +1007,8 @@ export default function OwnerProductsPage() {
                 <th className="px-5 py-3.5">Produk &amp; SKU</th>
                 <th className="px-4 py-3.5">Tipe &amp; Fitur</th>
                 <th className="px-4 py-3.5 text-right">Harga Jual</th>
-                <th className="px-4 py-3.5 text-right">HPP (Terisolasi)</th>
-                <th className="px-4 py-3.5 text-right">Margin (GPM)</th>
+                <th className="px-4 py-3.5 text-right">{beginner ? "Biaya per unit" : "HPP (Terisolasi)"}</th>
+                <th className="px-4 py-3.5 text-right">{beginner ? "Margin kotor" : "Margin (GPM)"}</th>
                 <th className="px-4 py-3.5 text-right">Stok</th>
                 <th className="px-5 py-3.5 text-right">Aksi</th>
               </tr>
@@ -1122,7 +1132,7 @@ export default function OwnerProductsPage() {
                                 setRestockOutletId("");
                                 setRestockVariantId(p.variants?.length === 1 ? p.variants[0].id ?? "" : "");
                               }}
-                              title="Tambah stok masuk cepat (Quick Restock)"
+                              title="Tambah stok masuk cepat (Quick Restock)" aria-label={`Tambah stok ${p.name}`}
                               className="inline-flex h-8 items-center gap-1 rounded-control border border-semantic-up/30 bg-semantic-upBg px-2 text-[11px] font-bold text-semantic-up hover:brightness-95"
                             >
                               <Plus className="h-3 w-3" strokeWidth={2.2} />
@@ -1469,7 +1479,7 @@ export default function OwnerProductsPage() {
                     {editing.name || "Produk Baru"}
                   </h3>
                   <p className="text-xs text-ink-secondary">
-                    HPP Otomatis:{" "}
+                    {beginner ? "Biaya per unit" : "HPP Otomatis"}:{" "}
                     <strong className="text-ink-primary tabular-nums">{formatIDR(editingHpp)}</strong>{" "}
                     • Margin:{" "}
                     <strong className="text-semantic-up tabular-nums">{editingMarginPct}%</strong>
@@ -1477,6 +1487,7 @@ export default function OwnerProductsPage() {
                 </div>
                 <button
                   type="button"
+                  aria-label="Tutup editor produk"
                   onClick={() => setEditing(null)}
                   className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
@@ -1489,7 +1500,7 @@ export default function OwnerProductsPage() {
                 {[
                   { id: "basic" as const, label: "Info & Harga", icon: Layers },
                   { id: "variants" as const, label: `Varian (${editing.variants?.length ?? 0})`, icon: Package },
-                  { id: "bom" as const, label: "Resep BOM & HPP", icon: ChefHat },
+                  { id: "bom" as const, label: beginner ? "Bahan & biaya" : "Resep BOM & HPP", icon: ChefHat },
                   { id: "tiers" as const, label: "Harga Grosir", icon: Tag },
                   { id: "uom" as const, label: `Multi-Satuan (${editing.uomConversions.length})`, icon: Scale },
                 ].map((t) => {
@@ -1581,20 +1592,20 @@ export default function OwnerProductsPage() {
                     </div>
 
                     <div className="sm:col-span-2">
-                      <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                      <label htmlFor="product-name" className="mb-1 block text-xs font-semibold text-ink-secondary">
                         Nama Produk / Layanan
                       </label>
-                      <input
+                      <input id="product-name"
                         required
                         value={editing.name}
                         onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                        placeholder="Contoh: Kopi Susu Gula Aren"
+                        placeholder={editing.productType === "service" ? "Contoh: Potong rambut" : "Contoh: Kopi Susu Gula Aren"}
                         className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-semibold text-ink-primary focus:border-accent-violet focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-ink-secondary">SKU</label>
-                      <input
+                      <label htmlFor="product-sku" className="mb-1 block text-xs font-semibold text-ink-secondary">{beginner ? "Kode produk (SKU)" : "SKU"}</label>
+                      <input id="product-sku"
                         required
                         value={editing.sku}
                         onChange={(e) => setEditing({ ...editing, sku: e.target.value })}
@@ -1602,10 +1613,10 @@ export default function OwnerProductsPage() {
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                      <label htmlFor="product-barcode" className="mb-1 block text-xs font-semibold text-ink-secondary">
                         Barcode (Opsional)
                       </label>
-                      <input
+                      <input id="product-barcode"
                         value={editing.barcode}
                         onChange={(e) => setEditing({ ...editing, barcode: e.target.value })}
                         className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 font-mono text-xs text-ink-primary focus:border-accent-violet focus:outline-none"
@@ -1615,7 +1626,7 @@ export default function OwnerProductsPage() {
                     {/* Kategori Dropdown + Tambah Cepat */}
                     <div>
                       <div className="mb-1 flex items-center justify-between">
-                        <label className="text-xs font-semibold text-ink-secondary">
+                        <label htmlFor="product-category" className="text-xs font-semibold text-ink-secondary">
                           Kategori Produk
                         </label>
                         <button
@@ -1626,7 +1637,7 @@ export default function OwnerProductsPage() {
                           + Kelola Kategori
                         </button>
                       </div>
-                      <select
+                      <select id="product-category"
                         value={editing.category}
                         onChange={(e) => {
                           const chosen = availableCategories.find((c) => c.name === e.target.value);
@@ -1654,10 +1665,10 @@ export default function OwnerProductsPage() {
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                      <label htmlFor="product-productType" className="mb-1 block text-xs font-semibold text-ink-secondary">
                         Tipe Produk
                       </label>
-                      <select
+                      <select id="product-productType"
                         value={editing.productType}
                         onChange={(e) =>
                           setEditing({
@@ -1676,10 +1687,10 @@ export default function OwnerProductsPage() {
                       </select>
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                      <label htmlFor="product-sellPrice" className="mb-1 block text-xs font-semibold text-ink-secondary">
                         Harga Jual Normal (Rp)
                       </label>
-                      <NumericInput
+                      <NumericInput id="product-sellPrice"
                         value={editing.sellPrice}
                         onChange={(v) => setEditing({ ...editing, sellPrice: v })}
                         placeholder="Contoh: 25000"
@@ -1687,22 +1698,22 @@ export default function OwnerProductsPage() {
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                      <label htmlFor="product-ojolPrice" className="mb-1 block text-xs font-semibold text-ink-secondary">
                         Harga Channel Ojol (Kosongkan jika sama)
                       </label>
-                      <NumericInput
+                      <NumericInput id="product-ojolPrice"
                         value={editing.ojolPrice}
                         onChange={(v) => setEditing({ ...editing, ojolPrice: v })}
                         placeholder="Contoh: 30000"
                         className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-sm font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
                       />
                     </div>
-                    {!editing.hasBom && (
+                    {!editing.hasBom && !(beginner && editing.productType === "service") && (
                       <div>
-                        <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                          HPP Langsung / Modal (Rp)
+                        <label htmlFor="product-directHpp" className="mb-1 block text-xs font-semibold text-ink-secondary">
+                          {beginner ? "Biaya satu barang (Rp)" : "HPP Langsung / Modal (Rp)"}
                         </label>
-                        <NumericInput
+                        <NumericInput id="product-directHpp"
                           value={editing.directHpp}
                           onChange={(v) => setEditing({ ...editing, directHpp: v })}
                           placeholder="Contoh: 12000"
@@ -1712,10 +1723,10 @@ export default function OwnerProductsPage() {
                     )}
                     {editing.isNew && editing.productType !== "service" && (
                       <div>
-                        <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                        <label htmlFor="product-stockQty" className="mb-1 block text-xs font-semibold text-ink-secondary">
                           Saldo Stok Awal{editing.variants?.length ? " per Varian" : ""}
                         </label>
-                        <NumericInput
+                        <NumericInput id="product-stockQty"
                           allowDecimal
                           value={editing.stockQty}
                           onChange={(v) => setEditing({ ...editing, stockQty: v })}
