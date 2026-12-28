@@ -141,8 +141,8 @@ export async function POST(request: Request) {
     res.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
     res.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
     return res;
-  } catch (err) {
-    console.error("POST /api/auth/change-password error:", err);
+  } catch {
+    console.error("POST /api/auth/change-password error");
     return NextResponse.json(
       { error: "Gagal menyimpan kredensial baru ke database." },
       { status: 500 }

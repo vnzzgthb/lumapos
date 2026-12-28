@@ -92,6 +92,14 @@ class Restore(unittest.TestCase):
             self.assertIn(suffix.encode(),config)
             self.assertNotIn(b'AUTH_SECRET=old',config)
 
+    def test_restore_reapplies_explicit_privileges(self):
+        restrictions = {line.strip() for script in (r.ROOT/'db/init').glob('*.sql')
+                        for line in script.read_text().splitlines()
+                        if line.strip().startswith('REVOKE ALL ON ') and line.strip().endswith(' FROM PUBLIC;')}
+        recovery = (r.ROOT/'db/admin/restore-access.sql').read_text().splitlines()
+        self.assertTrue(restrictions)
+        self.assertFalse(restrictions.difference(recovery))
+
     def test_shift_block(self):
         for state in [(14,1,0),(14,0,1)]:
             with patch.object(r,'status',return_value=state),self.assertRaises(r.Halt):

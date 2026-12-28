@@ -24,7 +24,8 @@ class Readiness(unittest.TestCase):
         (self.root/'db/admin/readiness.sql').write_text('roles')
         (self.root/'db/admin/ledger-review.sql').write_text('fixture')
         (self.root/'db/admin/account-review.sql').write_text('accounts')
-        self.live = {'AUTH_SECRET':'a'*40, 'PLATFORM_ADMIN_PASSWORD':'b'*22}
+        (self.root/'db/admin/release-review.sql').write_text('controls')
+        self.live = {'LUMAPOS_REQUIRE_RLS':'true', 'AUTH_SECRET':'a'*40, 'PLATFORM_ADMIN_PASSWORD':'b'*22}
         self.status = {'State':{'Health':{'Status':'healthy'}}}
         self.stamp = '2026-12-27_0200'
         self.db,self.uploads,self.sha = ready.daily.names(self.root,self.stamp)
@@ -36,9 +37,9 @@ class Readiness(unittest.TestCase):
         self.sha.write_text(ready.daily.manifest_text((self.db,self.uploads)))
         self.now=time.time()
 
-    def run_check(self,roles='t',ledger='0|0|0|0|9',gb=3,accounts='0|0'):
+    def run_check(self,roles='t',ledger='0|0|0|0|9',gb=3,accounts='0|0',controls='t|t|f|t'):
         with patch.dict(os.environ, BACKUP_DIR=''), patch('builtins.print') as output, \
-             patch.object(ready,'sql',side_effect=[roles, ledger, accounts]), \
+             patch.object(ready,'sql',side_effect=[roles, controls, ledger, accounts]), \
              patch.object(ready.shutil,'disk_usage',return_value=SimpleNamespace(free=gb*1024**3)):
             try:
                 ready.check(self.root,self.root,self.live,self.status,self.status)
@@ -49,6 +50,19 @@ class Readiness(unittest.TestCase):
 
     def test_legacy_qris_advisory(self):
         self.assertIn('TINJAU',self.run_check())
+
+    def test_release_controls(self):
+        for result in ('f|t|f|t','t|f|t|t','t|t|f|f','t|t|f','unknown'):
+            with self.subTest(result=result), self.assertRaises(ready.Halt):
+                self.run_check(controls=result)
+        with patch.dict(self.live, LUMAPOS_BILLING_WORKER='true'):
+            with self.assertRaises(ready.Halt):
+                self.run_check()
+            self.assertIn('Penjadwal', self.run_check(controls='t|t|t|t'))
+        with patch.dict(self.live, LUMAPOS_BILLING_WORKER='1'), self.assertRaises(ready.Halt):
+            self.run_check()
+        with patch.dict(self.live, LUMAPOS_REQUIRE_RLS='false'), self.assertRaises(ready.Halt):
+            self.run_check()
 
     def test_individual_accounts(self):
         self.assertIn('belum bisa dipastikan',self.run_check(ledger='0|0|0|0|0',accounts='0|1'))

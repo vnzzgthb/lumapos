@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireRole } from "@/lib/api/routeHelpers";
+import { pgErrorResponse, requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 const POS_ROLES = ["owner", "co_owner_finance", "outlet_manager", "cashier"] as const;
@@ -27,6 +27,6 @@ export async function GET(request: Request) {
       headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
     });
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 });
+    return pgErrorResponse(err, "GET /api/pos/catalog");
   }
 }

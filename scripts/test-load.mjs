@@ -18,13 +18,17 @@ const env = {PATH:process.env.PATH, TZ:"Asia/Jakarta", LANG:"C"};
 const cli = (bin,args) => execFileSync(bin,args,{env,encoding:"utf8",timeout:60000});
 const standalone = ".next/standalone";
 const integration=process.argv[2]==="--integration";
+const security=process.argv[2]==="--security";
+const stress=process.argv[2]==="--stress";
+const clerkCount=stress ? 20 : 16;
 const billing=process.argv[2]==="--billing";
 const qris=process.argv[2]==="--qris";
 const commerce=process.argv[2]==="--commerce";
 const register=process.argv[2]==="--register";
-assert.equal(process.argv.length,integration || register || commerce || billing || qris ? 3 : 2,"Uji lokal tidak menerima alamat target.");
+assert.equal(process.argv.length,integration || security || stress || register || commerce || billing || qris ? 3 : 2,"Uji lokal tidak menerima alamat target.");
 assert.notEqual(process.getuid?.(),0,"Jalankan sebagai pengguna biasa pada mesin uji.");
 assert.match(cli("initdb",["--version"]),/PostgreSQL\) 16\./);
+if(stress) for(const tool of ["pg_dump","pg_restore"]) assert.match(cli(tool,["--version"]),/PostgreSQL\) 16\./);
 const files = integration ? [] : readdirSync(standalone);
 assert(integration || (files.includes("server.js") && !files.some(f=>/^\.env($|\.(?!example$))/.test(f))),
   "Siapkan build standalone bersih tanpa .env lokal.");
@@ -149,7 +153,7 @@ async function seed(){
       branches.push({b,o,drawer,product,code,owner:owners[i],sales:0});
     }
   }
-  for(let n=0;n<16;n++){
+  for(let n=0;n<clerkCount;n++){
     const branch=branches[n%4], {b,o}=branch;
     const email="kasir"+n+"@test.invalid", pin=String(randomInt(100000,1000000));
     const uid=await id("INSERT INTO app_users(email,full_name) VALUES ($1,'Kasir Uji')",[email]);
@@ -201,7 +205,7 @@ const checkout="/api/pos/checkout";
 async function sell(c,replay=false){
   const body=payload(c);
   const start=performance.now();
-  const submit=()=>request(checkout,c.cookie,body,replay?null:"checkout");
+  const submit=()=>request(checkout,c.cookie,body,replay?"retry":"checkout");
   const results=await Promise.all(replay?[submit(),submit()]:[submit()]);
   const sale=results[0];
   assert(sale.order_id && sale.invoice_number && !sales.has(sale.order_id));
@@ -221,7 +225,7 @@ async function catalog(c,label){
 }
 async function dashboard(owner,label){
   const data=await request("/api/owner/overview",owner.cookie,null,label);
-  assert(data.kpis && data.active_shifts.length===8);
+  assert(data.kpis && data.active_shifts.length===clerkCount/2);
   return Number(data.kpis.net_sales);
 }
 
@@ -229,14 +233,14 @@ function percentile(values,p){
   assert(values.length>0);
   return Math.ceil([...values].sort((a,b)=>a-b)[Math.ceil(values.length*p/100)-1]);
 }
-async function round(count){
-  const iterations=12;
-  for(const name of ["catalog","checkout","dashboard"]) stats.set(name,[]);
+async function round(count,iterations=12,bursts=false){
+  stats.clear();
+  for(const name of ["catalog","checkout","dashboard",...(bursts?["retry"]:[])]) stats.set(name,[]);
   const start=performance.now();
   const workers=clerks.slice(0,count).map(async c=>{
     for(let j=0;j<iterations;j++){
       await catalog(c,"catalog");
-      await sell(c);
+      await sell(c,bursts && j%4===0);
     }
   });
   const readers=owners.map(async owner=>{
@@ -246,14 +250,16 @@ async function round(count){
   const elapsed=(performance.now()-start)/1000;
   console.log(count,"kasir + 2 pemilik", (count*iterations/elapsed).toFixed(1),"nota/detik");
   for(const [name,times] of stats) {
-    assert.equal(times.length,iterations*(name==="dashboard"?2:count));
+    const pairs=bursts ? count*Math.ceil(iterations/4) : 0;
+    const expected={catalog:iterations*count,checkout:iterations*count-pairs,dashboard:iterations*2,retry:pairs*2};
+    assert.equal(times.length,expected[name]);
     console.log(name,times.length,"p50/p95/p99 ms",...[50,95,99].map(p=>percentile(times,p)));
   }
 }
 
-async function reconcile(){
+async function reconcile(expectedSales,source=db){
   for(const {b,o,product,drawer,sales:n} of branches){
-    const {rows:[r]}=await db.query(`SELECT
+    const {rows:[r]}=await source.query(`SELECT
       count(*)::int AS orders,count(distinct invoice_number)::int AS invoices,
       sum(net_amount)::int AS total,
       (SELECT qty_on_hand FROM inventory_balances WHERE outlet_id=$1 AND product_id=$2)::int AS stock,
@@ -262,29 +268,61 @@ async function reconcile(){
       FROM orders WHERE outlet_id=$1 AND business_id=$4 AND status='completed'`,[o,product,drawer,b]);
     assert.deepEqual(r,{orders:n,invoices:n,total:n*price,stock:initial-n,balance:n*price,profit:n*(price-cost)});
   }
-  const invalid=await db.query(`SELECT count(*)::int AS n FROM orders o WHERE
+  const invalid=await source.query(`SELECT count(*)::int AS n FROM orders o WHERE
     (SELECT count(*) FROM order_payments p WHERE p.order_id=o.id AND p.amount=o.net_amount)<>1 OR
     (SELECT count(*) FROM journal_entries j WHERE j.reference_id=o.id AND j.reference_type='pos_order')<>1 OR
     NOT EXISTS (SELECT 1 FROM journal_entries j JOIN journal_lines l ON l.journal_entry_id=j.id
        WHERE j.reference_id=o.id AND j.reference_type='pos_order'
        GROUP BY j.id HAVING sum(l.debit)=sum(l.credit) AND sum(l.debit)>0)`);
   assert.equal(invalid.rows[0].n,0);
+  const ledger = await source.query(readFileSync("db/admin/ledger-review.sql","utf8"));
+  const review = ledger.find(r=>r.command==="SELECT").rows[0];
+  assert.deepEqual(Object.values(review).map(Number), [0,0,0,0,0]);
+  assert.equal(sales.size,expectedSales);
+  assert.equal((await source.query("SELECT count(*)::int AS n FROM order_payments")).rows[0].n,sales.size);
+  if(source!==db) return;
   for(const owner of owners){
     const n=branches.filter(b=>b.owner===owner).reduce((a,b)=>a+b.sales,0);
     assert.equal(await dashboard(owner),n*price);
     await until(()=>owner.events.size>=n);
     assert.equal(owner.events.size,n);
   }
-  const ledger = await db.query(readFileSync("db/admin/ledger-review.sql","utf8"));
-  const review = ledger.find(r=>r.command==="SELECT").rows[0];
-  assert.deepEqual(Object.values(review).map(Number), [0,0,0,0,0]);
-  assert.equal(sales.size,349);
-  assert.equal((await db.query("SELECT count(*)::int AS n FROM order_payments")).rows[0].n,sales.size);
   const times=Array.from(sales,([id,{start,owner}])=>owner.events.get(id)-start);
   assert(times.every(t=>Number.isFinite(t)&&t>=0));
   console.log("Checkout → SSE p95/max ms",percentile(times,95),percentile(times,100));
   console.log("Rekonsiliasi lulus",sales.size,"nota,",sales.size*price,"IDR");
   assert(Math.max(...times)<500,"Target lokal 500 ms terlampaui");
+}
+
+// Both databases are created inside this run's private, disposable loopback cluster.
+async function restoreStressSnapshot(){
+  const {user,password,database,port:serverPort}=db;
+  assert.match(database,/^branch_test_[0-9]+$/);
+  assert.equal(db.host,host);
+  const scratch=database+"_restore";
+  const archive=join(dir,"stress.dump");
+  const run=(command,args)=>execFileSync(command,args,{
+    env:{...env,PGHOST:host,PGPORT:String(serverPort),PGUSER:user,PGPASSWORD:password},
+    timeout:90000,stdio:["ignore","ignore","pipe"],
+  });
+  run("pg_dump",["-Fc","--no-acl","--no-owner","-f",archive,database]);
+  await db.query("CREATE DATABASE "+scratch);
+  run("pg_restore",["--exit-on-error","--single-transaction","--no-acl","--no-owner","-d",scratch,archive]);
+  const restored=new pg.Client({host,user,password,port:serverPort,database:scratch});
+  await restored.connect();
+  try{
+    for(const script of ["restore-access","auth-role","runtime-roles"]){
+      await restored.query(readFileSync("db/admin/"+script+".sql","utf8"));
+    }
+    assert.equal((await restored.query("SELECT 1 FROM active_sessions WHERE NOT is_revoked")).rowCount,0);
+    const review=await restored.query(readFileSync("db/admin/release-review.sql","utf8"));
+    assert.deepEqual(review.find(r=>r.command==="SELECT").rows[0],
+      {rls:true,grants_ok:true,worker_recent:false,billing_ok:true});
+    await reconcile(1297,restored);
+    const orderIds=await restored.query("SELECT id FROM orders");
+    assert.deepEqual(new Set(orderIds.rows.map(row=>row.id)),new Set(sales.keys()));
+    console.log("OK Pemulihan PostgreSQL, sesi dicabut, RLS aktif dan 1297 nota identik");
+  } finally {await restored.end();}
 }
 
 async function exercise(){
@@ -298,9 +336,18 @@ async function exercise(){
   await dashboard(owners[0]);
   await request("/api/owner/overview",clerks[0].cookie,null,null,403);
   await request(checkout,clerks[0].cookie,{...payload(clerks[0]),outlet_id:branches[1].o},null,403);
+  stats.set("retry",[]);
   await sell(clerks[0],true);
-  for(const count of [1,4,8,16]) await round(count);
-  await reconcile();
+  if(stress){
+    await round(4);
+    await round(20,60,true);
+    await round(4);
+    await reconcile(1297);
+    await restoreStressSnapshot();
+  } else {
+    for(const count of [1,4,8,16]) await round(count);
+    await reconcile(349);
+  }
 }
 
 // Browser tests share the disposable server and isolated database with the load suite.
@@ -333,7 +380,11 @@ async function registerTest() {
 
 try {
   await start();
-  if(billing) {
+  if(security) {
+    await seed();
+    const {testSecurity}=await import("./test-security.mjs");
+    await testSecurity({base,db,request,branches,clerks,until});
+  } else if(billing) {
     await seed();
     const {testBilling}=await import("./test-billing.mjs");
     await testBilling({base,db,cfg,request,branches,clerks});

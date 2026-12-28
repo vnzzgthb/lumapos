@@ -97,6 +97,6 @@ export async function POST(request: Request) {
         { status: 403 }
       );
     }
-    return NextResponse.json({ ok: false, error: (err as Error).message }, { status: 400 });
+    return NextResponse.json({ ok: false, error: "Gagal memproses PIN layar." }, { status: 400 });
   }
 }

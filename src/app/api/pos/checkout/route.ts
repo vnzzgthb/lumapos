@@ -1,7 +1,9 @@
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
-import { requireRole } from "@/lib/api/routeHelpers";
+import { pgErrorResponse, requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
+
+class CheckoutConflict extends Error {}
 
 const CHECKOUT_ROLES = ["owner", "outlet_manager", "cashier"] as const;
 
@@ -45,7 +47,7 @@ export async function POST(request: Request) {
             AND outlet_id=$3 AND cashier_id=$4 AND shift_id=$5`,
           [payload.idempotency_key, session.businessId, payload.outlet_id, session.userId, payload.shift_id]
         );
-        if (!existing.rowCount) throw new Error("Nota belum ditemukan. Periksa mutasi pembayaran dan riwayat sebelum memproses ulang.");
+        if (!existing.rowCount) throw new CheckoutConflict("Nota belum ditemukan. Periksa mutasi pembayaran dan riwayat sebelum memproses ulang.");
       }
       const payments: Record<string, unknown>[] = Array.isArray(payload?.payments) ? payload.payments : [];
       const qr = payments.filter(p => p?.method === "qris");
@@ -61,7 +63,7 @@ export async function POST(request: Request) {
               config.account_id !== qr[0].financial_account_id || qr[0].surcharge_pct ||
               typeof qr[0].amount !== "number" || !Number.isSafeInteger(qr[0].amount) ||
               qr[0].amount < 1 || qr[0].amount > 10_000_000) {
-            throw new Error("Pengaturan atau nominal QRIS tidak sesuai. Periksa mutasi sebelum memuat ulang.");
+            throw new CheckoutConflict("Pengaturan atau nominal QRIS tidak sesuai. Periksa mutasi sebelum memuat ulang.");
           }
         }
       }
@@ -73,17 +75,17 @@ export async function POST(request: Request) {
         | undefined;
 
       if (!checkoutResult?.invoice_number || (check?.verify_only && !checkoutResult.idempotent_replay)) {
-        throw new Error("Konfirmasi nota belum tersedia.");
+        throw new CheckoutConflict("Konfirmasi nota belum tersedia.");
       }
       if (native && !check?.verify_only) {
         const paid = payments.reduce((sum, p) => sum.plus(String(p.amount)), new Decimal(0));
         if (!paid.eq(checkoutResult.net_amount ?? "NaN")) {
-          throw new Error("Tagihan berubah. Periksa mutasi QRIS sebelum memproses ulang.");
+          throw new CheckoutConflict("Tagihan berubah. Periksa mutasi QRIS sebelum memproses ulang.");
         }
       }
       if (check && !new Decimal(checkoutResult.net_amount ?? "NaN").equals(check.net_amount)) {
         // Throw inside the transaction to roll back stock, payments and journal together.
-        throw new Error("Total server berbeda dari nota sementara. Periksa harga, pajak dan promo.");
+        throw new CheckoutConflict("Total server berbeda dari nota sementara. Periksa harga, pajak dan promo.");
       }
 
       // Jika transaksi Dine-In memilih meja kosong, otomatis tandai meja Terisi di Denah Meja
@@ -184,6 +186,7 @@ export async function POST(request: Request) {
     if (code && /^(08|40|53|55|57|58|ECONN|ETIMEDOUT)/.test(code)) {
       return NextResponse.json({ error: "Database sementara tidak tersedia." }, { status: 503 });
     }
-    return NextResponse.json({ error: (err as Error).message }, { status: 400 });
+    if (err instanceof CheckoutConflict) return NextResponse.json({ error: err.message }, { status: 400 });
+    return pgErrorResponse(err, "POST /api/pos/checkout");
   }
 }

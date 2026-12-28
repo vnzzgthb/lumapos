@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authQuery } from "@/lib/db/pool";
+import { checkSessionRevokedStatus } from "@/lib/api/routeHelpers";
 import {
   getServerSession,
   getSessionCookieOptions,
@@ -21,19 +21,15 @@ export async function GET(request: Request) {
 
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
   if (!demoMode && session.sessionId && process.env.DATABASE_URL) {
-    try {
-      const check = await authQuery<{ is_revoked: boolean }>(
-        "SELECT is_revoked FROM public.active_sessions WHERE id = $1 LIMIT 1",
-        [session.sessionId]
-      );
-      if (check.rows.length === 0 || check.rows[0].is_revoked) {
-        const res = NextResponse.json({ error: "SESSION_REVOKED" }, { status: 401 });
-        res.cookies.delete(SESSION_COOKIE_NAME);
-        res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
-        res.cookies.delete(PIN_LOCK_COOKIE_NAME);
-        return res;
-      }
-    } catch {
+    const status = await checkSessionRevokedStatus(session.sessionId, session.userId);
+    if (status === "revoked") {
+      const res = NextResponse.json({ error: "SESSION_REVOKED" }, { status: 401 });
+      res.cookies.delete(SESSION_COOKIE_NAME);
+      res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
+      res.cookies.delete(PIN_LOCK_COOKIE_NAME);
+      return res;
+    }
+    if (status === "db_error") {
       return NextResponse.json(
         { error: "Verifikasi sesi database sementara tidak tersedia." },
         { status: 503 }

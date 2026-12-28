@@ -1,0 +1,22 @@
+-- Restored copies only, after migrations and before runtime grants.
+-- Dumps omit ACLs. Reapply the explicit restrictions in db/init and end all old sessions.
+BEGIN;
+REVOKE ALL ON public.order_fifo_allocations FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.platform_counts(uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.remove_staff_membership(uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.retire_tenant(uuid,text,uuid,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.advance_kds_status(uuid,uuid,uuid,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.set_shift_variance_waived(uuid,uuid,boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.post_stock_receipt(uuid,bigint,text,boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.journal_stock_receipt() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.channel_exchange(text,text,text,jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.guard_closed_month() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.guard_payment_shift() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.guard_pending_payment() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.payment_scope(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.pos_catalog_json(uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.resolve_shift_variance(uuid,uuid,text,text,numeric) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.issue_platform_invoices(text,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.owner_subscription(uuid) FROM PUBLIC;
+UPDATE public.active_sessions SET is_revoked=true, revoked_at=now() WHERE NOT is_revoked;
+COMMIT;

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import {
   getSessionCookieOptions,
+  isHttpsRequest,
   LAST_ACTIVE_COOKIE_NAME,
   PIN_LOCK_COOKIE_NAME,
   SESSION_COOKIE_NAME,
@@ -43,6 +44,24 @@ function clearAuthCookies(response: NextResponse) {
   return response;
 }
 
+// Browser mutations must come from this host. The two machine APIs use
+// their own bearer/signature checks and never authorize with a session cookie.
+function sameOriginWrite(request: NextRequest) {
+  const site = request.headers.get("sec-fetch-site");
+  if (site === "cross-site" || site === "same-site") return false;
+  const host = request.headers.get("host");
+  const origin = request.headers.get("origin");
+  const source = origin ?? request.headers.get("referer");
+  if (!host || !source) return false;
+  try {
+    const target = new URL((isHttpsRequest(request) ? "https://" : "http://") + host);
+    const supplied = new URL(source);
+    return supplied.origin === target.origin && (!origin || origin === supplied.origin);
+  } catch {
+    return false;
+  }
+}
+
 export async function middleware(request: NextRequest) {
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
   const pathname = request.nextUrl.pathname;
@@ -54,6 +73,11 @@ export async function middleware(request: NextRequest) {
   const isLoginRoute = pathname.startsWith("/login");
   const isOnboarding = pathname.startsWith("/onboarding");
   const isApiRoute = pathname.startsWith("/api/");
+  if (isApiRoute && !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
+      pathname !== "/api/channel" && pathname !== "/api/notifications/midtrans" &&
+      !sameOriginWrite(request)) {
+    return NextResponse.json({ error: "Asal permintaan tidak sesuai." }, { status: 403 });
+  }
   const isProtected =
     isOwnerRoute ||
     isPosRoute ||

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireRole } from "@/lib/api/routeHelpers";
+import { pgErrorResponse, requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 const POS_ROLES = ["owner", "outlet_manager", "cashier"] as const;
@@ -10,6 +10,7 @@ export async function POST(request: Request) {
   const { session } = auth;
   try {
     const body = await request.json();
+    if (!body || typeof body !== "object") return NextResponse.json({error:"Data shift tidak valid."}, {status:400});
     if (body.action === "open") {
       const targetOutletId =
         session.role === "owner" && body.outletId ? body.outletId : session.outletId;
@@ -50,13 +51,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Action tidak dikenali" }, { status: 400 });
   } catch (err) {
     const pgCode = (err as { code?: string })?.code;
-    const msg = (err as Error).message || "Gagal memproses shift kasir.";
-    if (pgCode === "23505" || msg.includes("idx_single_open_shift_per_cashier")) {
+    if (pgCode === "23505") {
       return NextResponse.json(
         { error: "Shift Anda pada cabang ini masih terbuka. Muat ulang halaman atau tutup shift aktif terlebih dahulu." },
         { status: 409 }
       );
     }
-    return NextResponse.json({ error: msg }, { status: 400 });
+    return pgErrorResponse(err, "POST /api/pos/shift");
   }
 }

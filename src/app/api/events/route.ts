@@ -1,5 +1,8 @@
-import { canSelectOutlet } from "@/lib/api/outletScope";
-import { requireRole } from "@/lib/api/routeHelpers";
+import { canSelectOutlet, hasCurrentAssignment } from "@/lib/api/outletScope";
+import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
+import { SESSION_IDLE_TIMEOUT_MS } from "@/lib/auth/session";
+import { withUserDbContext } from "@/lib/db/pool";
+import { checkSessionRevokedStatus, markSessionRevoked, requireRole } from "@/lib/api/routeHelpers";
 import { subscribeBusinessEvents } from "@/lib/db/realtimeHub";
 
 export const runtime = "nodejs";
@@ -47,7 +50,11 @@ export async function GET(request: Request) {
 
       const unsubscribe = subscribeBusinessEvents(businessId, (payload) => {
         if (payload.event === "session_revoked") {
-          if (payload.user_id === session.userId) send(payload);
+          if (payload.user_id === session.userId && (!session.sessionId || payload.session_id === session.sessionId)) {
+            if (session.sessionId) markSessionRevoked(session.sessionId);
+            send(payload);
+            cleanup();
+          }
           return;
         }
         if (canSelectOutlet(session)) {
@@ -60,12 +67,26 @@ export async function GET(request: Request) {
         send({ event: payload.event });
       });
 
-      const heartbeat = setInterval(() => {
-        if (closed) return;
+      // Reconnect with fresh cookies periodically. A lost LISTEN notification
+      // cannot keep a revoked or reassigned session subscribed indefinitely.
+      const lifetime = Math.min(SESSION_IDLE_TIMEOUT_MS, (session.expiresAtMs ?? Infinity) - Date.now());
+      const expiry = setTimeout(() => cleanup(), Math.max(0, lifetime));
+      let checking = false;
+      const heartbeat = setInterval(async () => {
+        if (closed || checking) return;
+        checking = true;
         try {
-          controller.enqueue(encoder.encode(": ping\n\n"));
+          if (process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW !== "true") {
+            if (session.sessionId && await checkSessionRevokedStatus(session.sessionId, session.userId) !== "active")
+              return cleanup();
+            const assigned = await withUserDbContext(session.userId, client => hasCurrentAssignment(client, session));
+            if (!assigned || !(await checkTenantAccessByBusinessId(businessId, true)).ok) return cleanup();
+          }
+          if (!closed) controller.enqueue(encoder.encode(": ping\n\n"));
         } catch {
           cleanup();
+        } finally {
+          checking = false;
         }
       }, 25_000);
 
@@ -73,6 +94,7 @@ export async function GET(request: Request) {
         if (closed) return;
         closed = true;
         request.signal.removeEventListener("abort", cleanup);
+        clearTimeout(expiry);
         clearInterval(heartbeat);
         unsubscribe();
         try {
@@ -90,7 +112,7 @@ export async function GET(request: Request) {
   return new Response(stream, {
     headers: {
       "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache, no-transform",
+      "Cache-Control": "private, no-store, no-transform",
       Connection: "keep-alive",
     },
   });
