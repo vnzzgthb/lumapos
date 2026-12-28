@@ -9,6 +9,7 @@
     "lint": "next lint",
     "test:integration": "node scripts/test-load.mjs --integration",
     "test:register": "node scripts/test-load.mjs --register",
+    "test:commerce": "node scripts/test-load.mjs --commerce",
     "test:load": "node scripts/test-load.mjs",
     "test": "node --test scripts/test-pos-math.mjs scripts/test-offline-scope.mjs scripts/test-licenses.mjs scripts/test-hardware.mjs"
   },
@@ -25,6 +26,7 @@
     "lucide-react": "^0.468.0",
     "next": "^15.1.3",
     "pg": "^8.13.1",
+    "qrcode.react": "4.2.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "recharts": "^2.15.0",

@@ -18,8 +18,9 @@ const env = {PATH:process.env.PATH, TZ:"Asia/Jakarta", LANG:"C"};
 const cli = (bin,args) => execFileSync(bin,args,{env,encoding:"utf8",timeout:60000});
 const standalone = ".next/standalone";
 const integration=process.argv[2]==="--integration";
+const commerce=process.argv[2]==="--commerce";
 const register=process.argv[2]==="--register";
-assert.equal(process.argv.length,integration || register ? 3 : 2,"Uji lokal tidak menerima alamat target.");
+assert.equal(process.argv.length,integration || register || commerce ? 3 : 2,"Uji lokal tidak menerima alamat target.");
 assert.notEqual(process.getuid?.(),0,"Jalankan sebagai pengguna biasa pada mesin uji.");
 assert.match(cli("initdb",["--version"]),/PostgreSQL\) 16\./);
 const files = integration ? [] : readdirSync(standalone);
@@ -78,6 +79,16 @@ async function start() {
     execFileSync(process.execPath,["scripts/test-outlet-scope.mjs"],{env:fixtureEnv,stdio:"inherit",timeout:180000});
     return;
   }
+  if(commerce) {
+    cfg.MIDTRANS_MODE="sandbox";
+    cfg.MIDTRANS_BUSINESS_ID=randomUUID();
+    cfg.MIDTRANS_OUTLET_ID=randomUUID();
+    cfg.MIDTRANS_MERCHANT_ID=secret();
+    cfg.MIDTRANS_SERVER_KEY="SB-"+secret();
+    cfg.TEST_STATUS_FILE=join(dir,"test-status");
+    writeFileSync(cfg.TEST_STATUS_FILE,"pending");
+    cfg.NODE_OPTIONS+=" --require ./scripts/mock-qris.cjs";
+  }
   cfg.PORT=String(await port());
   base=`http://${host}:${cfg.PORT}`;
   web=spawn(process.execPath,[standalone+"/server.js"],{env:cfg,stdio:"ignore"});
@@ -114,12 +125,12 @@ async function seed(){
     const email="owner"+i+"@owner.lumapos.local", pw=secret();
     const u=await id("INSERT INTO app_users(email,full_name,password_hash) VALUES ($1,'Pemilik Uji',crypt($2,gen_salt('bf')))",[email,pw]);
     await db.query("INSERT INTO platform_owner_whitelist(user_id,email,max_outlets,max_staff,expires_at) VALUES ($1,$2,2,8,now()+interval '30 days')",[u,email]);
-    const b=await id("INSERT INTO businesses(name,owner_user_id) VALUES ('Uji',$1)",[u]);
+    const b=await id("INSERT INTO businesses(name,owner_user_id,id) VALUES ('Uji',$1,$2)",[u,i===0&&commerce?cfg.MIDTRANS_BUSINESS_ID:randomUUID()]);
     const cookie=await request("/api/auth/login","",{identifier:email,secret:pw,loginKind:"owner"});
     owners.push({b,cookie,events:new Map()});
     for(let j=0;j<2;j++){
       const code="CB"+i+j;
-      const o=await id("INSERT INTO outlets(business_id,code,name) VALUES ($1,$2,$2)",[b,code]);
+      const o=await id("INSERT INTO outlets(business_id,code,name,id) VALUES ($1,$2,$2,$3)",[b,code,i+j===0&&commerce?cfg.MIDTRANS_OUTLET_ID:randomUUID()]);
       const drawer=await id("INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code) VALUES ($1,$2,'Laci','cash_drawer','1101')",[b,o]);
       const products=await db.query(`INSERT INTO products(business_id,sku,name,sell_price,track_inventory,outlet_overrides)
         SELECT $1, $2::text||'-'||n, $2::text||' Produk '||n,$3,true,jsonb_build_object('allowed_outlet_ids',jsonb_build_array($4::text))
@@ -313,7 +324,11 @@ async function registerTest() {
 
 try {
   await start();
-  if(register) await registerTest();
+  if(commerce) {
+    await seed();
+    const {testCommerce}=await import("./test-commerce.mjs");
+    await testCommerce({base,db,cfg,request,id,clerks,branches,payload,price,initial});
+  } else if(register) await registerTest();
   else if(!integration) await exercise();
 } finally {
   cancel();

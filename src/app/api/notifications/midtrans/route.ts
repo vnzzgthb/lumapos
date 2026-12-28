@@ -1,0 +1,37 @@
+import { NextResponse } from "next/server";
+import { dbQuery } from "@/lib/db/pool";
+import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
+import { gateway, reconcile, signed } from "@/lib/pos/gateway";
+import { readJson, isUuid } from "@/lib/api/routeHelpers";
+
+export async function POST(request: Request) {
+  const body = await readJson(request);
+  const invalid = () => NextResponse.json({ ok: false }, { status: 403 });
+  if (!body || !isUuid(body.order_id)) return invalid();
+  const config = gateway({
+    businessId: process.env.MIDTRANS_BUSINESS_ID ?? "",
+    outletId: process.env.MIDTRANS_OUTLET_ID ?? "",
+    userId: "",
+  });
+  if (!config || !signed(body, config)) return invalid();
+  try {
+    const {
+      rows: [saved],
+    } = await dbQuery("SELECT * FROM public.payment_scope($1)", [body.order_id]);
+    if (
+      !saved ||
+      saved.business_id !== process.env.MIDTRANS_BUSINESS_ID ||
+      saved.outlet_id !== process.env.MIDTRANS_OUTLET_ID ||
+      !(await checkTenantAccessByBusinessId(saved.business_id)).ok
+    )
+      return invalid();
+    const result = await reconcile(
+      { businessId: saved.business_id, outletId: saved.outlet_id, userId: saved.cashier_id },
+      body.order_id,
+    );
+    if (result && !("delayed" in result)) return NextResponse.json({ ok: true });
+  } catch {
+    /* Let the provider retry independently of the cashier's browser. */
+  }
+  return NextResponse.json({ ok: false }, { status: 503 });
+}

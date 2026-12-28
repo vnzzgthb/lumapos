@@ -70,6 +70,14 @@ END $identity$;
 GRANT EXECUTE ON FUNCTION public.platform_counts(uuid,uuid) TO lumapos_platform;
 DO $grant$
 BEGIN
+ IF to_regprocedure('public.channel_exchange(text,text,text,jsonb)') IS NOT NULL THEN
+   GRANT SELECT,INSERT,DELETE ON public.channel_links,public.period_closures TO lumapos_app;
+   GRANT SELECT,UPDATE ON public.channel_orders TO lumapos_app;
+   GRANT SELECT,INSERT,UPDATE ON public.payment_requests TO lumapos_app;
+   GRANT EXECUTE ON FUNCTION public.pos_catalog_json(uuid,uuid) TO lumapos_app;
+   GRANT EXECUTE ON FUNCTION public.payment_scope(uuid) TO lumapos_app;
+   GRANT EXECUTE ON FUNCTION public.channel_exchange(text,text,text,jsonb) TO lumapos_app;
+ END IF;
  IF to_regprocedure('public.post_stock_receipt(uuid,bigint,text,boolean)') IS NOT NULL THEN
    GRANT EXECUTE ON FUNCTION public.post_stock_receipt(uuid,bigint,text,boolean) TO lumapos_app;
    GRANT SELECT ON public.inventory_valued TO lumapos_app;

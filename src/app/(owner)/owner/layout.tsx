@@ -57,6 +57,7 @@ const OWNER_NAV_ITEMS = [
   { label: "Kas & Keuangan", href: "/owner/finance", icon: Wallet, title: "Keuangan & Multi-Kas", subtitle: "Rekening bank/QRIS, transfer kas, OPEX berulang, aset tetap, prive & AP." },
   { label: "Akuntansi", href: "/owner/accounting", icon: BookOpenCheck, title: "Akuntansi SAK EMKM", subtitle: "29 CoA, jurnal double-entry otomatis, Laba Rugi, Neraca, Arus Kas & PPh 0,5%." },
   { label: "Laporan (23)", href: "/owner/reports", icon: BarChart3, title: "Pusat 23 Laporan", subtitle: "Analisis lengkap penjualan, stok, anti-fraud, SAK EMKM & ekspor PDF/Excel." },
+  { label: "Bisnis & Kanal", href: "/owner/commerce", icon: Store, title: "Bisnis & Kanal", subtitle: "Prediksi stok, pelanggan, tutup buku bulanan, menu QR dan pesanan mitra." },
   { label: "CRM & Promo", href: "/owner/crm", icon: Users, title: "CRM RFM & Promo", subtitle: "Segmentasi pelanggan otomatis, poin loyalti, limit kasbon & kampanye voucher." },
   { label: "SDM & Cabang", href: "/owner/staff", icon: UserCheck, title: "SDM, Komisi & Cabang", subtitle: "Kelola akun login pegawai (Username + PIN), absensi shift, gaji/komisi, struk & QRIS." },
   { label: "Security Hub", href: "/owner/security", icon: ShieldCheck, title: "Security & Anti-Fraud", subtitle: "Remote approval, active devices kill switch, immutable audit trail & cart audit." },
@@ -68,6 +69,7 @@ const simplePages: Record<string, [string, string]> = {
   "/owner/inventory": ["Stok", "Lihat sisa barang dan cocokkan dengan hitungan fisik."],
   "/owner/finance": ["Uang masuk & keluar", "Catat biaya, modal dan perpindahan uang."],
   "/owner/reports": ["Laporan", "Lihat keuntungan dan penjualan sesuai periode."],
+  "/owner/commerce": ["Saran & pesanan", "Pantau kebutuhan stok, pelanggan dan pesanan dari menu QR."],
   "/owner/staff": ["Pegawai & cabang", "Atur akun kasir, shift dan pembayaran cabang."],
   "/owner/security": ["Keamanan", "Periksa permintaan persetujuan dan perangkat yang masuk."],
 };

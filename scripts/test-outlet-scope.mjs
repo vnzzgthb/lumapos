@@ -177,6 +177,10 @@ try {
   const catalog=await scalar(clerk,"SELECT get_pos_catalog($1,$2) r",[b,a]);
   assert.deepEqual(catalog.map(row=>row.id),[p]);
   assert.equal(catalog[0].qty_on_hand,4);
+  const posCatalog="SELECT pos_catalog_json($1,$2) r";
+  assert.deepEqual(await scalar(clerk,posCatalog,[b,a]),catalog.map(row=>({...row,uom_conversions:[]})));
+  await assert.rejects(scalar(clerk,posCatalog,[b,z]),/Cabang tidak tersedia/);
+  check("katalog POS setara, cabang lain ditolak");
   assert.deepEqual(await query(warehouse,"SELECT id FROM purchase_orders"),[{id:docB}]);
   const received=await scalar(warehouse,"SELECT receive_purchase_order($1,0,NULL) r",[docB]);
   assert.equal(received.financial_account_id,drawB);
