@@ -138,10 +138,17 @@ export async function testCommerce({ base, db, cfg, request, id, clerks, branche
   );
   const sale = {
     ...payload(clerk),
-    payments: [{ method: "qris", amount: price, financial_account_id: account }],
+    payments: [{ method: "qris", amount: price, financial_account_id: account,
+      qris_mdr: { ratePct: 0.7, freeThrough: 0, manual: true } }],
   };
   const charge = { action: "charge", payload: sale };
+  const authorize = allowPosQrisMdr => request("/api/owner/finance", owner.cookie, {
+    action: "update_account_mdr", accountId: account, mdrRatePct: 0, mdrMinAmount: 0, allowPosQrisMdr,
+  });
+  await gateway(charge, 400);
+  await authorize(true);
   const first = (await gateway(charge)).payment;
+  await authorize(false); // An issued charge keeps its previously authorized fee.
   assert.equal(first.state, "pending");
   assert(first.image);
   assert.equal((await gateway(charge)).payment.id, first.id);
@@ -168,6 +175,10 @@ export async function testCommerce({ base, db, cfg, request, id, clerks, branche
   assert(paid.invoice);
   assert.equal(await count(), 3);
   assert.equal(await stock(), initial - 4);
+  const fees = await db.query(`SELECT mdr_fee_amount::float8 AS fee,net_settlement_amount::float8 AS net
+    FROM order_payments WHERE financial_account_id=$1`,[account]);
+  assert.deepEqual(fees.rows,[{fee:35,net:4965}]);
+  await authorize(true);
   const second = (await gateway({ ...charge, payload: { ...sale, idempotency_key: randomUUID() } })).payment;
   writeFileSync(cfg.TEST_STATUS_FILE, "expire");
   assert.equal((await gateway({ id: second.id })).payment.state, "failed");

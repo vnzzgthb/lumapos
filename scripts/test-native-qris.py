@@ -85,6 +85,7 @@ with sync_playwright() as pw:
         amount = owner.get_by_placeholder('Contoh 38000')
         amount.fill('38000')
         check_code(owner, 'Pratinjau QRIS nominal', 38000)
+        owner.get_by_text(re.compile(r"^Rp\s*37[.]734$")).first.wait_for()
         owner.context.set_offline(True)
         for invalid in ['0','-1','1.5','1e3','10000001']:
             amount.fill(invalid)
@@ -102,6 +103,17 @@ with sync_playwright() as pw:
         assert branch['payload'] is None
         print('OK Baca gambar seluler, nominal Rp1–Rp10 juta offline, hasil identik dengan decoder terpisah', flush=True)
 
+        finance = owner.context.new_page()
+        finance.set_default_timeout(13000)
+        finance.goto(base+'/owner/finance', wait_until='domcontentloaded')
+        finance.get_by_role("button", name=re.compile(r"^(Rekening & pencairan QRIS|Multi-Kas & Transfer)$")).click()
+        finance.get_by_role("button", name=re.compile(r"^MDR 0[.]7%")).first.click()
+        permission = finance.get_by_label("Izinkan kasir mengatur MDR per transaksi")
+        assert not permission.is_checked()
+        permission.check()
+        btn(finance, "Simpan Aturan MDR").click()
+        permission.wait_for(state="detached")
+
         cashier.goto(base+'/pos', wait_until='domcontentloaded')
         item = cashier.get_by_text('CB00 Produk 1', exact=True).first
         item.wait_for()
@@ -113,9 +125,19 @@ with sync_playwright() as pw:
         item.click()
         cashier.keyboard.press('F8')
         cashier.get_by_role('button', name=re.compile('^QRIS')).first.click()
+        rate = cashier.get_by_label("Tarif MDR QRIS (%)")
+        assert rate.input_value() == "0.7"
+        rate.fill("0,5")
+        cashier.get_by_text(re.compile(r"^Rp\s*4[.]975$")).first.wait_for()
+        btn(cashier,"Ikuti rekening").click()
+        assert rate.input_value() == "0.7"
+        btn(cashier,"1%").click()
+        cashier.get_by_label("Bebas MDR sampai (Rp)").fill("2500")
+        cashier.get_by_text(re.compile(r"^Rp\s*4[.]950$")).first.wait_for()
         check_code(cashier,'QRIS nominal kasir',5000)
         check_code(screen,'QRIS nominal pelanggan',5000)
         btn(cashier,'Nonaktif').click()
+        cashier.get_by_text("MDR toko (bebas)", exact=True).wait_for()
         check_code(cashier,'QRIS nominal kasir',2500)
         check_code(screen,'QRIS nominal pelanggan',2500)
         btn(cashier,'Aktif').click()
@@ -133,6 +155,15 @@ with sync_playwright() as pw:
         btn(cashier,'Transaksi Baru').wait_for()
         screen.get_by_text('Transaksi tercatat',exact=True).wait_for()
         assert not screen.locator('svg').count()
+        finance.get_by_text(re.compile(r"QRIS belum cair · Rp\s*4[.]950$")).wait_for()
+        finance.get_by_label("Dari Akun", exact=True).select_option(value=v["account"])
+        finance.get_by_label("Ke Akun Tujuan", exact=True).select_option(value=v["bank"])
+        finance.get_by_role("button", name=re.compile("^Pakai saldo bersih")).click()
+        assert finance.get_by_label("Nominal Transfer (Rp)").input_value() == "4950"
+        btn(finance, "Catat transfer").click()
+        finance.get_by_text(re.compile(r"QRIS belum cair · Rp\s*0$")).wait_for()
+        finance.close()
+        print("OK Saldo QRIS otomatis diperbarui, penerimaan bersih dicairkan ke bank")
         btn(owner,'Nonaktifkan QRIS nominal').click()
         owner.get_by_text('QRIS nominal dinonaktifkan.',exact=False).wait_for()
         assert owner.request.get(endpoint+'?outletId='+v['outlet']).json()['data']['payload'] is None

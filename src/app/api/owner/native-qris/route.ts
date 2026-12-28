@@ -26,7 +26,7 @@ export async function GET(request: Request) {
         args,
       );
       const { rows: accounts } = await c.query(
-        `SELECT id,name FROM public.financial_accounts WHERE business_id=$1 AND outlet_id=$2
+        `SELECT id,name,mdr_rate_pct,mdr_min_amount FROM public.financial_accounts WHERE business_id=$1 AND outlet_id=$2
          AND account_type='qris_settlement' AND coa_code='1104' AND is_active ORDER BY name`,
         args,
       );

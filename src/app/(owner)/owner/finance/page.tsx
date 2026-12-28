@@ -29,7 +29,7 @@ import {
 } from "@/stores/useFinanceStore";
 import { lumaposApi } from "@/lib/api/client";
 import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
-import { formatIDR } from "@/lib/utils";
+import { formatIDR, formatSettlementIDR } from "@/lib/utils";
 import {
   bentoCardVariants,
   bentoContainerVariants,
@@ -56,6 +56,7 @@ interface LiveFinanceResponse {
     account_number?: string | null;
     bank_or_provider?: string | null;
     mdr_rate_pct?: string | number;
+    allow_pos_qris_mdr?: boolean;
     mdr_min_amount?: string | number | null;
     current_balance: string | number;
   }[];
@@ -97,7 +98,7 @@ interface LiveFinanceResponse {
   }[];
 }
 
-type AccountWithOutlet = FinancialAccount & { outletId?: string | null; outletName?: string | null };
+type AccountWithOutlet = FinancialAccount & { allowPosQrisMdr?: boolean; outletId?: string | null; outletName?: string | null };
 type ExpenseWithKind = Omit<ExpenseRecord, "entryKind"> & {
   entryKind: "opex" | "prive" | "capital_injection" | "other_income";
 };
@@ -152,6 +153,7 @@ export default function OwnerFinancePage() {
           ? "Rekening Bank"
           : "Settlement E-Wallet"),
       mdrRatePct: Number(r.mdr_rate_pct ?? 0),
+      allowPosQrisMdr: r.allow_pos_qris_mdr,
       mdrMinAmount: Number(r.mdr_min_amount ?? 0),
       currentBalance: Number(r.current_balance ?? 0),
     }));
@@ -240,6 +242,7 @@ export default function OwnerFinancePage() {
     id: string;
     name: string;
     mdrRatePct: number;
+    allowPosQrisMdr?: boolean;
     mdrMinAmount: number;
   } | null>(null);
 
@@ -275,9 +278,12 @@ export default function OwnerFinancePage() {
     ? expAccId
     : accounts.length > 1 ? "" : accounts[0]?.id ?? "";
 
+  const fromQris = accounts.find(a => a.id === activeFromAccId && a.accountType === "qris_settlement");
+  const pendingQris = accounts.filter(a => a.accountType === "qris_settlement")
+    .reduce((sum, a) => sum.plus(a.currentBalance), new Decimal(0)).toNumber();
   const totalLiquidCash = useMemo(
     () =>
-      accounts
+      accounts.filter(a => ["1101", "1102", "1103"].includes(a.coaCode))
         .reduce((s, a) => s.plus(a.currentBalance), new Decimal(0))
         .toNumber(),
     [accounts]
@@ -309,6 +315,7 @@ export default function OwnerFinancePage() {
       queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
       queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
       queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
+      queryClient.invalidateQueries({ queryKey: ["owner-native-qris"] }),
     ]);
   };
 
@@ -322,7 +329,7 @@ export default function OwnerFinancePage() {
       setTransferAmt(0);
       demoStore.transferBetweenAccounts(activeFromAccId, activeToAccId, transferAmt, transferNote);
       setFeedback(
-        `Transfer ${formatIDR(transferAmt)} berhasil diproses dan jurnal pemindahan kas otomatis tercatat di Akuntansi.`
+        `Transfer ${formatSettlementIDR(transferAmt)} berhasil diproses dan jurnal pemindahan kas otomatis tercatat di Akuntansi.`
       );
       return;
     }
@@ -338,7 +345,7 @@ export default function OwnerFinancePage() {
       setTransferAmt(0);
       await invalidateFinance();
       setFeedback(
-        `Transfer ${formatIDR(transferAmt)} berhasil dicatat. Saldo kedua rekening sudah diperbarui.`
+        `Transfer ${formatSettlementIDR(transferAmt)} berhasil dicatat. Saldo kedua rekening sudah diperbarui.`
       );
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -446,6 +453,7 @@ export default function OwnerFinancePage() {
       await lumaposApi.mutateOwnerFinance({
         action: "update_account_mdr",
         accountId: mdrEditTarget.id,
+        allowPosQrisMdr: mdrEditTarget.allowPosQrisMdr,
         mdrRatePct: Math.max(0, mdrEditTarget.mdrRatePct),
         mdrMinAmount: Math.max(0, mdrEditTarget.mdrMinAmount),
       });
@@ -595,9 +603,12 @@ export default function OwnerFinancePage() {
               <Wallet className="h-5 w-5" strokeWidth={1.75} />
             </span>
             <div>
-              <p className="text-xs text-ink-secondary">Saldo kas, bank dan QRIS</p>
+              <p className="text-xs text-ink-secondary">Saldo kas dan bank</p>
               <p className="mt-0.5 text-lg font-bold text-ink-primary tabular-nums">
-                {formatIDR(totalLiquidCash)}
+                {formatSettlementIDR(totalLiquidCash)}
+              </p>
+              <p className="text-xs text-ink-secondary tabular-nums">
+                QRIS belum cair · {formatSettlementIDR(pendingQris)}
               </p>
             </div>
           </div>
@@ -712,6 +723,8 @@ export default function OwnerFinancePage() {
                             setMdrEditTarget({
                               id: acc.id,
                               name: acc.name,
+                              allowPosQrisMdr: me?.role === "owner" && acc.accountType === "qris_settlement"
+                                ? !!acc.allowPosQrisMdr : undefined,
                               mdrRatePct: acc.mdrRatePct ?? 0,
                               mdrMinAmount:
                                 (acc as { mdrMinAmount?: number }).mdrMinAmount ?? 0,
@@ -738,7 +751,7 @@ export default function OwnerFinancePage() {
                 <div className="mt-4">
                   <p className="font-mono text-[11px] opacity-85">{acc.accountNumber}</p>
                   <p className="mt-1 text-xl font-bold tabular-nums">
-                    {formatIDR(acc.currentBalance)}
+                    {formatSettlementIDR(acc.currentBalance)}
                   </p>
                 </div>
               </motion.div>
@@ -775,12 +788,12 @@ export default function OwnerFinancePage() {
               <label htmlFor="activeFromAccId" className="mb-1 block text-xs font-semibold text-ink-secondary">Dari Akun</label>
               <select id="activeFromAccId"
                 value={activeFromAccId}
-                onChange={(e) => setFromAccId(e.target.value)}
+                onChange={(e) => { setFromAccId(e.target.value); setTransferAmt(0); }}
                 className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-xs font-medium"
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name}{a.outletName && " · " + a.outletName} ({formatIDR(a.currentBalance)})
+                    {a.name}{a.outletName && " · " + a.outletName} ({formatSettlementIDR(a.currentBalance)})
                   </option>
                 ))}
               </select>
@@ -795,7 +808,7 @@ export default function OwnerFinancePage() {
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name}{a.outletName && " · " + a.outletName} ({formatIDR(a.currentBalance)})
+                    {a.name}{a.outletName && " · " + a.outletName} ({formatSettlementIDR(a.currentBalance)})
                   </option>
                 ))}
               </select>
@@ -805,12 +818,24 @@ export default function OwnerFinancePage() {
               <label htmlFor="transferAmt" className="mb-1 block text-xs font-semibold text-ink-secondary">Nominal Transfer (Rp)</label>
               <input id="transferAmt"
                 type="number"
-                min={1000}
+                min={fromQris ? 0.01 : 1000}
+                step={fromQris ? 0.01 : 1}
+                max={fromQris?.currentBalance}
                 required
                 value={transferAmt || ""}
                 onChange={(e) => setTransferAmt(Number(e.target.value))}
                 className="h-11 w-full rounded-control border border-pastel-lavender bg-white px-3.5 text-sm font-bold tabular-nums"
               />
+              {fromQris && (
+                <div className="mt-2 text-xs text-ink-secondary">
+                  Catat sesuai mutasi bank. MDR sudah dipotong saat penjualan.
+                  <button type="button" disabled={fromQris.currentBalance <= 0}
+                    onClick={() => setTransferAmt(fromQris.currentBalance)}
+                    className="block py-2 font-semibold text-accent-violet tabular-nums disabled:opacity-50">
+                    Pakai saldo bersih · {formatSettlementIDR(fromQris.currentBalance)}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div>
@@ -1241,7 +1266,7 @@ export default function OwnerFinancePage() {
                     </label>
                     <input
                       type="number"
-                      step="0.05"
+                      step="0.01"
                       min={0}
                       max={50}
                       value={newAccMdrPct}
@@ -1256,7 +1281,7 @@ export default function OwnerFinancePage() {
                     <input
                       type="number"
                       min={0}
-                      step={50000}
+                      step={1}
                       value={newAccMdrMin}
                       onChange={(e) => setNewAccMdrMin(Math.max(0, Number(e.target.value) || 0))}
                       placeholder="500000"
@@ -1308,13 +1333,13 @@ export default function OwnerFinancePage() {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="glass-app-shell w-full max-w-sm space-y-3.5 p-6"
+              className="glass-app-shell max-h-[90dvh] w-full max-w-sm space-y-3.5 overflow-y-auto p-6"
             >
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-bold text-ink-primary">Atur MDR: {mdrEditTarget.name}</h3>
                   <p className="text-[11px] text-ink-secondary">
-                    Transaksi &le; batas gratis dikenakan 0%; di atas batas kena MDR %.
+                    MDR dihitung dari seluruh nominal metode ini jika melewati batas gratis.
                   </p>
                 </div>
                 <button
@@ -1335,12 +1360,12 @@ export default function OwnerFinancePage() {
               )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                  <label htmlFor="mdrRate" className="mb-1 block text-xs font-semibold text-ink-secondary">
                     Tarif MDR (%)
                   </label>
-                  <input
+                  <input id="mdrRate"
                     type="number"
-                    step="0.05"
+                    step="0.01"
                     min={0}
                     max={50}
                     value={mdrEditTarget.mdrRatePct}
@@ -1354,13 +1379,13 @@ export default function OwnerFinancePage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink-secondary">
+                  <label htmlFor="mdrLimit" className="mb-1 block text-xs font-semibold text-ink-secondary">
                     Gratis MDR s/d (Rp)
                   </label>
-                  <input
+                  <input id="mdrLimit"
                     type="number"
                     min={0}
-                    step={50000}
+                    step={1}
                     value={mdrEditTarget.mdrMinAmount}
                     onChange={(e) =>
                       setMdrEditTarget({
@@ -1372,6 +1397,13 @@ export default function OwnerFinancePage() {
                   />
                 </div>
               </div>
+              {mdrEditTarget.allowPosQrisMdr !== undefined && (
+                <label className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
+                  <input type="checkbox" checked={mdrEditTarget.allowPosQrisMdr}
+                    onChange={(e) => setMdrEditTarget({ ...mdrEditTarget, allowPosQrisMdr: e.target.checked })} />
+                  Izinkan kasir mengatur MDR per transaksi
+                </label>
+              )}
               <p className="rounded-xl bg-pastel-lilac/40 px-3 py-2 text-[11px] text-ink-secondary">
                 Contoh QRIS UMI: isi <strong>0.3%</strong> dan Gratis s/d <strong>Rp 500.000</strong>.
                 Transaksi &le; Rp 500.000 otomatis 0% MDR, transaksi &gt; Rp 500.000 otomatis kena 0.3%.
@@ -1437,7 +1469,7 @@ export default function OwnerFinancePage() {
                     <option value="">Pilih rekening pembayaran</option>
                     {accounts.filter(a => a.outletId).map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.outletName || "Cabang"}) — {formatIDR(acc.currentBalance)}
+                        {acc.name} ({acc.outletName || "Cabang"}) — {formatSettlementIDR(acc.currentBalance)}
                       </option>
                     ))}
                   </select>

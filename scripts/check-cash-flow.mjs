@@ -1,4 +1,5 @@
 // Called only by test-outlet-scope.mjs, using a separate synthetic business.
+import Decimal from "decimal.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
@@ -19,15 +20,16 @@ export async function checkCashFlow({query,scalar,withUserDbContext,owner,b,o,dr
     [b,o,order.order_id,owner,{stock_disposition:stock}]);
   const approve = id=>value("SELECT approve_void_refund($1,'approved') r",[id]);
   const flow = async (incoming,outgoing) => {
+    const net=new Decimal(incoming).minus(outgoing).toNumber();
     const dash=await value("SELECT get_owner_dashboard_overview($1,$2,current_date,current_date) r",[b,o]);
-    assert.equal(dash.kpis.net_cash_flow,incoming-outgoing);
+    assert.equal(dash.kpis.net_cash_flow,net);
     assert.equal(dash.cash_flow_bars[0].inflow,incoming);
     assert.equal(dash.cash_flow_bars[0].outflow,outgoing);
     const stmt=await value("SELECT get_financial_statements($1,current_date,current_date,$2) r",[b,o]);
     assert.equal(stmt.cash_flow.operating_in,incoming);
     assert.equal(stmt.cash_flow.operating_out,outgoing);
-    assert.equal(statements(stmt).cashFlow.netChange,incoming-outgoing);
-    assert.equal(dash.kpis.total_balance,incoming-outgoing);
+    assert.equal(statements(stmt).cashFlow.netChange,net);
+    assert.equal(dash.kpis.total_balance,net);
   };
   await assert.rejects(checkout(payload({payments:[{method:"voucher",amount:100000}]})),{code:"P0001"});
   const debt=await checkout(payload({customer_id:customer,payments:[{method:"kasbon",amount:100000}]}));
@@ -73,6 +75,36 @@ export async function checkCashFlow({query,scalar,withUserDbContext,owner,b,o,dr
   await flow(90000,92000);
   check("QRIS tanpa rekening atau ke bank langsung ditolak atomik");
   const settlement=await insert("INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code,mdr_rate_pct) VALUES($1,$2,'QR','qris_settlement','1104',1)",[b,o]);
+  const qrLeg = (amount,ratePct,freeThrough=0,manual=true) => ({
+    method:"qris",amount,financial_account_id:settlement,qris_mdr:{ratePct,freeThrough,manual},
+  });
+  const qrSale = leg => checkout(payload({payments:[leg]}));
+  const pending = () => value("SELECT current_balance::float8 r FROM financial_accounts WHERE id=$1",[settlement]);
+  for (const rate of [-1,51,0.701]) await assert.rejects(qrSale(qrLeg(100000,rate)),/tidak valid/);
+  await assert.rejects(qrSale(qrLeg(100000,0.7,0,false)),/rekening berubah/);
+  await assert.rejects(qrSale({...qrLeg(100000,1),surcharge_pct:1}),{code:"P0001"});
+  await assert.rejects(qrSale({method:"qris",amount:101000,financial_account_id:settlement,surcharge_pct:1}),/tagihan pelanggan/);
+  const automatic=await qrSale(qrLeg(100000,1,0,false));
+  assert.equal(await pending(),99000);
+  await approve(await request(automatic));
+  assert.equal(await pending(),0);
+  for (const [amount,limit,fee] of [[100000,100000,0],[100000,99999,700]]) {
+    const tx=payload({payments:[qrLeg(amount,0.7,limit)]});
+    const receipt=await checkout(tx);
+    assert.equal((await checkout(tx)).order_id,receipt.order_id);
+    assert.equal(await pending(),amount-fee);
+    assert.equal(await value("SELECT total_mdr_fee::float8 r FROM order_financial_metrics WHERE order_id=$1",[receipt.order_id]),fee);
+    const posted=code=>value(`SELECT coalesce(sum(l.debit),0)::float8 r FROM journal_lines l
+      JOIN journal_entries j ON j.id=l.journal_entry_id
+      WHERE j.reference_type='pos_order' AND j.reference_id=$1 AND l.account_code=$2`,[receipt.order_id,code]);
+    assert.equal(await posted("6105"),fee);
+    assert.equal(await posted("1104"),amount-fee);
+    await flow(90000,92000);
+    await approve(await request(receipt));
+    assert.equal(await pending(),0);
+    await flow(90000,92000);
+  }
+  check("MDR QRIS, ambang inklusif, idempotensi dan void");
   await checkout(payload({payments:[{method:"qris",amount:100000,financial_account_id:settlement}]}));
   await flow(90000,92000);
   await postFinance({action:"transfer",fromAccountId:settlement,toAccountId:bank,amount:99000});
@@ -160,6 +192,18 @@ export async function checkCashFlow({query,scalar,withUserDbContext,owner,b,o,dr
   assert.deepEqual(statements(prior).cashFlow,{operatingIn:0,operatingOut:0,netOperating:0,
     netInvesting:-3500,netFinancing:20000,netChange:16500});
   check("batas periode, investasi, modal dan konsolidasi antar cabang");
+  await checkout(payload({payments:[
+    {method:"cash",amount:66667,financial_account_id:drawer},qrLeg(33333,0.7,30000),
+  ]}));
+  assert.equal(await pending(),33099.67);
+  await flow(755667,592000);
+  const payout={action:"transfer",fromAccountId:settlement,toAccountId:bank,amount:33099.67};
+  await postFinance(payout);
+  assert.equal(await pending(),0);
+  await flow(788766.67,592000);
+  await assert.rejects(postFinance(payout),{code:"P0001",message:/melebihi saldo QRIS/});
+  await flow(788766.67,592000);
+  check("MDR hanya pada bagian QRIS, pencairan bersih sekali ke bank dan penolakan saldo kurang");
   const sale=await checkout(payload({items:[{product_id:ingredient,variant_id:variant,qty:1}]}));
   return sale.order_id;
 }

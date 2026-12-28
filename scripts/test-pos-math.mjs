@@ -430,7 +430,7 @@ test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PD
   // D12: Superadmin modal error visibility
   assert.equal(superadminPage.includes("tenantsQuery.isError"), true, "Superadmin wajib tampilkan banner error bila query gagal");
 
-  // Opsi 2: Biaya Admin / MDR QRIS manual dibebankan ke pelanggan (SQL + UI + Struk)
+  // Biaya admin pada nota lama tetap tersedia. MDR QRIS baru hanya mengurangi settlement.
   const sql01 = fs.readFileSync(path.join(root, "db/init/01-lumapos-schema.sql"), "utf8");
   const sql03 = fs.readFileSync(path.join(root, "db/init/03-audit-phase1-rpc-hardening.sql"), "utf8");
   const posPage = fs.readFileSync(path.join(root, "src/app/(pos)/pos/page.tsx"), "utf8");
@@ -440,11 +440,13 @@ test("Tahap 5: Backup restore, Finance/Accounting CoA & WIB, Ekspor Excel/CSV/PD
   assert.equal(sql01.includes("payment_surcharge_amount"), true, "01-schema wajib menyimpan payment_surcharge_amount");
   assert.equal(sql03.includes("payment_surcharge_amount"), true, "03-migration wajib menambah payment_surcharge_amount");
   assert.equal(sql03.includes("Biaya Admin / MDR QRIS / EDC Pelanggan"), true, "Jurnal CoA 4201 biaya admin QRIS/EDC wajib tercatat seimbang");
-  assert.equal(posPage.includes("manualQrisMdrPct"), true, "Modal bayar POS wajib memiliki input manual persentase MDR QRIS");
+  assert.equal(posPage.includes("Tarif MDR QRIS (%)"), true, "Modal bayar POS wajib memiliki input manual persentase MDR QRIS");
   assert.equal(btEscPos.includes("Biaya Admin QRIS"), true, "Struk WA/Bluetooth wajib mencetak Biaya Admin QRIS");
   assert.equal(receiptPage.includes("Biaya Admin QRIS"), true, "Struk digital publik wajib menampilkan Biaya Admin QRIS");
 
-  // Custom MDR EDC memakai jalur surcharge yang sama dengan QRIS
+  assert.ok(posPage.includes("leg.qris_mdr = qrisPolicy"));
+  assert.ok(!posPage.includes("activeQrisSurchargePct"));
+  // Biaya admin EDC tetap memakai jalur surcharge.
   assert.equal(posPage.includes("manualEdcMdrPct"), true, "Modal bayar POS wajib memiliki input manual persentase MDR EDC");
   assert.equal(posPage.includes("activeEdcSurchargePct"), true, "Biaya admin EDC wajib dihitung dari persentase aktif");
   assert.equal(posPage.includes("leg.surcharge_pct = surchargePct"), true, "Leg EDC wajib mengirim surcharge_pct ke RPC checkout");
@@ -474,19 +476,19 @@ test("Custom MDR QRIS + EDC: pembulatan, batas persentase, split payment, dan ju
 
   const qrisBase = 40000;
   const edcBase = 60000;
-  const qrisSurcharge = surcharge(qrisBase, normalizePct(1));
+  const qrisSurcharge = 0;
   const edcSurcharge = surcharge(edcBase, normalizePct(2.5));
-  assert.equal(qrisSurcharge, 400);
   assert.equal(edcSurcharge, 1500);
 
   const totalSurcharge = new Decimal(qrisSurcharge).plus(edcSurcharge).toNumber();
   const totalDue = new Decimal(qrisBase + edcBase).plus(totalSurcharge).toNumber();
-  assert.equal(totalSurcharge, 1900);
-  assert.equal(totalDue, 101900);
+  assert.equal(totalSurcharge, 1500);
+  assert.equal(totalDue, 101500);
   assert.equal(qrisBase + qrisSurcharge + edcBase + edcSurcharge, totalDue);
 
   // Provider MDR dihitung dari nominal yang benar-benar dibayar pelanggan (termasuk surcharge).
   const qrisFee = calculateMdrFee(qrisBase + qrisSurcharge, 0.7, 0);
+  assert.equal(qrisFee, 280);
   const edcFee = calculateMdrFee(edcBase + edcSurcharge, 2, 0);
   const cashIn = new Decimal(totalDue).minus(qrisFee).minus(edcFee).toNumber();
   const debits = new Decimal(cashIn).plus(qrisFee).plus(edcFee).toNumber();

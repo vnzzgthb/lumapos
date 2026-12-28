@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { liveQuery } from "dexie";
 import Decimal from "decimal.js";
+import { computeMdrPreview } from "@/lib/pos/mdr";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -45,7 +46,7 @@ import { lumaposApi } from "@/lib/api/client";
 import { DynamicPayment, useDynamicPayment } from "@/components/pos/DynamicPayment";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { useOwnerFilterStore } from "@/hooks/useOwnerLiveData";
-import { formatIDR } from "@/lib/utils";
+import { formatIDR, formatSettlementIDR } from "@/lib/utils";
 import { MOTION_SPRINGS, SILKY_EASE, modalVariants } from "@/lib/motion/presets";
 import { useActiveRail } from "@/components/motion/ScrollControls";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
@@ -141,9 +142,9 @@ function buildSmartCashPresets(netAmount: number): number[] {
     .slice(0, 4);
 }
 
-function normalizeSurchargePct(value: number): number {
+function normalizeRatePct(value: number, limit = 25): number {
   if (!Number.isFinite(value)) return 0;
-  return new Decimal(Math.min(25, Math.max(0, value)))
+  return new Decimal(Math.min(limit, Math.max(0, value)))
     .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
     .toNumber();
 }
@@ -156,19 +157,23 @@ function computeSurchargeAmount(baseAmount: number, pct: number): number {
     .toNumber();
 }
 
-function buildMdrPresetRates(accountRate: number): number[] {
+function buildMdrPresetRates(accountRate: number, limit = 25): number[] {
   const presets = [0, 0.3, 0.7, 1];
-  const rate = normalizeSurchargePct(accountRate);
+  const rate = normalizeRatePct(accountRate, limit);
   if (rate > 0 && !presets.includes(rate)) presets.push(rate);
   return presets.sort((a, b) => a - b);
 }
 
-function MdrSurchargeField({
+function MdrRateField({
+  id = "edc-rate",
+  limit,
   label,
   value,
   presets,
   onChange,
 }: {
+  id?: string;
+  limit?: number;
   label: string;
   value: number;
   presets: number[];
@@ -177,12 +182,13 @@ function MdrSurchargeField({
   return (
     <div className="mb-3 rounded-xl border border-pastel-lavender/70 bg-white px-3 py-2.5 text-left">
       <div className="flex items-center justify-between gap-2">
-        <label className="text-[11px] font-bold text-ink-primary">{label}</label>
+        <label htmlFor={id} className="text-[11px] font-bold text-ink-primary">{label}</label>
         <div className="flex items-center gap-1">
           <NumericInput
+            id={id}
             allowDecimal
             value={value}
-            onChange={(v) => onChange(normalizeSurchargePct(v))}
+            onChange={(v) => onChange(normalizeRatePct(v, limit))}
             placeholder="0"
             className="h-8 w-20 rounded-lg border border-pastel-lavender bg-white px-2 text-right text-xs font-bold text-ink-primary tabular-nums focus:border-accent-violet focus:outline-none"
           />
@@ -196,6 +202,7 @@ function MdrSurchargeField({
             <button
               key={`mdr-preset-${rate}`}
               type="button"
+              aria-pressed={selected}
               onClick={() => onChange(rate)}
               className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold tabular-nums transition ${
                 selected
@@ -263,8 +270,9 @@ export default function PosCashierPage() {
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [splitMethod2, setSplitMethod2] = useState<"cash" | "qris" | "bank_transfer">("qris");
   const [splitAmount1, setSplitAmount1] = useState<number>(0);
-  const [manualQrisMdrPct, setManualQrisMdrPct] = useState<number>(0);
-  const [qrisMdrTouched, setQrisMdrTouched] = useState<boolean>(false);
+  const [qrisOverride, setQrisOverride] = useState<{
+    accountId: string; ratePct: number; freeThrough: number;
+  } | null>(null);
   const [manualEdcMdrPct, setManualEdcMdrPct] = useState<number>(0);
   const [edcMdrTouched, setEdcMdrTouched] = useState<boolean>(false);
   const [cashTendered, setCashTendered] = useState<number>(0);
@@ -1118,6 +1126,7 @@ export default function PosCashierPage() {
     setSplitAmount1(0);
     setCashTendered(totals.netAmount);
     setPreferGateway(false);
+    setQrisOverride(null);
     setPayModalOpen(true);
   }, [items.length, totals.netAmount]);
 
@@ -1189,20 +1198,11 @@ export default function PosCashierPage() {
   const bankMdrMin = Number(bankAccount?.mdr_min_amount ?? 0);
   const qrisButtonLabel = "QRIS";
 
-  const computeMdrPreview = (amount: number, ratePct: number, minAmount: number) => {
-    const amt = new Decimal(Math.max(0, amount));
-    if (ratePct <= 0 || amt.lte(minAmount)) {
-      return { fee: 0, netSettle: amt.toNumber(), isFreeByThreshold: ratePct > 0 && amt.lte(minAmount) };
-    }
-    const fee = amt.times(new Decimal(ratePct).div(100)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-    return { fee: fee.toNumber(), netSettle: amt.minus(fee).toNumber(), isFreeByThreshold: false };
-  };
-
   const qrisBaseAmount = splitEnabled
     ? payMethod === "qris"
       ? splitAmount1
       : splitMethod2 === "qris"
-      ? Math.max(0, totals.netAmount - splitAmount1)
+      ? Decimal.max(0, new Decimal(totals.netAmount).minus(splitAmount1)).toNumber()
       : 0
     : payMethod === "qris"
     ? totals.netAmount
@@ -1211,36 +1211,37 @@ export default function PosCashierPage() {
     ? payMethod === "bank_transfer"
       ? splitAmount1
       : splitMethod2 === "bank_transfer"
-      ? Math.max(0, totals.netAmount - splitAmount1)
+      ? Decimal.max(0, new Decimal(totals.netAmount).minus(splitAmount1)).toNumber()
       : 0
     : payMethod === "bank_transfer"
     ? totals.netAmount
     : 0;
 
-  // Biaya Admin / MDR QRIS & EDC manual dibebankan ke pelanggan (default mengikuti aturan rekening)
-  const defaultQrisSurchargePct =
-    qrisMdrRate > 0 && qrisBaseAmount > qrisMdrMin ? qrisMdrRate : 0;
+  // MDR reduces merchant proceeds only. The QR always carries the QRIS portion of the bill.
+  const canEditQris = !!qrisAccount && (me?.role === "owner" || qrisAccount.allow_pos_qris_mdr === true);
+  const draft = canEditQris && qrisOverride?.accountId === qrisAccount.id ? qrisOverride : null;
+  const qrisPolicy = {
+    manual: !!draft,
+    ratePct: draft?.ratePct ?? qrisMdrRate,
+    freeThrough: draft?.freeThrough ?? qrisMdrMin,
+  };
+  function editQrisRate(ratePct: number, freeThrough: number) {
+    if (canEditQris) setQrisOverride({ accountId: qrisAccount.id, ratePct, freeThrough });
+  }
   const nativeConfig = !demoMode ? ops?.outlet?.native_qris : null;
   const nativeAccount = !!nativeConfig && qrisAccount?.id === nativeConfig.accountId;
-  const activeQrisSurchargePct = nativeConfig ? 0 : qrisMdrTouched
-    ? normalizeSurchargePct(manualQrisMdrPct)
-    : normalizeSurchargePct(defaultQrisSurchargePct);
-  const qrisSurchargeAmount = computeSurchargeAmount(qrisBaseAmount, activeQrisSurchargePct);
-  const qrisPayAmount = new Decimal(qrisBaseAmount).plus(qrisSurchargeAmount).toNumber();
   const defaultEdcSurchargePct =
     bankMdrRate > 0 && edcBaseAmount > bankMdrMin ? bankMdrRate : 0;
   const activeEdcSurchargePct = edcMdrTouched
-    ? normalizeSurchargePct(manualEdcMdrPct)
-    : normalizeSurchargePct(defaultEdcSurchargePct);
+    ? normalizeRatePct(manualEdcMdrPct)
+    : normalizeRatePct(defaultEdcSurchargePct);
   const edcSurchargeAmount = computeSurchargeAmount(edcBaseAmount, activeEdcSurchargePct);
   const edcPayAmount = new Decimal(edcBaseAmount).plus(edcSurchargeAmount).toNumber();
-  const paymentSurchargeAmount = new Decimal(qrisSurchargeAmount)
-    .plus(edcSurchargeAmount)
-    .toNumber();
+  const paymentSurchargeAmount = edcSurchargeAmount;
   const grandTotalDue = new Decimal(totals.netAmount).plus(paymentSurchargeAmount).toNumber();
-  const qrisMdrPreview = computeMdrPreview(qrisPayAmount, qrisMdrRate, qrisMdrMin);
+  const qrisMdrPreview = computeMdrPreview(qrisBaseAmount, qrisPolicy.ratePct, qrisPolicy.freeThrough);
   const bankMdrPreview = computeMdrPreview(edcPayAmount, bankMdrRate, bankMdrMin);
-  const qrisPresetRates = useMemo(() => buildMdrPresetRates(qrisMdrRate), [qrisMdrRate]);
+  const qrisPresetRates = useMemo(() => buildMdrPresetRates(qrisMdrRate, 50), [qrisMdrRate]);
   const edcPresetRates = useMemo(() => buildMdrPresetRates(bankMdrRate), [bankMdrRate]);
 
   const cashShortfall =
@@ -1259,7 +1260,7 @@ export default function PosCashierPage() {
 
   const needsConnection = splitEnabled || payMethod === "qris" || payMethod === "bank_transfer";
   const dynamicAvailable = gateway.data?.enabled && !splitEnabled && payMethod === "qris" &&
-    !activeQrisSurchargePct && !selectedTableNumber.trim();
+    !selectedTableNumber.trim();
   const useNative = nativeAccount && !(preferGateway && dynamicAvailable);
   const nativeQr = useMemo(() => {
     if (!useNative || !nativeConfig || !payModalOpen || checkoutSuccess || gateway.data?.payment ||
@@ -1415,8 +1416,7 @@ export default function PosCashierPage() {
       setCashTendered(0);
       setSplitEnabled(false);
       setSplitAmount1(0);
-      setQrisMdrTouched(false);
-      setManualQrisMdrPct(0);
+      setQrisOverride(null);
       setEdcMdrTouched(false);
       setManualEdcMdrPct(0);
       return;
@@ -1451,12 +1451,8 @@ export default function PosCashierPage() {
         amount: actualAmt,
         financial_account_id: resolveAccountId(method) ?? null,
       };
-      const surchargePct =
-        method === "qris"
-          ? activeQrisSurchargePct
-          : method === "bank_transfer"
-          ? activeEdcSurchargePct
-          : 0;
+      if (method === "qris") leg.qris_mdr = qrisPolicy;
+      const surchargePct = method === "bank_transfer" ? activeEdcSurchargePct : 0;
       if (surchargePct > 0 && baseAmt > 0) {
         leg.base_amount = baseAmt;
         leg.surcharge_pct = surchargePct;
@@ -1464,7 +1460,7 @@ export default function PosCashierPage() {
       return leg;
     };
     const surchargeFor = (method: string) =>
-      method === "qris" ? qrisSurchargeAmount : method === "bank_transfer" ? edcSurchargeAmount : 0;
+      method === "bank_transfer" ? edcSurchargeAmount : 0;
 
     const paymentLegs = splitEnabled
       ? [
@@ -1583,8 +1579,7 @@ export default function PosCashierPage() {
       setCashTendered(0);
       setSplitEnabled(false);
       setSplitAmount1(0);
-      setQrisMdrTouched(false);
-      setManualQrisMdrPct(0);
+      setQrisOverride(null);
       setEdcMdrTouched(false);
       setManualEdcMdrPct(0);
     };
@@ -1663,8 +1658,7 @@ export default function PosCashierPage() {
       setCashTendered(0);
       setSplitEnabled(false);
       setSplitAmount1(0);
-      setQrisMdrTouched(false);
-      setManualQrisMdrPct(0);
+      setQrisOverride(null);
       setEdcMdrTouched(false);
       setManualEdcMdrPct(0);
       invalidatePos();
@@ -1826,7 +1820,7 @@ export default function PosCashierPage() {
         setPayModalOpen(false);
         setMobileCartOpen(false);
         setCashTendered(0);
-        setQrisMdrTouched(false);
+        setQrisOverride(null);
         invalidatePos();
       }}/>
       {/* LEFT PANE (65%): Katalog Produk & Filter */}
@@ -3227,7 +3221,7 @@ export default function PosCashierPage() {
                       <div className="flex items-center justify-between border-t border-pastel-lilac pt-2 text-[11px]">
                         <span className="text-ink-secondary">Sisa dibayar via Metode 2:</span>
                         <strong className="text-sm text-accent-violet tabular-nums">
-                          {formatIDR(Math.max(0, totals.netAmount - splitAmount1))}
+                          {formatIDR(Decimal.max(0, new Decimal(totals.netAmount).minus(splitAmount1)).toNumber())}
                         </strong>
                       </div>
                     </div>
@@ -3289,59 +3283,45 @@ export default function PosCashierPage() {
                   {(payMethod === "qris" || (splitEnabled && splitMethod2 === "qris")) && (
                     <div className="mb-5 rounded-tile border border-pastel-lilac bg-white/85 p-4 text-center">
                       {!demoMode && qrisField}
-                      {!nativeConfig && <MdrSurchargeField
-                        label="Biaya Admin / MDR QRIS (%)"
-                        value={activeQrisSurchargePct}
-                        presets={qrisPresetRates}
-                        onChange={(v) => {
-                          setQrisMdrTouched(true);
-                          setManualQrisMdrPct(v);
-                        }}
-                      />}
-
-                      <div className="mb-3 rounded-xl border border-pastel-lavender/60 bg-pastel-lilac/35 px-3 py-2 text-left text-[11px]">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-ink-secondary">
-                            Tagihan Belanja ({qrisAccount?.name || "QRIS"})
-                          </span>
-                          <strong className="text-ink-primary tabular-nums">
-                            {formatIDR(qrisBaseAmount)}
-                          </strong>
-                        </div>
-                        {!nativeConfig && <div className="mt-1 flex items-center justify-between">
-                          <span className="tabular-nums text-ink-secondary">
-                            Biaya Admin QRIS ({activeQrisSurchargePct}%)
-                          </span>
-                          <strong
-                            className={`tabular-nums ${
-                              qrisSurchargeAmount > 0 ? "text-accent-violet" : "text-ink-secondary"
-                            }`}
-                          >
-                            {qrisSurchargeAmount > 0 ? `+ ${formatIDR(qrisSurchargeAmount)}` : "Rp 0"}
-                          </strong>
-                        </div>}
-                        <div className="mt-1 flex items-center justify-between border-t border-pastel-lavender/50 pt-1">
-                          <span className="font-bold text-ink-primary">
-                            Total Dibayar Pelanggan (Scan QRIS)
-                          </span>
-                          <strong className="text-sm font-bold text-accent-violet tabular-nums">
-                            {formatIDR(qrisPayAmount)}
-                          </strong>
-                        </div>
-                        {qrisMdrRate > 0 && (
-                          <div className="mt-1 flex items-center justify-between border-t border-dashed border-pastel-lavender/50 pt-1 text-[10px] text-ink-muted">
-                            <span>
-                              Est. potongan penyedia QRIS{" "}
-                              {qrisMdrPreview.isFreeByThreshold
-                                ? `(<= ${formatIDR(qrisMdrMin)} gratis)`
-                                : `(${qrisMdrRate}%: -${formatIDR(qrisMdrPreview.fee)})`}
-                            </span>
-                            <span className="font-semibold text-ink-secondary tabular-nums">
-                              Cair: {formatIDR(qrisMdrPreview.netSettle)}
-                            </span>
+                      {qrisAccount && (
+                        <div className="mb-3 space-y-2 text-left text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <strong>MDR toko · {draft ? "Transaksi ini" : "Sesuai rekening"}</strong>
+                            {draft && <button type="button" onClick={() => setQrisOverride(null)}
+                              className="py-2 font-semibold text-accent-violet">Ikuti rekening</button>}
                           </div>
-                        )}
-                      </div>
+                          {canEditQris ? (
+                            <>
+                              <MdrRateField id="qris-rate" limit={50} label="Tarif MDR QRIS (%)"
+                                value={qrisPolicy.ratePct} presets={qrisPresetRates}
+                                onChange={(v) => editQrisRate(v, qrisPolicy.freeThrough)} />
+                              <label className="flex items-center justify-between gap-2">
+                                Bebas MDR sampai (Rp)
+                                <NumericInput value={qrisPolicy.freeThrough}
+                                  onChange={(v) => editQrisRate(qrisPolicy.ratePct, v)}
+                                  className="h-9 w-28 rounded-lg border border-pastel-lavender px-2 text-right tabular-nums" />
+                              </label>
+                            </>
+                          ) : (
+                            <p className="text-ink-secondary">
+                              {qrisPolicy.ratePct}% di atas {formatSettlementIDR(qrisPolicy.freeThrough)}.
+                              Pemilik dapat memberi izin edit di Keuangan.
+                            </p>
+                          )}
+                          <dl aria-live="polite" className="space-y-1 rounded-xl bg-pastel-lilac/40 p-3 tabular-nums">
+                            <div className="flex justify-between gap-2">
+                              <dt>Dibayar via QRIS</dt><dd>{formatSettlementIDR(qrisBaseAmount)}</dd>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <dt>MDR toko ({qrisMdrPreview.isFreeByThreshold ? "bebas" : qrisPolicy.ratePct + "%"})</dt>
+                              <dd>{formatSettlementIDR(qrisMdrPreview.fee)}</dd>
+                            </div>
+                            <div className="flex justify-between gap-2 border-t border-pastel-lavender pt-1 font-bold">
+                              <dt>Bersih ke settlement</dt><dd>{formatSettlementIDR(qrisMdrPreview.netSettle)}</dd>
+                            </div>
+                          </dl>
+                        </div>
+                      )}
                       {nativeConfig ? (
                         <div className="space-y-2 text-xs">
                           {!nativeAccount ? <p>Pilih rekening QRIS yang telah dihubungkan pemilik.</p>
@@ -3368,7 +3348,7 @@ export default function PosCashierPage() {
                           <p className="text-[11px] font-semibold text-ink-secondary">
                             Tunjukkan QRIS berikut ke pelanggan • Nominal{" "}
                             <strong className="text-ink-primary tabular-nums">
-                              {formatIDR(qrisPayAmount)}
+                              {formatIDR(qrisBaseAmount)}
                             </strong>
                           </p>
                           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -3396,7 +3376,7 @@ export default function PosCashierPage() {
                       <p className="font-bold text-ink-primary">Mode Transfer Bank / Mesin EDC</p>
                       {!demoMode && bankField}
                       {/* Biaya Admin / MDR EDC manual dibebankan ke pelanggan */}
-                      <MdrSurchargeField
+                      <MdrRateField
                         label="Biaya Admin / MDR EDC (%)"
                         value={activeEdcSurchargePct}
                         presets={edcPresetRates}
