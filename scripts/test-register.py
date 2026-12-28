@@ -89,7 +89,9 @@ with sync_playwright() as w:
             btn('Transaksi Baru').click()
             p.wait_for_timeout(400)
         tools()
-        assert p.locator('dialog li').count() == 3
+        p.locator('#register-tools-title').wait_for()
+        p.locator('dialog[aria-labelledby=register-tools-title] li').nth(2).wait_for()
+        assert p.locator('dialog[aria-labelledby=register-tools-title] li').count() == 3
         assert '3 menunggu' in body()
         print('scanner, display, offline x3 OK', flush=True)
         close()
@@ -101,7 +103,7 @@ with sync_playwright() as w:
         c.set_offline(False)
         p.get_by_text('Roti uji', exact=True).first.wait_for(timeout=24000)
         tools()
-        p.wait_for_function("document.querySelector('dialog').innerText.split('Tercatat').length===4", timeout=20000)
+        p.wait_for_function("document.querySelector('dialog[aria-labelledby=register-tools-title]').innerText.split('Tercatat').length===4", timeout=20000)
         print('recovery + sync x3 OK', flush=True)
         assert len(requests) == 3
         for payload in requests:

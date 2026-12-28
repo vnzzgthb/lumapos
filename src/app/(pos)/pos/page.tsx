@@ -42,6 +42,7 @@ import { usePosCartStore, type CartItem, type PosOrderType } from "@/stores/useP
 import { useShiftStore } from "@/stores/useShiftStore";
 import { calculatePosTotals } from "@/lib/calculators/posMath";
 import { lumaposApi } from "@/lib/api/client";
+import { DynamicPayment, useDynamicPayment } from "@/components/pos/DynamicPayment";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { useOwnerFilterStore } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
@@ -628,6 +629,7 @@ export default function PosCashierPage() {
     ? `Shift #${liveShift.id.slice(0, 6).toUpperCase()} Aktif`
     : "Shift Ditutup — Buka di Menu Shift";
   const outletTitle = demoMode ? "Cabang Pusat" : ops?.outlet?.name ?? "Cabang Aktif";
+  const gateway = useDynamicPayment(effectiveOutletId, [me?.businessId, me?.userId, liveShift?.id].join(":"), !demoMode && !!liveShift);
   const cashierTitle = demoMode ? "Kasir Rina" : me?.fullName ?? "Kasir";
 
   const logSilentCartCancel = useCallback(
@@ -883,7 +885,7 @@ export default function PosCashierPage() {
     // Keep keyboard navigation inside the top layer, including nested checkout.
     for (let node = panel; node.parentElement && !node.hasAttribute("data-performance-mode"); node = node.parentElement) {
       for (const sibling of Array.from(node.parentElement.children)) {
-        if (sibling instanceof HTMLElement && sibling !== node && !sibling.inert) {
+        if (sibling instanceof HTMLElement && sibling !== node && !(sibling instanceof HTMLDialogElement) && !sibling.inert) {
           sibling.inert = true;
           background.push(sibling);
         }
@@ -1250,7 +1252,10 @@ export default function PosCashierPage() {
   );
 
   const needsConnection = splitEnabled || payMethod === "qris" || payMethod === "bank_transfer";
-  const handleCompletePayment = async () => {
+  const dynamicAvailable = gateway.data?.enabled && !splitEnabled && payMethod === "qris" &&
+    !activeQrisSurchargePct && !selectedTableNumber.trim();
+  const handleCompletePayment = async (dynamic = false) => {
+    if (gateway.data?.payment) return;
     if (submittingPay || submittingRef.current) return;
     if ((!navigator.onLine || !isOnline) && needsConnection) {
       setPayError("QRIS, transfer dan pembayaran campuran memerlukan koneksi.");
@@ -1496,6 +1501,21 @@ export default function PosCashierPage() {
     const online = navigator.onLine && isOnline;
     if (!online && needsConnection) {
       setPayError("Pembayaran ini memerlukan koneksi.");
+      return;
+    }
+    if (dynamic && dynamicAvailable) {
+      submittingRef.current = true;
+      setSubmittingPay(true);
+      try {
+        await gateway.charge(rpcPayload);
+        setPayModalOpen(false);
+        setMobileCartOpen(false);
+      } catch (err) {
+        setPayError(err instanceof Error ? err.message : "Periksa status QRIS.");
+      } finally {
+        submittingRef.current = false;
+        setSubmittingPay(false);
+      }
       return;
     }
     const record: OfflineOrderRecord = {
@@ -1774,6 +1794,14 @@ export default function PosCashierPage() {
 
   return (
     <div className="flex flex-1 flex-col md:flex-row min-h-0 md:min-h-[22rem] md:overflow-hidden">
+      <DynamicPayment gateway={gateway} finish={() => {
+        clearCart();
+        setPayModalOpen(false);
+        setMobileCartOpen(false);
+        setCashTendered(0);
+        setQrisMdrTouched(false);
+        invalidatePos();
+      }}/>
       {/* LEFT PANE (65%): Katalog Produk & Filter */}
       <section className="flex flex-1 flex-col min-h-0 min-w-0 border-b border-white/60 p-3 sm:p-4 md:border-b-0 md:border-r">
         {!shiftIsOpen && (
@@ -3400,6 +3428,12 @@ export default function PosCashierPage() {
                     </div>
                   )}
 
+                  {dynamicAvailable && (
+                    <button className="mb-2 min-h-12 w-full rounded-control border bg-white text-sm font-bold disabled:opacity-50"
+                      disabled={submittingPay || !isOnline} onClick={() => void handleCompletePayment(true)}>
+                      Buat QRIS dinamis {gateway.data?.sandbox ? "(uji)" : ""}
+                    </button>
+                  )}
                   <motion.button
                     whileTap={{ scale: 0.985 }}
                     disabled={submittingPay || isCashInsufficient || (!isOnline && needsConnection)}
@@ -3412,7 +3446,7 @@ export default function PosCashierPage() {
                         : isCashInsufficient
                         ? `Uang Tunai Kurang ${formatIDR(cashShortfall)}`
                         : !isOnline ? (needsConnection ? "Perlu koneksi" : "Simpan ke antrean")
-                        : "Konfirmasi & Selesaikan Transaksi"}
+                        : dynamicAvailable ? "Konfirmasi QRIS manual" : "Konfirmasi & Selesaikan Transaksi"}
                     </span>
                     <ArrowRight className="h-4 w-4" strokeWidth={2} />
                   </motion.button>

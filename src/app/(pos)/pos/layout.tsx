@@ -9,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import {
   ShoppingBag,
+  Inbox,
   Clock,
   ReceiptText,
   UtensilsCrossed,
@@ -43,6 +44,7 @@ const POS_RAIL_ITEMS = [
   { label: "Job Board Jasa", short: "Jasa", href: "/pos/jobs", icon: Wrench, requiresMode: "service" as const },
   { label: "Riwayat & Void", short: "Riwayat", href: "/pos/history", icon: ReceiptText, requiresMode: null },
   { label: "Kasbon & Cicilan", short: "Kasbon", href: "/pos/receivables", icon: CreditCard, requiresMode: null },
+  { label: "Pesanan Kanal", short: "Kanal", href: "/pos/channels", icon: Inbox, requiresMode: null },
 ];
 
 export default function PosLayout({ children }: { children: React.ReactNode }) {
