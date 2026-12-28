@@ -133,6 +133,7 @@ export interface LiveStaffPayload {
     actual_cash: string | number | null;
     cash_variance: string | number | null;
     variance_waived: boolean;
+    variance_resolution?: { action: string; reason: string; at: string } | null;
     checkin_selfie_path: string | null;
     checkin_lat: number | null;
     checkin_lng: number | null;

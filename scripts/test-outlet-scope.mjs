@@ -4,7 +4,7 @@ import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 22 + db/admin/{auth-role,runtime-roles}.sql.
+// Only for an ephemeral database initialized with db/init/01 through 26 + db/admin/{auth-role,runtime-roles}.sql.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -22,6 +22,20 @@ function loadTs(name, resolve = require) {
   new Function("exports", "require", js)(exports, resolve);
   return exports;
 }
+
+const { stockWindow } = loadTs("pos/stock");
+const single={productId:"single"}, box={...single,conversionFactor:6};
+const stockTest=stockWindow([{id:"single",trackInventory:true,qtyOnHand:10},
+  {id:"variants",trackInventory:true,variants:[{id:"red",qtyOnHand:1},{id:"blue",qtyOnHand:3}]},
+  {id:"service",trackInventory:false,qtyOnHand:0}],[{...single,qty:1}]);
+assert.equal(stockTest.fits(box,[{...single,qty:3}]),true);
+assert.equal(stockTest.fits(box,[{...single,qty:4}]),false);
+assert.equal(stockTest.fits(single,[{...box,qty:1},{...single,qty:3}]),false);
+const red={productId:"variants",variantId:"red"};
+assert.equal(stockTest.fits(red,[{...red,qty:1}]),false);
+assert.equal(stockTest.fits({...red,variantId:"blue"},[{...red,qty:1}]),true);
+assert.equal(stockTest.fits({productId:"service"},[]),true);
+console.log("OK Batas bersama satuan dasar, pak, antrean offline, varian terpisah dan jasa");
 
 const { dbQuery, authQuery, getDbPool, withUserDbContext } = loadTs("db/pool");
 const { hasCurrentAssignment, isUuid, productScope, writeOutlet } = loadTs("api/outletScope");
@@ -601,6 +615,58 @@ try {
       helpers.requireRole=async()=>({session:{...financeAdmin,role:"cashier",userId:testCashier}});
       try { return await send(operations.POST,body); } finally { helpers.requireRole=original; }
     },journal:body=>send(accounting.POST,body),statements:computeLiveSakEmkmStatements,check});
+  const money = (sql,args) => scalar(financeOwner,sql,args);
+  const registerBalance = () => money("SELECT current_balance::int r FROM financial_accounts WHERE id=$1",[testDrawer]);
+  const openRegister = () => money("SELECT id r FROM open_cashier_shift($1,$2,10000)",fa);
+  const closeRegister = (id,total) => money("SELECT close_shift_blind($1,$2) r",[id,total]);
+  const decide = (id,action,variance,actor=financeOwner) => scalar(actor,
+    "SELECT resolve_shift_variance($1,$2,$3,'Bukti uji',$4) r",[financeBiz,id,action,variance]);
+  const summary = async () => (await money("SELECT get_owner_dashboard_overview($1,$2,current_date,current_date) r",fa)).kpis;
+  const startingKpis=await summary();
+  const startBalance = await registerBalance();
+  const plus = await openRegister();
+  assert.equal((await closeRegister(plus,11000)).cash_variance,1000);
+  await assert.rejects(decide(plus,"repay",1000),/tindakan/);
+  await assert.rejects(decide(plus,"return",1000,testCashier),/ditolak/);
+  await assert.rejects(decide(plus,"return",1000,owner),/ditolak/);
+  await assert.rejects(decide(plus,"return",999),/Periksa/);
+  await decide(plus,"review",1000);
+  assert.equal(await registerBalance(),startBalance+1000);
+  const next = await openRegister();
+  const race=await Promise.allSettled([decide(plus,"return",1000),decide(plus,"return",1000)]);
+  assert.equal(race.filter(r=>r.status==="fulfilled").length,1);
+  assert.equal(await registerBalance(),startBalance);
+  assert.equal((await closeRegister(next,9000)).cash_variance,0);
+  const afterReturn=await summary();
+  assert.equal(afterReturn.net_profit,startingKpis.net_profit);
+  assert.equal(afterReturn.net_cash_flow,startingKpis.net_cash_flow);
+  const minus = await openRegister();
+  assert.equal((await closeRegister(minus,9200)).cash_variance,-800);
+  await decide(minus,"repay",-800);
+  assert.equal(await registerBalance(),startBalance);
+  await assert.rejects(money("SELECT variance_waived r FROM set_shift_variance_waived($1,$2,false)",[financeBiz,minus]),/penyelesaian/);
+  assert.equal(await money("SELECT variance_waived r FROM cashier_shifts WHERE id=$1",[minus]),true);
+  assert.equal(await money("SELECT count(*)::int r FROM journal_entries WHERE business_id=$1 AND reference_type='shift_resolution'",[financeBiz]),2);
+  for(const [total,action,waived] of [[10100,"keep",false],[9900,"absorb",true],[9900,"payroll",false],[10200,"recount",false]]){
+    const id=await openRegister();
+    await closeRegister(id,total);
+    await decide(id,action,total-10000);
+    assert.equal(await money("SELECT coalesce(variance_waived,false) r FROM cashier_shifts WHERE id=$1",[id]),waived);
+  }
+  assert.equal(await registerBalance(),startBalance-100);
+  check("Surplus, ganti rugi, payroll, pemeriksaan, koreksi, shift aktif dan penyelesaian ganda");
+  const productId=await money("INSERT INTO products(business_id,sku,name,sell_price,track_inventory) VALUES($1,'LAST','Last',1000,true) RETURNING id r",[financeBiz]);
+  await query(financeOwner,"INSERT INTO inventory_balances(business_id,outlet_id,product_id,qty_on_hand) VALUES($1,$2,$3,1)",[...fa,productId]);
+  const lastShift=await openRegister();
+  const otherShift=await scalar(testCashier,"SELECT id r FROM open_cashier_shift($1,$2,0)",fa);
+  const buyLast=(who,shiftId)=>scalar(who,"SELECT process_pos_checkout($1) r",[{business_id:financeBiz,outlet_id:financeOutlet,
+    shift_id:shiftId,idempotency_key:randomUUID(),items:[{product_id:productId,qty:1}],
+    payments:[{method:"cash",amount:1000,financial_account_id:testDrawer}]}]);
+  const lastSales=await Promise.allSettled([buyLast(financeOwner,lastShift),buyLast(testCashier,otherShift)]);
+  assert.equal(lastSales.filter(r=>r.status==="fulfilled").length,1);
+  assert.match(lastSales.find(r=>r.status==="rejected").reason.message,/Stok produk tidak cukup/);
+  assert.equal(await money("SELECT qty_on_hand::int r FROM inventory_balances WHERE product_id=$1",[productId]),0);
+  check("Dua kasir memperebutkan satu stok terakhir, tepat satu transaksi berhasil");
 } finally {
   await getDbPool().end();
   delete globalThis.__lumaposPgPool;

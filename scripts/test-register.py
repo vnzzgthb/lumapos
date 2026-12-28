@@ -1,4 +1,4 @@
-"""Real local checkout and reconnect. Only the USB printer is simulated."""
+"""Real local checkout. Camera, HID keystrokes and USB printer are simulated."""
 from playwright.sync_api import sync_playwright
 import json
 import os
@@ -127,6 +127,58 @@ with sync_playwright() as w:
         assert len(sent) == 2 and sent[1] == [27, 112, 0, 25, 250] and (b'20.000' in bytes(sent[0]))
         print('USB receipt and separate drawer OK')
         btn('Transaksi Baru').click()
+        # Force the browser fallback. Stream a valid Code 128 (89900011) into the video element.
+        p.evaluate("""() => {
+          Object.defineProperty(window,'BarcodeDetector',{value:undefined,configurable:true});
+          const bars = '000000000011010011100110110111101101111011011011001100110001001001001100100011000111010110000000000';
+          const el = document.createElement('canvas');
+          el.width=594; el.height=360;
+          const ctx=el.getContext('2d');
+          const draw=()=>{
+            ctx.fillStyle='white';ctx.fillRect(0,0,594,360);ctx.fillStyle='black';
+            [...bars].forEach((b,i)=>{ if(b==='1')ctx.fillRect(i*6,70,6,220); });
+          };
+          window.cameras=[];
+          navigator.mediaDevices.getUserMedia=async()=>{
+            const stream=el.captureStream(10);
+            window.cameras.push(stream);
+            const id=setInterval(()=>stream.active?draw():clearInterval(id),100);
+            return stream;
+          };
+        }""")
+        p.set_viewport_size({'width': 390, 'height': 820})
+        p.keyboard.press('F4')
+        p.get_by_text(re.compile("Roti uji · Jauhkan kode")).wait_for()
+        p.wait_for_timeout(1400)
+        assert p.evaluate("window.cameras.length") == 1
+        btn('Gunakan kamera depan').click()
+        p.wait_for_function('window.cameras.length === 2 && !window.cameras[0].active')
+        p.wait_for_timeout(650)
+        btn('Tutup kamera').click()
+        p.wait_for_function('window.cameras.every(s => !s.active)')
+        p.set_viewport_size({'width': 1280, 'height': 830})
+        plus = btn('Tambah Roti uji')
+        plus.wait_for()
+        def quantity():
+            return int(plus.locator('..').locator('span').first.inner_text())
+        before_scan = quantity()
+        assert before_scan == 1
+        p.evaluate("document.activeElement.blur()")
+        p.keyboard.type('89900011')
+        p.keyboard.press('Tab')
+        p.wait_for_timeout(200)
+        assert quantity() == before_scan + 1
+        for _ in range(6):
+            if plus.is_disabled():
+                break
+            plus.click()
+        assert plus.is_disabled() and quantity() == 6
+        product = p.get_by_role('button', name=re.compile('Batas stok.*Roti uji')).first
+        assert product.is_disabled()
+        scan()
+        assert 'habis' in body().lower()
+        assert '120.000' in body()
+        print('OK Kamera Code 128, ganti kamera, scanner HID dan batas stok 6', flush=True)
         p.goto(v['base'] + '/owner')
         btn('Pemula').click()
         search = p.get_by_label('Cari menu atau fitur')
@@ -134,6 +186,22 @@ with sync_playwright() as w:
         p.get_by_role('button', name=re.compile('Akuntansi.*Buka di mode Lanjutan')).click()
         p.wait_for_url('**/owner/accounting')
         assert btn('Lanjutan').get_attribute('aria-pressed') == 'true'
+        result = c.request.post(v['base'] + '/api/pos/shift', headers={'Origin': v['base']},
+            data={'action': 'close_blind', 'shiftId': requests[0]['shift_id'], 'actualCash': 181000})
+        assert result.ok and result.json()['data']['cash_variance'] == 1000
+        p.goto(v['base'] + '/owner/staff', wait_until='domcontentloaded')
+        btn('Absensi Shift, Komisi & Estimasi Gaji').click()
+        btn('Atasi selisih').click()
+        modal = p.get_by_role('dialog', name="Penyelesaian selisih kas")
+        modal.get_by_label('Tindakan').select_option('return')
+        modal.get_by_label('Alasan dan referensi bukti').fill('Kembalian dikembalikan · nota uji')
+        modal.get_by_role('checkbox').check()
+        btn('Selesaikan selisih').click()
+        modal.wait_for(state='hidden')
+        btn('Kembalikan ke pelanggan').click()
+        assert not modal.get_by_role('combobox').count()
+        btn('Tutup').click()
+        print("OK Tutup shift surplus, pengembalian tunai dan keputusan terkunci")
         assert not errors, errors
     finally:
         b.close()

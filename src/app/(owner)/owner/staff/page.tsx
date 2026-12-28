@@ -28,6 +28,7 @@ import {
   Clock,
   ExternalLink,
 } from "lucide-react";
+import { ShiftResolution } from "@/components/owner/ShiftResolution";
 import { NumericInput } from "@/components/ui/NumericInput";
 import {
   useAdminStore,
@@ -1287,7 +1288,7 @@ export default function OwnerStaffPage() {
                       Log Riwayat Shift Kasir &amp; Audit Blind Closing ({shiftLogs.length})
                     </h3>
                     <p className="text-[11px] text-ink-secondary">
-                      Bebaskan menghapus potongan gaji untuk shift ini. Selisih tetap tercatat sebagai beban usaha.
+                      Pilih Atasi selisih untuk memeriksa atau menyelesaikan selisih penuh. Nilai tutup shift tetap tersimpan.
                     </p>
                   </div>
                 </div>
@@ -1372,7 +1373,7 @@ export default function OwnerStaffPage() {
                                       {variance > 0 ? "+" : ""}
                                       {formatIDR(variance)}
                                     </span>
-                                    {isShortage && sh.variance_waived && (
+                                    {isShortage && !sh.variance_resolution && sh.variance_waived && (
                                       <p className="text-[9px] font-semibold text-accent-violet">
                                         Potongan Dibebaskan
                                       </p>
@@ -1407,7 +1408,9 @@ export default function OwnerStaffPage() {
                                       GPS
                                     </a>
                                   )}
-                                  {isShortage && !demoMode && (me?.role === "owner" || me?.role === "co_owner_finance") && (
+                                  {sh.status === "closed" && variance !== 0 && (me?.role === "owner" || me?.role === "co_owner_finance") &&
+                                    <ShiftResolution shift={sh} />}
+                                  {isShortage && !sh.variance_resolution && !demoMode && (me?.role === "owner" || me?.role === "co_owner_finance") && (
                                     <button
                                       type="button"
                                       disabled={busy}

@@ -326,6 +326,7 @@ async function registerTest() {
 try {
   await start();
   if(qris) {
+    await db.query(readFileSync("db/init/26-register-controls.sql","utf8"));
     await seed();
     const {b,o,owner,product}=branches[0];
     await db.query(readFileSync("db/init/24-native-qris.sql","utf8"));

@@ -132,6 +132,9 @@ export async function checkCashFlow({query,scalar,withUserDbContext,owner,b,o,dr
   const recipe=await product();
   await run("UPDATE products SET has_bom_recipe=true WHERE id=$1",[recipe]);
   await run("INSERT INTO recipes_bom(business_id,parent_product_id,component_product_id,component_variant_id,qty_required) VALUES($1,$2,$3,$4,2)",[b,recipe,ingredient,variant]);
+  await assert.rejects(checkout(payload({items:[{product_id:recipe,qty:2}],
+    payments:[{method:"cash",amount:200000,financial_account_id:drawer}]})),/Stok bahan tidak cukup/);
+  assert.equal(await units(),3);
   const meal=await checkout(payload({items:[{product_id:recipe,qty:1}]}));
   assert.equal(await cost(meal),30000);
   await run("UPDATE recipes_bom SET qty_required=3 WHERE parent_product_id=$1",[recipe]);
@@ -167,7 +170,9 @@ export async function checkCashFlow({query,scalar,withUserDbContext,owner,b,o,dr
     SELECT journal_entry_id FROM journal_lines WHERE business_id=$1 GROUP BY journal_entry_id
     HAVING sum(debit)<>sum(credit)) t`,[b]),0);
   check("checkout tumpang tindih, retur barang rusak dan jurnal seimbang");
+  await assert.rejects(checkout(fifoPayload()),/Stok produk tidak cukup/);
   const noFunds=fifoPayload();
+  noFunds.items[0].qty=1;
   noFunds.payments[0].amount=1;
   await assert.rejects(checkout(noFunds),{code:"P0001",message:/kurang/i});
   assert.deepEqual(await layers(),[0,1]);
