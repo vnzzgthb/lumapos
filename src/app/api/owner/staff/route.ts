@@ -165,7 +165,7 @@ export async function GET(request: Request) {
               `SELECT cs.id, cs.outlet_id, o.name AS outlet_name, cs.cashier_id,
                       COALESCE(up.full_name, au.full_name, au.email, 'Kasir') AS cashier_name,
                       cs.status, cs.opening_cash, cs.expected_cash, cs.actual_cash,
-                      cs.cash_variance, COALESCE(cs.variance_waived, FALSE) AS variance_waived,
+                      cs.cash_variance, cs.variance_resolution, COALESCE(cs.variance_waived, FALSE) AS variance_waived,
                       cs.checkin_selfie_path, cs.checkin_lat, cs.checkin_lng,
                       cs.notes, cs.opened_at, cs.closed_at
                FROM public.cashier_shifts cs
@@ -656,6 +656,24 @@ export async function PATCH(request: Request) {
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
   try {
+    if (body.action === "resolve_shift_variance") {
+      if (session.role !== "owner" && session.role !== "co_owner_finance") {
+        return NextResponse.json({ error: "Akses ditolak." }, { status: 403 });
+      }
+      if (!isUuid(body.shiftId) || typeof body.reason !== "string" || typeof body.decision !== "string" ||
+          !/^-?\d{1,16}(\.\d{1,2})?$/.test(String(body.variance))) {
+        return NextResponse.json({ error: "Periksa data selisih." }, { status: 400 });
+      }
+      const data = await withUserDbContext(session.userId, async client => {
+        const { rows } = await client.query(
+          "SELECT public.resolve_shift_variance($1,$2,$3,$4,$5) AS result",
+          [session.businessId, body.shiftId, body.decision, String(body.reason).trim(), body.variance]
+        );
+        return rows[0].result;
+      });
+      return NextResponse.json({ data });
+    }
+
     if (body.action === "toggle_shift_variance_waive") {
       if (session.role !== "owner" && session.role !== "co_owner_finance") {
         return NextResponse.json(

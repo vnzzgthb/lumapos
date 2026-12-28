@@ -35,6 +35,7 @@ MIGRATIONS = (
     ("23-commerce.sql", "2e0e0235a21898e36f7ff1bfae16d7d8a02b3da47ad8e130cd420f01820affe3"),
     ("24-native-qris.sql", "eb352a0ba56e9b0a2ebc6a5f90e3684b9249389398c149878c5bacf361cd80b0"),
     ("25-qris-mdr.sql", "9d7dd0bdc0132539452fce348b5bf917fb3c80c9472df0c6cf7ae7ce0ef76583"),
+    ("26-register-controls.sql", "bdffc440effeb61132421ef15bed1f47670bc2bf6f2319a7f3021a055199c87c"),
 )
 LOCAL = 'http://127.0.0.1:3200'
 

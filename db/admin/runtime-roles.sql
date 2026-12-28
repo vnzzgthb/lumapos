@@ -85,6 +85,9 @@ BEGIN
    GRANT EXECUTE ON FUNCTION public.post_stock_receipt(uuid,bigint,text,boolean) TO lumapos_app;
    GRANT SELECT ON public.inventory_valued TO lumapos_app;
  END IF;
+ IF to_regprocedure('public.resolve_shift_variance(uuid,uuid,text,text,numeric)') IS NOT NULL THEN
+   GRANT EXECUTE ON FUNCTION public.resolve_shift_variance(uuid,uuid,text,text,numeric) TO lumapos_app;
+ END IF;
  IF to_regprocedure('public.set_shift_variance_waived(uuid,uuid,boolean)') IS NOT NULL THEN
    GRANT EXECUTE ON FUNCTION public.set_shift_variance_waived(uuid,uuid,boolean) TO lumapos_app;
  END IF;

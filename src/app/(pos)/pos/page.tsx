@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { liveQuery } from "dexie";
 import Decimal from "decimal.js";
+import { makeBarcodeReader } from "@/lib/pos/barcode";
+import { stockWindow, type StockLine } from "@/lib/pos/stock";
 import { computeMdrPreview } from "@/lib/pos/mdr";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
@@ -263,7 +265,7 @@ export default function PosCashierPage() {
   const [cameraScanError, setCameraScanError] = useState<string | null>(null);
   const [cameraScanStatus, setCameraScanStatus] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const lastScannedRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
+  const [cameraFacing, setCameraFacing] = useState<"environment" | "user">("environment");
   const [preferGateway, setPreferGateway] = useState(false);
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [payMethod, setPayMethod] = useState<"cash" | "qris" | "bank_transfer" | "kasbon">("cash");
@@ -349,7 +351,7 @@ export default function PosCashierPage() {
     customerName,
     setCustomer,
     items,
-    addItem,
+    addItem: appendItem,
     updateQty,
     setItemDiscount,
     setItemMeta,
@@ -769,6 +771,36 @@ export default function PosCashierPage() {
     return { businessId: me.businessId, outletId: effectiveOutletId, userId: me.userId };
   }, [demoMode, me?.businessId, me?.userId, effectiveOutletId]);
 
+  const [reservations, setReservations] = useState<StockLine[]>([]);
+  useEffect(() => {
+    setReservations([]);
+    if (!offlineScope || demoMode) return;
+    const sub = liveQuery(() => offlineDb.offlineOrders.where("business_id").equals(offlineScope.businessId)
+      .filter(r => r.outlet_id === offlineScope.outletId && (!r.cashier_id || r.cashier_id === offlineScope.userId)
+        && ["confirming", "pending", "syncing"].includes(r.sync_status) && !r.verify_only)
+      .toArray()).subscribe({
+        next(rows) {
+          setReservations(rows.flatMap(({ payload }) => Array.isArray(payload.items)
+            ? payload.items.map(i => ({ productId: i.product_id, variantId: i.variant_id,
+                conversionFactor: Number(i.conversion_factor ?? 1), qty: Number(i.qty) })) : []));
+        },
+        error: () => setStorageError(true),
+      });
+    return () => sub.unsubscribe();
+  }, [offlineScope, demoMode]);
+  const stock = useMemo(() => stockWindow(catalogItems, reservations), [catalogItems, reservations]);
+  // Read the latest store value for fast taps and consecutive scanner events in the same render.
+  const addItem = useCallback((line: Parameters<typeof appendItem>[0]) => {
+    if (!stock.fits(line, usePosCartStore.getState().items)) {
+      setScanNotice(`Stok ${line.name} tidak cukup.`);
+      return false;
+    }
+    appendItem(line);
+    return true;
+  }, [stock, appendItem]);
+  const overLimit = items.find(item => stock.remaining(item, items).lt(0));
+  const stockWarning = overLimit ? `Periksa stok ${overLimit.name}. Kurangi jumlah sebelum membayar.` : "";
+
   const localKey = checkoutSuccess?.localKey;
   useEffect(() => {
     if (!localKey || !offlineScope) return;
@@ -946,9 +978,7 @@ export default function PosCashierPage() {
 
   const handleSelectProduct = (p: PosCatalogItem) => {
     const hasVariants = (p.variants?.length ?? 0) > 0;
-    const isOut = hasVariants
-      ? p.trackInventory && p.variants!.every((v) => v.qtyOnHand <= 0)
-      : p.trackInventory && p.qtyOnHand <= 0;
+    const isOut = stock.soldOut(p, items);
     if (isOut) return;
     if (hasVariants || (p.uomConversions?.length ?? 0) > 0) {
       setOptionPickerProduct(p);
@@ -974,7 +1004,7 @@ export default function PosCashierPage() {
             (v.barcode && v.barcode.toLowerCase() === q) || v.sku.toLowerCase() === q
         );
         if (matchedVariant) {
-          if (p.trackInventory && matchedVariant.qtyOnHand <= 0) {
+          if (!stock.fits({ productId: p.id, variantId: matchedVariant.id }, usePosCartStore.getState().items)) {
             return { ok: false, reason: `Stok ${p.name} (${matchedVariant.variantName}) habis.` };
           }
           const existingQty =
@@ -995,11 +1025,12 @@ export default function PosCashierPage() {
 
         if ((p.barcode && p.barcode.toLowerCase() === q) || p.sku.toLowerCase() === q) {
           if ((p.variants?.length ?? 0) > 0) {
+            setCameraScanOpen(false);
             setOptionPickerProduct(p);
             playScanBeep();
             return { ok: true, label: `Pilih varian ${p.name}` };
           }
-          if (p.trackInventory && p.qtyOnHand <= 0) {
+          if (!stock.fits({ productId: p.id }, usePosCartStore.getState().items)) {
             return { ok: false, reason: `Stok ${p.name} habis.` };
           }
           const existingQty =
@@ -1016,100 +1047,111 @@ export default function PosCashierPage() {
       }
       return { ok: false, reason: `Barcode "${raw.trim()}" tidak terdaftar di katalog.` };
     },
-    [catalogItems, addItem, items, resolveCatalogPrice]
+    [catalogItems, addItem, items, resolveCatalogPrice, stock]
   );
 
-  // Kamera Barcode Scanner (native browser BarcodeDetector, tanpa library berat)
+  const lastCameraCode = useRef("");
+  const matchRef = useRef(matchAndAddBarcode);
+  useEffect(() => { matchRef.current = matchAndAddBarcode; }, [matchAndAddBarcode]);
+
   useEffect(() => {
-    if (!cameraScanOpen) return;
-    let cancelled = false;
-    let stream: MediaStream | null = null;
-    let intervalId: number | null = null;
+    if (!cameraScanOpen) { lastCameraCode.current = ""; return; }
+    let stopped = false;
+    let stream: MediaStream | undefined;
+    let timer: number | undefined;
+    let seen = performance.now();
+    const video = videoRef.current;
     setCameraScanError(null);
-    setCameraScanStatus("Arahkan kamera ke barcode atau QR produk...");
-
-    type BarcodeDetectorCtor = new (opts?: { formats?: string[] }) => {
-      detect: (source: HTMLVideoElement) => Promise<{ rawValue?: string }[]>;
+    setCameraScanStatus("Arahkan kamera ke barcode atau QR produk.");
+    if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
+      setCameraScanError("Buka kasir melalui HTTPS dan izinkan akses kamera.");
+      return;
+    }
+    const release = () => {
+      stream?.getTracks().forEach(t => t.stop());
+      if (video && video.srcObject === stream) video.srcObject = null;
     };
-    const Detector = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
-
-    if (!Detector) {
-      setCameraScanError(
-        "Browser ini belum mendukung BarcodeDetector bawaan. Gunakan Chrome/Edge di Android/Desktop atau scanner barcode USB."
-      );
-      return;
-    }
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraScanError("Akses kamera tidak tersedia (pastikan situs dibuka melalui HTTPS).");
-      return;
-    }
-
-    const startCamera = async () => {
+    async function start() {
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
+          video: { facingMode: { ideal: cameraFacing }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
         });
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
+        if (stopped || !video) return release();
+        const track = stream.getVideoTracks()[0];
+        const caps = track.getCapabilities?.() as { focusMode?: string[] } | undefined;
+        if (caps?.focusMode?.includes("continuous")) {
+          void track.applyConstraints({ advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet] })
+            .catch(() => undefined);
         }
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
-        const detector = new Detector({
-          formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "qr_code"],
-        });
-        intervalId = window.setInterval(async () => {
-          const video = videoRef.current;
-          if (!video || video.readyState < 2) return;
-          try {
-            const barcodes = await detector.detect(video);
-            const raw = barcodes[0]?.rawValue?.trim();
-            if (!raw) return;
-            const now = Date.now();
-            if (lastScannedRef.current.code === raw && now - lastScannedRef.current.at < 1200) {
-              return;
-            }
-            lastScannedRef.current = { code: raw, at: now };
-            const res = matchAndAddBarcode(raw);
-            if (res.ok) {
-              setCameraScanStatus(`Masuk keranjang: ${res.label}`);
-            } else if (res.reason) {
-              setCameraScanStatus(res.reason);
-            }
-          } catch {
-            // Frame belum siap
+        video.srcObject = stream;
+        await video.play();
+        const read = await makeBarcodeReader();
+        while (!stopped) {
+          if (video.readyState >= 2 && video.videoWidth) {
+            const code = await read(video);
+            if (stopped) return;
+            const now = performance.now();
+            if (code) {
+              if (code !== lastCameraCode.current) {
+                const outcome = matchRef.current(code);
+                setCameraScanStatus(outcome.ok ? `${outcome.label} · Jauhkan kode sebelum memindai lagi.`
+                  : outcome.reason ?? "Kode tidak dikenal.");
+              }
+              lastCameraCode.current = code;
+              seen = now;
+            } else if (now - seen > 800) lastCameraCode.current = "";
           }
-        }, 250);
-      } catch (err) {
-        if (!cancelled) {
-          setCameraScanError(
-            err instanceof Error
-              ? `Gagal membuka kamera: ${err.message}`
-              : "Izin kamera ditolak oleh browser."
-          );
+          await new Promise<void>(resolve => { timer = window.setTimeout(resolve, 190); });
         }
+      } catch (error) {
+        release();
+        if (!stopped) setCameraScanError(error instanceof Error && error.name === "NotAllowedError"
+          ? "Izinkan akses kamera pada pengaturan situs, lalu buka lagi pemindai."
+          : "Kamera atau pembaca kode belum siap. Periksa koneksi, tutup aplikasi kamera lain atau gunakan scanner USB/Bluetooth.");
       }
-    };
+    }
+    void start();
+    return () => { stopped = true; window.clearTimeout(timer); release(); };
+  }, [cameraScanOpen, cameraFacing]);
 
-    void startCamera();
-
-    return () => {
-      cancelled = true;
-      if (intervalId !== null) window.clearInterval(intervalId);
-      if (stream) stream.getTracks().forEach((t) => t.stop());
-    };
-  }, [cameraScanOpen, matchAndAddBarcode]);
+  // Keyboard-wedge readers send a burst ending in Enter or Tab. Leave form fields alone.
+  useEffect(() => {
+    if (dialog || promoInputOpen) return;
+    let buffer = "";
+    let at = 0;
+    function capture(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.isComposing ||
+          event.repeat || document.querySelector("dialog[open]") ||
+          (event.target instanceof Element && event.target.closest("input,select,textarea,[contenteditable]"))) {
+        buffer = "";
+        return;
+      }
+      const now = performance.now();
+      if (now - at > 100) buffer = "";
+      at = now;
+      if (event.key.length === 1) {
+        buffer = (buffer + event.key).slice(-128);
+      } else if (event.key === "Enter" || event.key === "Tab") {
+        if (buffer.length >= 3) {
+          event.preventDefault();
+          const res = matchRef.current(buffer);
+          setScanNotice(res.label ?? res.reason ?? "Kode tidak dikenal.");
+        }
+        buffer = "";
+      } else if (event.key !== "Shift") buffer = "";
+    }
+    window.addEventListener("keydown", capture, true);
+    return () => window.removeEventListener("keydown", capture, true);
+  }, [dialog, promoInputOpen]);
 
   const handleBarcodeEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== "Enter") return;
-    const raw = searchQuery.trim();
+    if (e.key !== "Enter" && e.key !== "Tab") return;
+    const raw = e.currentTarget.value.trim();
     if (!raw) return;
-    e.preventDefault();
     const res = matchAndAddBarcode(raw);
+    if (e.key === "Tab" && !res.ok && !res.reason?.startsWith("Stok ")) return;
+    e.preventDefault();
     setScanNotice(res.ok ? res.label ?? "Produk ditambahkan" : res.reason ?? "Kode tidak dikenal.");
     if (res.ok) setSearchQuery("");
     else e.currentTarget.select();
@@ -1121,6 +1163,7 @@ export default function PosCashierPage() {
   }, []);
   const beginPayment = useCallback(() => {
     if (!items.length || submittingRef.current) return;
+    if (stockWarning) { setScanNotice(stockWarning); return; }
     setPayError(null);
     setSplitEnabled(false);
     setSplitAmount1(0);
@@ -1128,7 +1171,7 @@ export default function PosCashierPage() {
     setPreferGateway(false);
     setQrisOverride(null);
     setPayModalOpen(true);
-  }, [items.length, totals.netAmount]);
+  }, [items.length, totals.netAmount, stockWarning]);
 
   useEffect(() => {
     if (!scanNotice) return;
@@ -1276,6 +1319,7 @@ export default function PosCashierPage() {
     splitEnabled, payMethod, splitMethod2, splitAmount1, totals.netAmount]);
   const handleCompletePayment = async (dynamic = false) => {
     if (gateway.data?.payment) return;
+    if (stockWarning) { setPayError(stockWarning); return; }
     if (submittingPay || submittingRef.current) return;
     if ((!navigator.onLine || !isOnline) && needsConnection) {
       setPayError("QRIS, transfer dan pembayaran campuran memerlukan koneksi.");
@@ -1958,6 +2002,7 @@ export default function PosCashierPage() {
             )}
 
           </div>
+          {stockWarning && !scanNotice && <p role="alert" className="text-xs text-semantic-down">{stockWarning}</p>}
           {scanNotice && <p role="status" className="break-words rounded-control bg-pastel-lilac px-3 py-2 text-xs font-semibold">{scanNotice}</p>}
           {!isOnline && <p role="status" className="rounded-control bg-semantic-warnBg px-3 py-2 text-xs text-semantic-warn">
             Biarkan kasir terbuka. Tunai dan kasbon akan masuk antrean. Stok diperiksa saat terhubung.
@@ -2031,9 +2076,7 @@ export default function PosCashierPage() {
               const effectiveStock = hasVariants
                 ? p.variants!.reduce((sum, v) => sum + Math.max(0, v.qtyOnHand), 0)
                 : p.qtyOnHand;
-              const isOut = hasVariants
-                ? p.trackInventory && p.variants!.every((v) => v.qtyOnHand <= 0)
-                : p.trackInventory && p.qtyOnHand <= 0;
+              const isOut = stock.soldOut(p, items);
               const isLow =
                 p.trackInventory && effectiveStock > 0 && effectiveStock <= p.reorderPoint;
               const inCartQty = items
@@ -2095,7 +2138,7 @@ export default function PosCashierPage() {
                       {!p.trackInventory
                         ? "Jasa"
                         : isOut
-                        ? "Habis"
+                        ? inCartQty ? "Batas stok" : "Habis"
                         : isLow
                         ? `Sisa ${effectiveStock}`
                         : hasVariants
@@ -2381,7 +2424,7 @@ export default function PosCashierPage() {
                           whileTap={{ scale: 0.92 }}
                           aria-label={`Kurangi ${item.name}`}
                           onClick={() => handleDecreaseItem(item)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60 disabled:opacity-40"
                         >
                           <Minus className="h-3.5 w-3.5" strokeWidth={2} />
                         </motion.button>
@@ -2391,8 +2434,11 @@ export default function PosCashierPage() {
                         <motion.button
                           whileTap={{ scale: 0.92 }}
                           aria-label={`Tambah ${item.name}`}
-                          onClick={() => updateQty(item.id, 1)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60"
+                          disabled={!stock.fits(item, items)}
+                          onClick={() => {
+                            if (stock.fits(item, usePosCartStore.getState().items)) updateQty(item.id, 1);
+                          }}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-pastel-lilac bg-white text-ink-primary hover:bg-pastel-lilac/60 disabled:opacity-40"
                         >
                           <Plus className="h-3.5 w-3.5" strokeWidth={2} />
                         </motion.button>
@@ -2786,6 +2832,7 @@ export default function PosCashierPage() {
                 {(optionPickerProduct.variants?.length ?? 0) === 0 && (
                   <button
                     type="button"
+                    disabled={!stock.fits({ productId: optionPickerProduct.id }, items)}
                     onClick={() => {
                       const basePrice =
                         orderType === "ojol"
@@ -2815,7 +2862,7 @@ export default function PosCashierPage() {
                 )}
 
                 {(optionPickerProduct.variants ?? []).map((v) => {
-                  const out = optionPickerProduct.trackInventory && v.qtyOnHand <= 0;
+                  const out = !stock.fits({ productId: optionPickerProduct.id, variantId: v.id }, items);
                   const varPrice = resolveCatalogPrice(optionPickerProduct, {
                     variantId: v.id,
                     qty:
@@ -2861,6 +2908,7 @@ export default function PosCashierPage() {
                   return (
                     <button
                       key={u.unitId}
+                      disabled={!stock.fits({ productId: optionPickerProduct.id, conversionFactor: u.conversionFactor }, items)}
                       type="button"
                       onClick={() => {
                         addItem({
@@ -3290,6 +3338,7 @@ export default function PosCashierPage() {
                             {draft && <button type="button" onClick={() => setQrisOverride(null)}
                               className="py-2 font-semibold text-accent-violet">Ikuti rekening</button>}
                           </div>
+                          <p className="text-ink-secondary">MDR mengurangi penerimaan toko. Tagihan pelanggan tetap.</p>
                           {canEditQris ? (
                             <>
                               <MdrRateField id="qris-rate" limit={50} label="Tarif MDR QRIS (%)"
@@ -3650,21 +3699,25 @@ export default function PosCashierPage() {
                 </button>
               </div>
 
-              {cameraScanError ? (
+              <button type="button" onClick={() => setCameraFacing(cameraFacing === "user" ? "environment" : "user")}
+                className="mb-2 min-h-10 rounded-control bg-pastel-lilac px-3 text-xs font-semibold">
+                Gunakan kamera {cameraFacing === "user" ? "belakang" : "depan"}
+              </button>
+              {cameraScanError && (
                 <div className="rounded-tile border border-semantic-down/30 bg-semantic-downBg p-3.5 text-xs text-semantic-down">
                   <p className="font-semibold">{cameraScanError}</p>
                 </div>
-              ) : (
-                <div className="relative overflow-hidden rounded-tile border border-pastel-lavender/70 bg-ink-primary/90">
+              )}
+                <div hidden={!!cameraScanError} className="relative overflow-hidden rounded-tile border border-pastel-lavender/70 bg-ink-primary/90">
                   <video
                     ref={videoRef}
+                    autoPlay
                     playsInline
                     muted
                     className="aspect-[4/3] w-full object-cover"
                   />
                   <div className="pointer-events-none absolute inset-x-6 top-1/2 h-0.5 -translate-y-1/2 bg-accent-violet/80 shadow-[0_0_8px_#7C5CBF]" />
                 </div>
-              )}
 
               {cameraScanStatus && !cameraScanError && (
                 <p className="mt-3 rounded-control bg-white/85 px-3 py-2 text-center text-xs font-semibold text-ink-primary">

@@ -21,3 +21,34 @@ Sesudah dana masuk, buka **Transfer Antar Kas / Cairkan QRIS**. Pilih rekening Q
 ## Verifikasi lokal
 
 Gunakan PostgreSQL 16 dan build standalone. Jalankan `npm run test:integration` untuk jurnal, batas bebas, pembatalan, saldo dan arus kas. Jalankan `npm run test:qris` untuk pembacaan QR dari layar, izin pemilik, pembayaran gabungan dan audit. Jalankan `npm run test:commerce` untuk simulasi gateway dan perubahan izin ketika permintaan menunggu pembayaran. Semua menggunakan data uji.
+
+## Revisi kasir
+
+Jalankan SQL 26 setelah SQL 25. Muat ulang kasir sesudah pembaruan. Ketentuan [MDR QRIS](https://www.bi.go.id/id/publikasi/ruang-media/cerita-bi/Pages/mdr-qris.aspx) berlaku untuk QRIS statis dan dinamis. Pengaturan manual hanya menghitung biaya toko.
+
+### Stok
+
+Keranjang membatasi jumlah berdasarkan stok cabang dan varian. Satuan pak dan eceran memakai saldo dasar yang sama. Pesanan tunai yang masih dalam antrean lokal ikut mengurangi ketersediaan pada perangkat dan akun tersebut. Jasa tanpa pelacakan stok tetap bisa dijual.
+
+Saat menyimpan, server memeriksa ulang stok barang dan bahan resep sambil mengunci baris stok. Jika tidak cukup, seluruh penjualan dibatalkan di database. Periksa antrean konflik untuk nota offline. Jika pelanggan sudah membayar, cocokkan bukti penerimaan sebelum mencoba lagi. Beberapa perangkat yang offline tidak dapat saling memesan stok. Periksa stok minus lama melalui opname.
+
+### Pemindai
+
+- Kamera HP membutuhkan HTTPS dan izin kamera. Tekan ikon kamera atau F4. Hadapkan kode ke kamera, lalu jauhkan sebelum memindai kode yang sama lagi. Gunakan tombol ganti kamera bila perlu. Pembacaan dilakukan di perangkat. Buka pemindai sekali saat online agar pembaca cadangan dapat diunduh.
+- Untuk USB atau Bluetooth, gunakan mode keyboard HID dengan akhiran Enter atau Tab. Scanner dapat digunakan saat katalog terbuka. Gunakan F2 bila perangkat mengetik lambat atau kodenya kurang dari tiga karakter. Pemindaian otomatis tidak memotong input dari kolom catatan atau dialog pembayaran.
+- Uji perangkat fisik dengan SKU, EAN dan Code 128, lalu periksa kuantitas. Pengujian otomatis memakai video sintetis dan simulasi keyboard.
+
+### Selisih kas
+
+Buka **Pegawai & cabang** (mode pemula) atau **SDM & Cabang** (mode lanjutan), lalu pilih **Absensi Shift, Komisi & Estimasi Gaji**. Pilih periode dan cabang, lalu **Atasi selisih** pada shift tertutup. Pemilik dan pengelola keuangan dapat menyimpan alasan dan referensi bukti. Pilih **Dalam pemeriksaan** untuk menunda keputusan dan potongan gaji.
+
+| Tindakan | Dampak |
+|---|---|
+| Tetapkan sebagai surplus | Mempertahankan pendapatan surplus tanpa jurnal kedua |
+| Kembalikan ke pelanggan | Mengurangi laci dan membalik surplus setelah uang dikembalikan |
+| Kasir sudah mengganti | Menambah laci, membalik beban dan menonaktifkan potongan estimasi gaji |
+| Bebankan ke toko | Mempertahankan beban tanpa potongan gaji |
+| Potong gaji | Mengaktifkan potongan dalam estimasi bulan shift, tanpa mutasi laci |
+| Koreksi salah hitung | Membalik seluruh selisih jika hitung ulang persis sama dengan ekspektasi |
+
+Keputusan akhir berlaku sekali untuk seluruh selisih. Periksa dulu jurnal manual dan pembayaran gaji sebelumnya. Jangan gunakan untuk koreksi sebagian. Nominal tutup shift tetap tersedia. Jurnal koreksi memakai tanggal keputusan WIB. Jika beberapa shift aktif di cabang yang sama, selesaikan shift lain sebelum mencatat mutasi laci.
