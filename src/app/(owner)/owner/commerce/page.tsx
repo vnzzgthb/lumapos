@@ -1,5 +1,6 @@
 "use client";
 
+import { NativeQrisPanel } from "@/components/owner/NativeQrisPanel";
 import Link from "next/link";
 import { useAdminStore } from "@/stores/useAdminStore";
 import { useState } from "react";
@@ -158,7 +159,7 @@ export default function CommercePage() {
         <h1 className="text-xl font-bold">Kinerja 30 hari terakhir</h1>
         {owner && (
           <a href="#kanal" className="cta-pastel-gradient rounded-control px-4 py-3 font-semibold">
-            Menu QR & pesanan
+            QRIS, menu & pesanan
           </a>
         )}
       </div>
@@ -265,10 +266,13 @@ export default function CommercePage() {
       {owner && (
         <div id="kanal">
           {outletId ? (
-            <ChannelInbox key={scope + outletId} scope={scope} outletId={outletId} manage />
+            <>
+              <NativeQrisPanel key={"qris:" + scope + outletId} scope={scope} outletId={outletId} />
+              <ChannelInbox key={scope + outletId} scope={scope} outletId={outletId} manage />
+            </>
           ) : (
             <p className="bento-card p-5">
-              Pilih satu cabang di filter atas untuk membuat menu QR, menghubungkan kanal atau membuka antrean
+              Pilih satu cabang di filter atas untuk mengatur QRIS nominal, membuat menu QR, menghubungkan kanal atau membuka antrean
               pesanan.
             </p>
           )}

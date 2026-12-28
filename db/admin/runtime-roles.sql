@@ -70,6 +70,9 @@ END $identity$;
 GRANT EXECUTE ON FUNCTION public.platform_counts(uuid,uuid) TO lumapos_platform;
 DO $grant$
 BEGIN
+ IF to_regclass('public.native_qris') IS NOT NULL THEN
+   GRANT SELECT,INSERT,UPDATE,DELETE ON public.native_qris TO lumapos_app;
+ END IF;
  IF to_regprocedure('public.channel_exchange(text,text,text,jsonb)') IS NOT NULL THEN
    GRANT SELECT,INSERT,DELETE ON public.channel_links,public.period_closures TO lumapos_app;
    GRANT SELECT,UPDATE ON public.channel_orders TO lumapos_app;

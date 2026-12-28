@@ -18,6 +18,7 @@ export interface LiveOutletInfo {
   geofence_enabled: boolean;
   enabled_modes?: string[] | null;
   receipt_footer?: string | null;
+  native_qris?: import("@/lib/pos/nativeQris").NativeQris | null;
   qris_image_path?: string | null;
   receipt_logo_path?: string | null;
   rounding_unit: string | number;

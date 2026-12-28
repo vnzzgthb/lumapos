@@ -18,9 +18,10 @@ const env = {PATH:process.env.PATH, TZ:"Asia/Jakarta", LANG:"C"};
 const cli = (bin,args) => execFileSync(bin,args,{env,encoding:"utf8",timeout:60000});
 const standalone = ".next/standalone";
 const integration=process.argv[2]==="--integration";
+const qris=process.argv[2]==="--qris";
 const commerce=process.argv[2]==="--commerce";
 const register=process.argv[2]==="--register";
-assert.equal(process.argv.length,integration || register || commerce ? 3 : 2,"Uji lokal tidak menerima alamat target.");
+assert.equal(process.argv.length,integration || register || commerce || qris ? 3 : 2,"Uji lokal tidak menerima alamat target.");
 assert.notEqual(process.getuid?.(),0,"Jalankan sebagai pengguna biasa pada mesin uji.");
 assert.match(cli("initdb",["--version"]),/PostgreSQL\) 16\./);
 const files = integration ? [] : readdirSync(standalone);
@@ -324,7 +325,26 @@ async function registerTest() {
 
 try {
   await start();
-  if(commerce) {
+  if(qris) {
+    await seed();
+    const {b,o,owner,product}=branches[0];
+    await db.query(readFileSync("db/init/24-native-qris.sql","utf8"));
+    const account=await id(`INSERT INTO financial_accounts
+      (business_id,outlet_id,name,account_type,coa_code,mdr_rate_pct,mdr_min_amount)
+      VALUES($1,$2,'QR Toko','qris_settlement','1104',0.7,0)`,[b,o]);
+    execFileSync("python3",["scripts/test-native-qris.py"],{
+      stdio:["pipe","inherit","inherit"],timeout:120000,
+      input:JSON.stringify({base,owner:owner.cookie,cashier:clerks[0].cookie,outlet:o,account,second:branches[1].o})
+    });
+    const {rows}=await db.query(`SELECT net_amount::int,payment_surcharge_amount::int,
+        p.method,p.amount::int,p.mdr_fee_amount::int,p.net_settlement_amount::int,p.financial_account_id,
+        (SELECT qty_on_hand::int FROM inventory_balances WHERE product_id=$1) stock
+      FROM orders o JOIN order_payments p ON o.id=p.order_id`,[product]);
+    assert.deepEqual(rows,[{net_amount:5000,payment_surcharge_amount:0,method:"qris",amount:5000,
+      mdr_fee_amount:35,net_settlement_amount:4965,financial_account_id:account,stock:initial-1}]);
+    assert.equal((await db.query("SELECT count(*)::int n FROM audit_logs WHERE action IN ('QRIS_ACTIVATE','QRIS_DISABLE')")).rows[0].n,2);
+    console.log("OK Satu nota, pembayaran Rp5.000, MDR toko Rp35, settlement Rp4.965, stok dan audit sesuai");
+  } else if(commerce) {
     await seed();
     const {testCommerce}=await import("./test-commerce.mjs");
     await testCommerce({base,db,cfg,request,id,clerks,branches,payload,price,initial});
