@@ -25,6 +25,7 @@ import { resetTenantSessionScope } from "@/lib/storage/rehydrateStores";
 import { bentoCardVariants, bentoContainerVariants } from "@/lib/motion/presets";
 
 import { DAY, licenseState, matchesTenant, type Tenant as PlatformTenantRow } from "@/lib/platform/licenses";
+import { BillingDialog, BillingSummary } from "./Billing";
 import { LicenseDialog, dateWIB } from "./LicenseDialog";
 
 type DurationPreset = "7" | "30" | "90" | "365" | "custom" | "lifetime";
@@ -57,6 +58,7 @@ export default function SuperAdminPage() {
   const [deleteTarget, setDeleteTarget] = useState<PlatformTenantRow | null>(null);
   const [confirmation, setConfirmation] = useState("");
 
+  const [billing, setBilling] = useState<PlatformTenantRow | null>(null);
   const [selected, setSelected] = useState<PlatformTenantRow | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
@@ -297,6 +299,7 @@ export default function SuperAdminPage() {
             </button>
           ))}
         </div>
+        <BillingSummary tenants={tenants} onOpen={setBilling} />
         {/* Kartu Kredensial Sekali Salin */}
         {issuedCred && (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-accent-violet/35 bg-pastel-lilac/65 p-4 text-xs">
@@ -648,6 +651,8 @@ export default function SuperAdminPage() {
                       </div>
 
                       <fieldset disabled={busy} className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        {t.business_id && <button type="button" onClick={() => setBilling(t)}
+                          className="min-h-10 rounded-control bg-pastel-lilac px-3 text-xs font-bold text-accent-violet">Tagihan</button>}
                         <button
                           type="button"
                           onClick={() => {
@@ -758,6 +763,7 @@ export default function SuperAdminPage() {
           )}
         </dialog>
 
+        {billing && <BillingDialog row={billing} close={() => setBilling(null)} />}
         {selected && <LicenseDialog row={selected} busy={busy} error={errorMsg}
           onClose={() => {setSelected(null); setErrorMsg(null);}}
           submit={(fields,message) => void save(selected, fields, message)}/>}

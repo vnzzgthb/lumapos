@@ -18,10 +18,11 @@ const env = {PATH:process.env.PATH, TZ:"Asia/Jakarta", LANG:"C"};
 const cli = (bin,args) => execFileSync(bin,args,{env,encoding:"utf8",timeout:60000});
 const standalone = ".next/standalone";
 const integration=process.argv[2]==="--integration";
+const billing=process.argv[2]==="--billing";
 const qris=process.argv[2]==="--qris";
 const commerce=process.argv[2]==="--commerce";
 const register=process.argv[2]==="--register";
-assert.equal(process.argv.length,integration || register || commerce || qris ? 3 : 2,"Uji lokal tidak menerima alamat target.");
+assert.equal(process.argv.length,integration || register || commerce || billing || qris ? 3 : 2,"Uji lokal tidak menerima alamat target.");
 assert.notEqual(process.getuid?.(),0,"Jalankan sebagai pengguna biasa pada mesin uji.");
 assert.match(cli("initdb",["--version"]),/PostgreSQL\) 16\./);
 const files = integration ? [] : readdirSync(standalone);
@@ -89,6 +90,13 @@ async function start() {
     cfg.TEST_STATUS_FILE=join(dir,"test-status");
     writeFileSync(cfg.TEST_STATUS_FILE,"pending");
     cfg.NODE_OPTIONS+=" --require ./scripts/mock-qris.cjs";
+  }
+  if(billing) {
+    cfg.LUMAPOS_BILLING_WORKER="true";
+    const u=await id("INSERT INTO app_users(email,full_name,password_hash) VALUES ('auto@owner.lumapos.local','Uji Otomatis',crypt($1,gen_salt('bf')))",[secret()]);
+    await db.query("INSERT INTO businesses(name,owner_user_id) VALUES ('Uji Otomatis',$1)",[u]);
+    await db.query(`INSERT INTO platform_owner_whitelist(user_id,email,expires_at,billing_enabled,billing_days,billing_amount)
+      VALUES ($1,'auto@owner.lumapos.local',now()+interval '1 day',true,30,50000)`,[u]);
   }
   cfg.PORT=String(await port());
   base=`http://${host}:${cfg.PORT}`;
@@ -325,7 +333,11 @@ async function registerTest() {
 
 try {
   await start();
-  if(qris) {
+  if(billing) {
+    await seed();
+    const {testBilling}=await import("./test-billing.mjs");
+    await testBilling({base,db,cfg,request,branches,clerks});
+  } else if(qris) {
     await db.query(readFileSync("db/init/26-register-controls.sql","utf8"));
     await seed();
     const {b,o,owner,product}=branches[0];

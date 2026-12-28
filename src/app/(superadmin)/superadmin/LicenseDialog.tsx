@@ -4,18 +4,16 @@ import { X } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
 import { DAY, type LicenseEvent, type Tenant } from "@/lib/platform/licenses";
 
+import { dateWIB } from "@/lib/platform/billing";
+export { dateWIB };
+
 const actions: Record<LicenseEvent["action"], string> = {
+  billing: "Pengaturan tagihan diubah", issue: "Tagihan diterbitkan",
+  paid: "Tagihan lunas dan lisensi diperpanjang", cancel: "Tagihan dibatalkan",
   create: "Akun dibuat", edit: "Profil & kuota diperbarui", extend: "Diperpanjang",
   lifetime: "Beralih ke Lifetime", active: "Penangguhan dicabut",
   suspended: "Ditangguhkan", reset: "Sandi diatur ulang",
 };
-
-const formatter = new Intl.DateTimeFormat("id-ID", {
-  timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short",
-});
-export function dateWIB(value: string | number) {
-  return formatter.format(new Date(value)) + " WIB";
-}
 
 const input = "mt-1 h-11 w-full rounded-control border border-pastel-lavender bg-white px-3 font-normal";
 type Props = {
