@@ -144,6 +144,7 @@ async function recordStockIn(
   client: PoolClient,
   entry: {
     businessId: string; outletId: string; productId: string; variantId: string | null;
+    source?: "capital" | "surplus"; requestId?: string;
     kind: "initial" | "adjustment_in"; qty: Decimal; after: Decimal; cost: Decimal; notes: string;
   }
 ) {
@@ -159,11 +160,11 @@ async function recordStockIn(
      )
      INSERT INTO public.stock_movements
        (business_id, outlet_id, product_id, variant_id, batch_id, movement_type,
-        qty_change, qty_after, unit_cost, reference_type, notes, created_by)
+        qty_change, qty_after, unit_cost, reference_type, notes, created_by, receipt_source, reference_id)
      VALUES ($1, $2, $3, $4, (SELECT id FROM layer), $8::public.stock_movement_type,
-             $5, $6, $7, $9, $10, public.current_app_user_id())`,
+             $5, $6, $7, $9, $10, public.current_app_user_id(), $11, $12::uuid)`,
     [businessId, outletId, productId, variantId, qty.toFixed(4), after.toFixed(4), cost.toFixed(4),
-      kind, kind === "initial" ? "initial_stock" : "quick_restock", notes]
+      kind, kind === "initial" ? "initial_stock" : "quick_restock", notes, entry.source ?? "capital", entry.requestId ?? null]
   );
 }
 
@@ -208,13 +209,20 @@ async function syncDirectHpp(
 
   for (const outletId of outletIds) {
     for (const variantId of targetVariants) {
-      const bal = await client.query<{ id: string }>(
-        `SELECT id FROM public.inventory_balances
+      const bal = await client.query<{ id: string; qty_on_hand: string; avg_cost: string }>(
+        `SELECT id, qty_on_hand, avg_cost FROM public.inventory_balances
          WHERE business_id = $1 AND outlet_id = $2 AND product_id = $3
-           AND COALESCE(variant_id, $4::uuid) = COALESCE($5::uuid, $4::uuid)`,
+           AND COALESCE(variant_id, $4::uuid) = COALESCE($5::uuid, $4::uuid) FOR UPDATE`,
         [businessId, outletId, productId, NIL_UUID, variantId]
       );
       if (bal.rows[0]) {
+        // Existing inventory carries its own cost. Re-importing a SKU is not a receipt.
+        if (!new Decimal(bal.rows[0].qty_on_hand).isZero()) {
+          if (options.isUpdate && avgCost && !avgCost.eq(bal.rows[0].avg_cost)) {
+            throw { code: "P0001", message: "HPP stok yang masih ada mengikuti transaksi persediaan." };
+          }
+          continue;
+        }
         if (avgCost) {
           await client.query("UPDATE public.inventory_balances SET avg_cost = $1 WHERE id = $2", [
             safeCost.toFixed(4),
@@ -543,9 +551,9 @@ export async function GET(request: Request) {
                SELECT jsonb_agg(jsonb_build_object(
                  'id', ib.id, 'outlet_id', ib.outlet_id, 'variant_id', ib.variant_id,
                  'qty_on_hand', ib.qty_on_hand, 'reorder_point', ib.reorder_point,
-                 'avg_cost', ib.avg_cost, 'last_purchase_cost', ib.last_purchase_cost
+                 'avg_cost', ib.avg_cost, 'stock_unit_cost', ib.stock_unit_cost, 'last_purchase_cost', ib.last_purchase_cost
                ))
-               FROM public.inventory_balances ib
+               FROM public.inventory_valued ib
                WHERE ib.business_id = p.business_id AND ib.product_id = p.id
                  AND ($2::uuid IS NULL OR ib.outlet_id = $2::uuid)
              ), '[]'::jsonb) AS inventory_balances,
@@ -680,6 +688,11 @@ export async function POST(request: Request) {
     if (session.role !== "owner") {
       return NextResponse.json({ error: "Tambah stok cepat memerlukan akses pemilik." }, { status: 403 });
     }
+    const source = body.stockSource === undefined ? "capital" : body.stockSource;
+    const requestId = body.requestId;
+    if ((source !== "capital" && source !== "surplus") || (requestId !== undefined && !isUuid(requestId))) {
+      return NextResponse.json({ error: "Sumber barang atau ID permintaan tidak valid." }, { status: 400 });
+    }
     const qtyAdd = parseDecimal(body.qtyAdd, { maxDecimals: 4, allowZero: false });
     const unitCost =
       body.unitCost !== undefined && body.unitCost !== null && body.unitCost !== ""
@@ -715,6 +728,29 @@ export async function POST(request: Request) {
           throw { code: "P0001", message: "Pilih varian aktif milik produk ini." };
         }
 
+        // Serialize retries before touching quantity, FIFO layers or the ledger.
+        if (requestId) {
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+            [session.businessId + ":" + requestId.toLowerCase()]);
+          const prior = await client.query(
+            `SELECT m.outlet_id=$3 AND m.product_id=$4 AND m.variant_id IS NOT DISTINCT FROM $5::uuid
+                    AND m.qty_change=$6 AND m.receipt_source=$7 AND m.created_by=public.current_app_user_id()
+                    AND ($8::numeric IS NULL OR m.unit_cost=$8) AS matches, ib.qty_on_hand, ib.avg_cost
+             FROM public.stock_movements m LEFT JOIN public.inventory_balances ib
+               ON ib.business_id=m.business_id AND ib.outlet_id=m.outlet_id AND ib.product_id=m.product_id
+              AND ib.variant_id IS NOT DISTINCT FROM m.variant_id
+             WHERE m.business_id=$1 AND m.reference_type='quick_restock' AND m.reference_id=$2`,
+            [session.businessId, requestId, outletId, productId, variantId, qtyAdd.toFixed(4), source, unitCost?.toFixed(4) ?? null]
+          );
+          if (prior.rowCount) {
+            const row = prior.rows[0];
+            if (!row.matches || row.qty_on_hand == null) {
+              throw { code: "P0001", message: "ID sudah digunakan. Periksa kartu stok sebelum menambah lagi." };
+            }
+            return { qtyAfter: Number(row.qty_on_hand), avgCost: Number(row.avg_cost) };
+          }
+        }
+
         // The unique balance index also covers a NULL variant. A concurrent first
         // receipt waits here and then adds to the committed row in the same statement.
         const result = await client.query<{ qty_on_hand: string; avg_cost: string }>(
@@ -738,7 +774,7 @@ export async function POST(request: Request) {
         const qtyAfter = new Decimal(result.rows[0].qty_on_hand);
         const finalCost = new Decimal(result.rows[0].avg_cost);
         await recordStockIn(client, {
-          businessId: session.businessId, outletId, productId, variantId, kind: "adjustment_in",
+          businessId: session.businessId, outletId, productId, variantId, kind: "adjustment_in", source, requestId,
           qty: qtyAdd, after: qtyAfter, cost: unitCost ?? finalCost,
           notes: strField(body.notes, 200) || "Stok masuk cepat",
         });

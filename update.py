@@ -31,6 +31,7 @@ MIGRATIONS = (
     ("19-account-postings.sql", "1faf813cfd0fc222736e9e50a60838b29118db7be2ee9cde834dffd026f1b80c"),
     ("20-kds-status.sql", "6511415d8915e5f3f82a3330ef98b87592374870f08af635ab1f4a90ab8e51da"),
     ("21-shift-waiver.sql", "df9934c3fa648ede5418960428f4804537841f8fa92c8fe2cec7cde4ffdbaec7"),
+    ("22-stock-postings.sql", "89ccd55346426473607dd09e9d5577d5c44235d8335ced74f9e07af23ac286b6"),
 )
 LOCAL = 'http://127.0.0.1:3200'
 

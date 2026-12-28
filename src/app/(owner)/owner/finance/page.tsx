@@ -273,7 +273,7 @@ export default function OwnerFinancePage() {
     : accounts[0]?.id ?? "";
   const activeExpAccId = accounts.some((a) => a.id === expAccId)
     ? expAccId
-    : beginner && accounts.length > 1 ? "" : accounts[0]?.id ?? "";
+    : accounts.length > 1 ? "" : accounts[0]?.id ?? "";
 
   const totalLiquidCash = useMemo(
     () =>

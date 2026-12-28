@@ -70,6 +70,10 @@ END $identity$;
 GRANT EXECUTE ON FUNCTION public.platform_counts(uuid,uuid) TO lumapos_platform;
 DO $grant$
 BEGIN
+ IF to_regprocedure('public.post_stock_receipt(uuid,bigint,text,boolean)') IS NOT NULL THEN
+   GRANT EXECUTE ON FUNCTION public.post_stock_receipt(uuid,bigint,text,boolean) TO lumapos_app;
+   GRANT SELECT ON public.inventory_valued TO lumapos_app;
+ END IF;
  IF to_regprocedure('public.set_shift_variance_waived(uuid,uuid,boolean)') IS NOT NULL THEN
    GRANT EXECUTE ON FUNCTION public.set_shift_variance_waived(uuid,uuid,boolean) TO lumapos_app;
  END IF;
