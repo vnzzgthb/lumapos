@@ -51,6 +51,9 @@ const topics = [
   ["Produk belum muncul di kasir", "Periksa cabang, status produk, pilihan untuk dijual dan jumlah stok. Untuk jasa, pilih tipe Jasa.", "/owner/products"],
   ["Pembayaran dan QRIS", "Buka Rekening & pencairan QRIS untuk memeriksa biaya. Atur gambar QR di Pegawai & cabang. Pencairan yang sudah masuk bank dicatat sebagai transfer dari QRIS ke bank.", "/owner/finance"],
   ["Penjualan pertama", "Pilih cabang yang sama di kasir, buka shift dan hitung uang awal. Pilih produk, tekan Bayar, lalu periksa nota. Jika koneksi putus, cek riwayat sebelum menagih lagi.", "/pos/shift"],
+  ["Antrean offline dan nota sementara", "Di Kasir, ketuk status koneksi. Cocokkan kode OFF dengan nomor nota setelah sinkronisasi. Jika belum ada konfirmasi, jangan tagih ulang. Buka kembali dengan akun dan cabang yang sama di perangkat asal.", "/pos"],
+  ["Printer, laci dan layar pelanggan", "Ketuk status koneksi di Kasir. Pilih 58 atau 80 mm, lalu uji printer USB atau Bluetooth. Buka layar pelanggan dan pindahkan jendelanya ke monitor kedua. Laci terhubung ke printer ESC/POS.", "/pos"],
+  ["Pemindai barcode", "Tekan F2 lalu pindai kode dan akhiri dengan Enter. F4 membuka kamera. Tekan F8 untuk meninjau pembayaran sebelum menyimpan transaksi.", "/pos"],
   ["Kas kurang saat tutup shift", "Periksa riwayat shift dan potongan gaji di menu Pegawai. Pembebasan potongan tidak mengubah uang di laci.", "/owner/staff"],
 ];
 

@@ -581,6 +581,8 @@ Jika ada beberapa rekening QRIS aktif, kasir harus memilih rekening yang sesuai.
 5. **Koreksi transaksi.** Untuk nota selesai, buka `/pos/history` dan ajukan void atau refund dengan alasan. Tunggu keputusan Admin Utama. Periksa status nota, stok dan jurnal pembalik setelah disetujui.
 6. **Tutup shift.** Pastikan antrean offline sudah terkirim dan pengajuan kas selesai. Di `/pos/shift` pilih **Blind Closing Shift**. Hitung dan masukkan uang fisik. Ekspektasi serta selisih ditampilkan setelah penutupan. Simpan rekap untuk serah terima.
 
+Untuk menyiapkan pemindai, printer, laci kas dan monitor kedua, ikuti [panduan perangkat dan antrean Tahap 20](docs/TAHAP-20.md).
+
 Jika jaringan putus, pertahankan data browser dan ikuti [panduan antrean offline dan pemulihan PWA](docs/TAHAP-14.md). Sambungkan kembali perangkat dengan usaha, cabang, kasir dan shift asal. Periksa riwayat sebelum memasukkan ulang transaksi agar nota tidak ganda.
 
 | Pekerjaan tambahan | Halaman |

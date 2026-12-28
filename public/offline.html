@@ -42,19 +42,25 @@
         }
       } catch { /* Storage may be disabled. */ }
       let busy = false;
+      let attempts = 0;
       async function check() {
         if (busy || document.hidden) return;
         busy = true;
+        attempts++;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
         try {
           const res = await fetch("/api/health", {cache:"no-store",credentials:"omit",signal:controller.signal});
           if (res.ok && (await res.json()).database === "connected") {
+            const page = await fetch("/pos", {method:"HEAD",cache:"no-store",signal:controller.signal});
+            if (!page.ok) return;
             status.textContent = "Terhubung. Membuka kasir…";
             location.replace("/pos");
+            return;
           }
-        } catch { /* Wait for the server, even if the browser reports online. */ }
+        } catch { /* Network is still unavailable. */ }
         finally {clearTimeout(timer); busy = false;}
+        if (attempts >= 2) status.textContent = "Masih menunggu server. Pemeriksaan otomatis setiap 15 detik.";
       }
       status.textContent = "Kasir akan terbuka kembali saat server terhubung.";
       window.addEventListener("online", check);

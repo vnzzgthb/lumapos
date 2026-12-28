@@ -1,6 +1,6 @@
 // Only a public recovery page. Never store application pages, receipts or API responses.
 const prefix = "lumapos-recovery-";
-const cacheName = prefix + "v2";
+const cacheName = prefix + "v3";
 const fallback = "/offline.html";
 
 self.addEventListener("install", (event) => {
@@ -23,7 +23,13 @@ self.addEventListener("fetch", (event) => {
   if (request.mode !== "navigate" || request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
-  event.respondWith(fetch(request).catch(async () =>
-    (await caches.match(fallback, { cacheName })) || Response.error()
-  ));
+  event.respondWith((async () => {
+    let response;
+    try {
+      response = await fetch(request);
+      // A gateway outage can return a normal HTTP response while the device is online.
+      if (!/^\/pos\/?$/.test(url.pathname) || ![502, 503, 504].includes(response.status)) return response;
+    } catch { /* Reuse only the public recovery screen. */ }
+    return (await caches.match(fallback, { cacheName })) || response || Response.error();
+  })());
 });

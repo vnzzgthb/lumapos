@@ -10,8 +10,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Search,
   ScanBarcode,
-  Wifi,
-  WifiOff,
+  Usb,
   PauseCircle,
   Trash2,
   Plus,
@@ -63,9 +62,13 @@ import {
 } from "@/lib/offline/syncEngine";
 import {
   buildWhatsappReceiptMessage,
-  printViaWebBluetoothEscPos,
+  sendBluetooth, sendUsb, receiptBytes, drawerBytes,
   type ThermalReceiptPayload,
 } from "@/lib/pos/escposBluetooth";
+
+import { RegisterTools } from "@/components/pos/RegisterTools";
+import { useTillConnection } from "@/hooks/useTillConnection";
+import { usePreference } from "@/components/owner/Beginner";
 
 const DEMO_CATEGORIES = ["Semua", "Minuman", "Makanan", "Grosir", "Jasa"];
 const PASTEL_ACCENTS = ["#F4E7F8", "#C3C7F4", "#F2DDDC", "#F6BCBA", "#E3AADD", "#C8A8E9"];
@@ -234,7 +237,13 @@ export default function PosCashierPage() {
   const [activeCategory, setActiveCategory] = useState("Semua");
   const [storageError, setStorageError] = useState(false);
   const submittingRef = useRef(false);
-  const [isOnline, setIsOnline] = useState(true);
+  const [scanNotice, setScanNotice] = useState("");
+  const [widePaper, saveWidePaper] = usePreference("lumapos:printer:80mm", false);
+  const paper = widePaper ? 80 : 58;
+  const [drawerTransport, setDrawerTransport] = useState("usb");
+  const pulsedInvoice = useRef("");
+  const [drawerSent, setDrawerSent] = useState(false);
+  const printLock = useRef(false);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
   const [conflictOfflineCount, setConflictOfflineCount] = useState(0);
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
@@ -301,10 +310,13 @@ export default function PosCashierPage() {
       kitchenNotes?: string;
     }[];
     offline: boolean;
+    cashReceipt?: boolean;
   } | null>(null);
 
   const { demoMode, me, ops, effectiveOutletId, invalidatePos } = usePosLiveData();
   const { selectedOutletId, setSelectedOutletId } = useOwnerFilterStore();
+  const connection = useTillConnection(demoMode);
+  const isOnline = connection !== "offline";
   const canSwitchBranch = me?.role === "owner" || me?.role === "co_owner_finance";
   const ownerOutletsQuery = useQuery({
     queryKey: ["owner-staff", "directory", me?.businessId, me?.userId, me?.role, me?.outletId],
@@ -797,7 +809,7 @@ export default function PosCashierPage() {
         await offlineDb.offlineOrders
           .where("business_id")
           .equals("demo-biz")
-          .modify({ sync_status: "synced" });
+          .modify({ sync_status: "synced", payload: {} });
         await refreshOfflineCount();
         return;
       }
@@ -818,13 +830,8 @@ export default function PosCashierPage() {
   // Monitor status online/offline browser & event sync dari engine layout
   useEffect(() => {
     const generation = queueGeneration;
-    setIsOnline(navigator.onLine);
     void refreshOfflineCount();
-    const onUp = () => {
-      setIsOnline(true);
-      void refreshOfflineCount();
-    };
-    const onDown = () => setIsOnline(false);
+    const onUp = () => { void refreshOfflineCount(); };
     const onSyncUpdated = () => {
       void refreshOfflineCount();
       invalidatePos();
@@ -834,13 +841,11 @@ export default function PosCashierPage() {
     };
     window.addEventListener("storage", onOtherTab);
     window.addEventListener("online", onUp);
-    window.addEventListener("offline", onDown);
     window.addEventListener(OFFLINE_SYNC_EVENT, onSyncUpdated);
     return () => {
       generation.current += 1;
       window.removeEventListener("storage", onOtherTab);
       window.removeEventListener("online", onUp);
-      window.removeEventListener("offline", onDown);
       window.removeEventListener(OFFLINE_SYNC_EVENT, onSyncUpdated);
     };
   }, [refreshOfflineCount, invalidatePos]);
@@ -893,7 +898,7 @@ export default function PosCashierPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || submittingPay) return;
+      if (e.key !== "Escape" || e.defaultPrevented || submittingPay || btPrinting || document.querySelector("dialog[open]")) return;
       if (dialog === "camera") setCameraScanOpen(false);
       else if (dialog === "conflict") setConflictModalOpen(false);
       else if (dialog === "payment") {
@@ -910,7 +915,7 @@ export default function PosCashierPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dialog, submittingPay, checkoutSuccess, promoInputOpen]);
+  }, [dialog, submittingPay, checkoutSuccess, promoInputOpen, btPrinting]);
 
   const hasCatalogFilter = Boolean(searchQuery.trim()) || activeCategory !== "Semua";
   const filteredProducts = useMemo(() => {
@@ -1090,12 +1095,44 @@ export default function PosCashierPage() {
     if (e.key !== "Enter") return;
     const raw = searchQuery.trim();
     if (!raw) return;
+    e.preventDefault();
     const res = matchAndAddBarcode(raw);
-    if (res.ok) {
-      e.preventDefault();
-      setSearchQuery("");
-    }
+    setScanNotice(res.ok ? res.label ?? "Produk ditambahkan" : res.reason ?? "Kode tidak dikenal.");
+    if (res.ok) setSearchQuery("");
+    else e.currentTarget.select();
   };
+
+  const focusScan = useCallback(() => {
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, []);
+  const beginPayment = useCallback(() => {
+    if (!items.length || submittingRef.current) return;
+    setPayError(null);
+    setSplitEnabled(false);
+    setSplitAmount1(0);
+    setCashTendered(totals.netAmount);
+    setPayModalOpen(true);
+  }, [items.length, totals.netAmount]);
+
+  useEffect(() => {
+    if (!scanNotice) return;
+    const timer = window.setTimeout(() => setScanNotice(""), 3000);
+    return () => clearTimeout(timer);
+  }, [scanNotice]);
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.repeat || e.isComposing ||
+          dialog || promoInputOpen || document.querySelector("dialog[open]")) return;
+      if (e.key === "F2") focusScan();
+      else if (e.key === "F4") setCameraScanOpen(true);
+      else if (e.key === "F8") beginPayment();
+      else return;
+      e.preventDefault();
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [dialog, promoInputOpen, focusScan, beginPayment]);
 
   const handleQuickCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1215,12 +1252,14 @@ export default function PosCashierPage() {
   const needsConnection = splitEnabled || payMethod === "qris" || payMethod === "bank_transfer";
   const handleCompletePayment = async () => {
     if (submittingPay || submittingRef.current) return;
-    if (!navigator.onLine && needsConnection) {
+    if ((!navigator.onLine || !isOnline) && needsConnection) {
       setPayError("QRIS, transfer dan pembayaran campuran memerlukan koneksi.");
       return;
     }
     setPayError(null);
     setBtFeedback(null);
+    setDrawerSent(false);
+    setDrawerTransport("usb" in navigator ? "usb" : "ble");
     const methodLabel = (m: string) =>
       m === "cash"
         ? "Tunai"
@@ -1304,6 +1343,7 @@ export default function PosCashierPage() {
           idempotency_key: idempotencyKey,
           business_id: "demo-biz",
           outlet_id: "demo-outlet",
+          cashier_id: "demo",
           shift_id: "demo-shift",
           payload: { items, payments: [{ method: payMethod, amount: paid }] },
           local_invoice_ref: invoiceNo,
@@ -1339,6 +1379,7 @@ export default function PosCashierPage() {
         paymentSurchargeAmount,
         payMethod,
         payLabel: activePayLabel,
+        cashReceipt: !splitEnabled && payMethod === "cash" && paid > 0,
         orderType,
         items: itemSnapshots,
         offline: !isOnline,
@@ -1452,7 +1493,7 @@ export default function PosCashierPage() {
 
     const key = idempotencyKey;
     const localRef = `OFF-${key.slice(0, 6).toUpperCase()}`;
-    const online = navigator.onLine;
+    const online = navigator.onLine && isOnline;
     if (!online && needsConnection) {
       setPayError("Pembayaran ini memerlukan koneksi.");
       return;
@@ -1483,6 +1524,7 @@ export default function PosCashierPage() {
         paymentSurchargeAmount,
         payMethod,
         payLabel: activePayLabel,
+        cashReceipt: !splitEnabled && payMethod === "cash" && paid > 0,
         orderType,
         items: itemSnapshots,
         offline: true,
@@ -1515,6 +1557,7 @@ export default function PosCashierPage() {
       void refreshOfflineCount();
       const res = await lumaposApi.checkoutPos(rpcPayload).catch(async (err) => {
         if (isTransportFailure(err)) {
+          window.dispatchEvent(new Event("lumapos:check-server"));
           await offlineDb.offlineOrders.update(key, { sync_status: "pending", verify_only: needsConnection });
           showPending(needsConnection);
         } else {
@@ -1561,6 +1604,7 @@ export default function PosCashierPage() {
         paymentSurchargeAmount: Number(res.payment_surcharge_amount ?? paymentSurchargeAmount),
         payMethod,
         payLabel: activePayLabel,
+        cashReceipt: !splitEnabled && payMethod === "cash" && paid > 0,
         orderType,
         items: itemSnapshots,
         offline: false,
@@ -1620,17 +1664,34 @@ export default function PosCashierPage() {
     };
   };
 
-  const handleBluetoothPrint = async () => {
+  const canPulse = !demoMode && !!checkoutSuccess?.cashReceipt && !checkoutSuccess.offline && checkoutSuccess.netAmount > 0;
+  const handleDevice = async (method: string, drawer = false) => {
     const payload = buildThermalPayload();
-    if (!payload) return;
+    if (printLock.current || !payload || !checkoutSuccess) return;
+    if (drawer) {
+      if (!canPulse || pulsedInvoice.current === checkoutSuccess.invoice ||
+          !window.confirm("Buka laci untuk nota tunai " + checkoutSuccess.invoice + "?")) return;
+      pulsedInvoice.current = checkoutSuccess.invoice;
+      setDrawerSent(true);
+    }
+    printLock.current = true;
     setBtFeedback(null);
     setBtPrinting(true);
     try {
-      await printViaWebBluetoothEscPos(payload);
-      setBtFeedback("Struk berhasil dikirim ke printer Bluetooth 58mm.");
+      const bytes = drawer ? drawerBytes() : receiptBytes(payload, paper);
+      await (method === "usb" ? sendUsb : sendBluetooth)(bytes);
+      setDrawerTransport(method);
+      setBtFeedback(drawer ? "Perintah buka laci dikirim." : `Data struk ${paper} mm dikirim. Periksa hasil cetak.`);
     } catch (err) {
-      setBtFeedback((err as Error).message || "Gagal mencetak via Bluetooth.");
+      if (err instanceof Error && err.name === "NotFoundError") {
+        setBtFeedback("Tidak ada printer yang dipilih.");
+        if (drawer) { pulsedInvoice.current = ""; setDrawerSent(false); }
+      } else {
+        setBtFeedback(drawer ? "Periksa laci secara langsung. Perintah tidak diulang otomatis."
+          : "Periksa printer dan izin perangkat. Gunakan cetak browser jika perlu.");
+      }
     } finally {
+      printLock.current = false;
       setBtPrinting(false);
     }
   };
@@ -1648,7 +1709,7 @@ export default function PosCashierPage() {
   const handlePrintThermalReceipt = () => {
     if (!checkoutSuccess) return;
     const win = window.open("", "_blank", "width=340,height=640");
-    if (!win) return;
+    if (!win) { setBtFeedback("Izinkan pop-up untuk mencetak struk."); return; }
     const esc = (s: string) =>
       s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const payLabel =
@@ -1679,7 +1740,7 @@ export default function PosCashierPage() {
       ? `${window.location.origin}${lumaposApi.getUploadUrl(ops.outlet.receipt_logo_path)}`
       : "";
     const html = `<!doctype html><html><head><meta charset="utf-8"/><title>Struk ${esc(checkoutSuccess.invoice)}</title>
-      <style>@page{size:58mm auto;margin:4mm;}body{font-family:ui-monospace,monospace;font-size:11px;color:#111;width:54mm;margin:0 auto;}h1{font-size:14px;margin:0 0 2px;text-align:center;}p{margin:2px 0;text-align:center;}hr{border:0;border-top:1px dashed #333;margin:6px 0;}table{width:100%;border-collapse:collapse;}td{font-size:11px;}.logo{display:block;max-height:44px;max-width:44mm;margin:0 auto 5px;object-fit:contain;}</style>
+      <style>@page{size:auto;margin:2mm;}body{font-family:ui-monospace,monospace;font-size:11px;color:#111;width:${widePaper ? 76 : 54}mm;overflow-wrap:anywhere;margin:0 auto;}h1{font-size:14px;margin:0 0 2px;text-align:center;}p{margin:2px 0;text-align:center;}hr{border:0;border-top:1px dashed #333;margin:6px 0;}table{width:100%;border-collapse:collapse;}td{font-size:11px;}.logo{display:block;max-height:44px;max-width:44mm;margin:0 auto 5px;object-fit:contain;}</style>
       </head><body>
       ${logoUrl ? `<img class="logo" src="${esc(logoUrl)}" alt="Logo"/>` : ""}
       <h1>${esc(outletTitle)}</h1>
@@ -1736,11 +1797,12 @@ export default function PosCashierPage() {
           </p>
         )}
         {/* Header Bar Kasir */}
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
-          <div>
+        <div className="mb-3 flex flex-col gap-2.5">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-lg font-bold tracking-tight text-ink-primary">
-                POS Kasir — {outletTitle}
+              <h1 className="break-words text-lg font-bold tracking-tight text-ink-primary">
+                {outletTitle}
               </h1>
               {canSwitchBranch && switchableOutlets.length > 1 && (
                 <div className="inline-flex items-center gap-1 rounded-full border border-pastel-lavender/80 bg-white/85 px-2.5 py-1 text-[11px] font-semibold text-accent-violet">
@@ -1766,13 +1828,28 @@ export default function PosCashierPage() {
                 </div>
               )}
             </div>
-            <p className="text-xs text-ink-secondary">
-              {shiftIsOpen ? shiftBadgeLabel : "Shift Ditutup — Buka di Menu Shift"} • {cashierTitle} • Anti-Fraud Aktif
+            <p className="break-words text-xs text-ink-secondary">
+              {shiftIsOpen ? shiftBadgeLabel : "Shift Ditutup — Buka di Menu Shift"} · {cashierTitle}
             </p>
+            </div>
+            <RegisterTools key={JSON.stringify([offlineScope, liveShift?.id])}
+              scope={offlineScope} status={connection} pending={pendingOfflineCount}
+              busy={syncingOffline} sync={handleManualOfflineSync} focusScan={focusScan}
+              paper={paper} setPaper={width => saveWidePaper(width === 80)}
+              view={{
+                outlet: outletTitle,
+                state: checkoutSuccess ? checkoutSuccess.offline ? "pending" : "confirmed" : "cart",
+                total: checkoutSuccess?.netAmount ?? (payModalOpen ? grandTotalDue : totals.netAmount),
+                change: checkoutSuccess?.change ?? 0,
+                lines: (checkoutSuccess?.items ?? items).map(line => {
+                  const gross = new Decimal(line.unitPrice).plus(line.modifiersTotal ?? 0).times(line.qty).toDecimalPlaces(2);
+                  return { name: line.name, qty: line.qty,
+                    amount: gross.minus(gross.times(line.itemDiscountPct).div(100).toDecimalPlaces(2)).toNumber() };
+                }),
+              }} />
           </div>
-
-          <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
-            <div className="relative min-w-[9rem] flex-1 sm:w-64 sm:flex-initial">
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <div className="relative min-w-[10rem] flex-1">
               <Search
                 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
                 strokeWidth={1.75}
@@ -1783,15 +1860,15 @@ export default function PosCashierPage() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={handleBarcodeEnter}
                 aria-label="Cari produk atau pindai barcode"
-                placeholder="Cari produk…"
+                placeholder="Cari atau pindai kode" enterKeyHint="search"
                 title="Cari produk atau masukkan barcode dan tekan Enter"
-                className="h-10 w-full rounded-full border border-white/90 bg-white/85 pl-10 pr-10 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none"
+                className="h-11 w-full rounded-2xl border border-pastel-lavender bg-white pl-10 pr-12 text-base sm:text-sm text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => setCameraScanOpen(true)}
-                title="Scan Barcode via Kamera HP/Tablet"
-                className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-pastel-lilac/80 text-accent-violet transition hover:bg-pastel-lavender"
+                aria-label="Pindai dengan kamera" title="Pindai dengan kamera (F4)"
+                className="absolute right-1 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-pastel-lilac/80 text-accent-violet transition hover:bg-pastel-lavender"
               >
                 <Camera className="h-3.5 w-3.5" strokeWidth={1.85} />
               </button>
@@ -1810,7 +1887,7 @@ export default function PosCashierPage() {
                   strokeWidth={2}
                 />
                 <span className="tabular-nums">
-                  {syncingOffline ? "Sync..." : `${pendingOfflineCount} Antrean • Sync`}
+                  {syncingOffline ? "Mengirim…" : `${pendingOfflineCount} Antrean · Kirim`}
                 </span>
               </button>
             )}
@@ -1826,25 +1903,15 @@ export default function PosCashierPage() {
                 className="inline-flex h-10 items-center gap-1.5 rounded-full border border-semantic-down/40 bg-semantic-downBg px-3 text-xs font-bold text-semantic-down transition hover:bg-white"
               >
                 <AlertCircle className="h-3.5 w-3.5" strokeWidth={2} />
-                <span className="tabular-nums">{conflictOfflineCount} Gagal Sync</span>
+                <span className="tabular-nums">{conflictOfflineCount} Perlu ditinjau</span>
               </button>
             )}
 
-            <span
-              className={`inline-flex h-10 items-center gap-1.5 rounded-full px-2.5 min-[360px]:px-3.5 text-xs font-semibold ${
-                isOnline
-                  ? "bg-semantic-upBg text-semantic-up"
-                  : "bg-semantic-warnBg text-semantic-warn"
-              }`}
-            >
-              {isOnline ? (
-                <Wifi className="h-3.5 w-3.5" strokeWidth={2} />
-              ) : (
-                <WifiOff className="h-3.5 w-3.5" strokeWidth={2} />
-              )}
-              <span>{!isOnline ? "Offline" : pendingOfflineCount || conflictOfflineCount ? "Terhubung" : "Live Sync"}</span>
-            </span>
           </div>
+          {scanNotice && <p role="status" className="break-words rounded-control bg-pastel-lilac px-3 py-2 text-xs font-semibold">{scanNotice}</p>}
+          {!isOnline && <p role="status" className="rounded-control bg-semantic-warnBg px-3 py-2 text-xs text-semantic-warn">
+            Biarkan kasir terbuka. Tunai dan kasbon akan masuk antrean. Stok diperiksa saat terhubung.
+          </p>}
         </div>
 
         {/* Category Filter Pills */}
@@ -2456,16 +2523,10 @@ export default function PosCashierPage() {
           <motion.button
             whileTap={{ scale: 0.985 }}
             disabled={items.length === 0}
-            onClick={() => {
-              setPayError(null);
-              setSplitEnabled(false);
-              setSplitAmount1(0);
-              setCashTendered(totals.netAmount);
-              setPayModalOpen(true);
-            }}
+            onClick={beginPayment}
             className="cta-pastel-gradient mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-control text-sm font-bold shadow-bento disabled:opacity-45"
           >
-            <span>Bayar Sekarang</span>
+            <span>Bayar Sekarang</span><kbd className="hidden rounded border border-white/60 px-1.5 text-xs xl:inline">F8</kbd>
             <ArrowRight className="h-4 w-4" strokeWidth={2} />
           </motion.button>
         </div>
@@ -2836,26 +2897,37 @@ export default function PosCashierPage() {
                     </p>
                   </div>
                   {btFeedback && (
-                    <p className="mb-3 rounded-xl bg-pastel-lilac/50 px-3 py-2 text-[11px] font-semibold text-accent-violet">
+                    <p role="status" className="mb-3 rounded-xl bg-pastel-lilac/50 px-3 py-2 text-[11px] font-semibold text-accent-violet">
                       {btFeedback}
                     </p>
                   )}
+                  <div className="mb-3 flex items-center justify-between gap-2 text-xs">
+                    <label htmlFor="paper-width">Lebar struk</label>
+                    <select id="paper-width" className="h-11 rounded-control border border-pastel-lavender bg-white px-3" value={paper}
+                      disabled={btPrinting} onChange={e => saveWidePaper(e.target.value === "80")}>
+                      <option value="58">58 mm</option><option value="80">80 mm</option>
+                    </select>
+                  </div>
                   <div className="grid grid-cols-2 gap-2.5">
-                    <button
+                    <button disabled={btPrinting}
                       onClick={handlePrintThermalReceipt}
                       className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-lavender bg-white text-xs font-semibold text-ink-primary hover:bg-pastel-lilac/30"
                     >
                       <Printer className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
-                      <span>Cetak 58mm</span>
+                      <span>Cetak {paper} mm</span>
                     </button>
                     <button
                       type="button"
-                      disabled={btPrinting}
-                      onClick={() => void handleBluetoothPrint()}
+                      disabled={btPrinting || !("bluetooth" in navigator)}
+                      onClick={() => void handleDevice("ble")}
                       className="flex h-10 items-center justify-center gap-1.5 rounded-control border border-pastel-periwinkle bg-pastel-periwinkle/20 text-xs font-semibold text-accent-periwinkle hover:bg-pastel-periwinkle/35 disabled:opacity-55"
                     >
                       <Bluetooth className="h-4 w-4" strokeWidth={1.75} />
                       <span>{btPrinting ? "Mencetak..." : "Bluetooth"}</span>
+                    </button>
+                    <button type="button" disabled={btPrinting || !("usb" in navigator)} onClick={() => void handleDevice("usb")}
+                      className="flex min-h-11 items-center justify-center gap-2 rounded-control border border-pastel-lavender bg-white text-xs font-bold disabled:opacity-50">
+                      <Usb size={16} strokeWidth={1.75} />USB
                     </button>
                     <button
                       type="button"
@@ -2866,7 +2938,17 @@ export default function PosCashierPage() {
                       <MessageCircle className="h-4 w-4" strokeWidth={1.75} />
                       <span>Kirim WA</span>
                     </button>
-                    <button
+                    {canPulse && <div className="col-span-2 flex gap-2">
+                      <select aria-label="Sambungan laci" disabled={btPrinting || drawerSent}
+                        className="min-w-0 rounded-control border border-pastel-lavender bg-white px-2 text-xs"
+                        value={drawerTransport} onChange={e => setDrawerTransport(e.target.value)}>
+                        <option value="usb">USB</option><option value="ble">Bluetooth</option>
+                      </select>
+                      <button type="button" disabled={btPrinting || drawerSent || !((drawerTransport === "usb" ? "usb" : "bluetooth") in navigator)}
+                        className="min-h-11 flex-1 rounded-control bg-pastel-lilac text-xs font-bold disabled:opacity-50"
+                        onClick={() => void handleDevice(drawerTransport, true)}>Buka laci kas</button>
+                    </div>}
+                    <button disabled={btPrinting}
                       onClick={() => {
                         setMobileCartOpen(false);
                         setCheckoutSuccess(null);

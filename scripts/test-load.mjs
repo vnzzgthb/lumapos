@@ -18,7 +18,8 @@ const env = {PATH:process.env.PATH, TZ:"Asia/Jakarta", LANG:"C"};
 const cli = (bin,args) => execFileSync(bin,args,{env,encoding:"utf8",timeout:60000});
 const standalone = ".next/standalone";
 const integration=process.argv[2]==="--integration";
-assert.equal(process.argv.length,integration?3:2,"Uji lokal tidak menerima alamat target.");
+const register=process.argv[2]==="--register";
+assert.equal(process.argv.length,integration || register ? 3 : 2,"Uji lokal tidak menerima alamat target.");
 assert.notEqual(process.getuid?.(),0,"Jalankan sebagai pengguna biasa pada mesin uji.");
 assert.match(cli("initdb",["--version"]),/PostgreSQL\) 16\./);
 const files = integration ? [] : readdirSync(standalone);
@@ -282,9 +283,38 @@ async function exercise(){
   await reconcile();
 }
 
+// Browser tests share the disposable server and isolated database with the load suite.
+async function registerTest() {
+  const email="register@test.invalid", pw=secret();
+  const u=await id("INSERT INTO app_users(email,full_name,password_hash) VALUES ($1,'Uji Kasir',crypt($2,gen_salt('bf')))",[email,pw]);
+  await db.query("INSERT INTO platform_owner_whitelist(user_id,email,max_outlets,max_staff,expires_at) VALUES ($1,$2,2,8,now()+interval '30 days')",[u,email]);
+  const login=()=>request("/api/auth/login","",{identifier:email,secret:pw,loginKind:"owner"});
+  const {businessId:b,outletId:o}=await request("/api/onboarding",await login(),{
+    businessName:"Uji perangkat",businessType:"retail",taxEntityType:"individual",costingMethod:"moving_average",
+    outletName:"Cabang A",outletCode:"CAB1",taxRate:"0",initialCash:"100000",initialBank:"0",
+  },null,201);
+  const cookie=await login();
+  const {id:product}=await request("/api/owner/products",cookie,{
+    sku:"R01",barcode:"89900011",name:"Roti uji",productType:"single",sellPrice:20000,trackInventory:true,
+    stockQty:10,directHpp:8000,categoryName:"Roti",outletId:o,outletOverrides:{allowed_outlet_ids:[o]},
+  },null,201);
+  await db.query("INSERT INTO cashier_shifts(business_id,outlet_id,cashier_id,opening_cash) VALUES($1,$2,$3,100000)",[b,o,u]);
+  execFileSync("python3",["scripts/test-register.py"],{
+    input:JSON.stringify({base,cookie}),stdio:["pipe","inherit","inherit"],timeout:150000,
+  });
+  const {rows}=await db.query(`SELECT
+    (SELECT count(*)::int FROM orders WHERE business_id=$1) AS receipts,
+    (SELECT current_balance::int FROM financial_accounts WHERE business_id=$1 AND coa_code='1101') AS cash,
+    (SELECT qty_on_hand::int FROM inventory_balances WHERE product_id=$2) AS stock,
+    (SELECT sum(debit-credit)::int FROM journal_lines WHERE business_id=$1 AND account_code='1201') AS inventory`,[b,product]);
+  assert.deepEqual(rows[0],{receipts:4,cash:180000,stock:6,inventory:48000});
+  console.log("OK 4 nota unik, kas Rp180.000, sisa 6 unit dan jurnal Rp48.000");
+}
+
 try {
   await start();
-  if(!integration) await exercise();
+  if(register) await registerTest();
+  else if(!integration) await exercise();
 } finally {
   cancel();
   if(web && web.exitCode===null && !web.signalCode){

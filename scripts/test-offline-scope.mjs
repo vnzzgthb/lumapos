@@ -8,7 +8,7 @@ function fixture(rows, checkoutPos) {
   const collection = (items) => ({
     toArray: async () => [...items],
     filter: (predicate) => collection(items.filter(predicate)),
-    modify: async (fields) => items.forEach((row) => Object.assign(row, fields)),
+    modify: async (fields) => { items.forEach((row) => Object.assign(row, fields)); return items.length; },
     delete: async () => items.forEach((row) => rows.splice(rows.indexOf(row), 1)),
   });
   const offlineOrders = {
@@ -159,4 +159,54 @@ test("Nota yang sudah dibatalkan tidak muncul sebagai penjualan berhasil", async
   const api=fixture(rows,async()=>({order_id:"ok",invoice_number:"INV",status:"voided"}));
   assert.equal((await api.syncOfflineOrdersQueue(scope)).conflicts,1);
   assert.equal(rows[0].sync_status,"conflict");
+});
+
+test("Riwayat lokal memetakan referensi sementara tanpa menyertakan isi pembayaran",async()=>{
+  const rows=[row("c",{cashier_id:"two"}),row("b",{sync_status:"synced",server_invoice:"INV-2"}),
+    row("a",{payload:{secret:"private"}}),row("d",{outlet_id:"B"})];
+  const api=fixture(rows);
+  const log=await api.listLocalReceipts(scope);
+  assert.deepEqual(log.map(r=>r.idempotency_key),["a","b"]);
+  assert.equal(log[1].server_invoice,"INV-2");
+  assert.ok(log.every(r=>!("payload" in r)));
+});
+
+test("Tanpa Web Locks, kegagalan tab lama tidak mengembalikan nota terkonfirmasi ke antrean", async () => {
+  const rows=[row("a")];
+  let fail;
+  let signal;
+  const entered=new Promise(resolve=>{signal=resolve;});
+  const first=fixture(rows,async()=>{signal();return new Promise((_,reject)=>{fail=reject;});});
+  const second=fixture(rows,async()=>({order_id:"o",invoice_number:"INV-OK"}));
+  const old=first.syncOfflineOrdersQueue(scope);
+  await entered;
+  await second.syncOfflineOrdersQueue(scope);
+  fail(new TypeError("Koneksi putus"));
+  await old;
+  assert.equal(rows[0].sync_status,"synced");
+  assert.equal(rows[0].server_invoice,"INV-OK");
+  assert.deepEqual(rows[0].payload,{});
+});
+
+test("PWA menyajikan halaman pemulihan publik saat gerbang kasir gagal, melewati API dan POST",async()=>{
+  const handlers={};
+  const origin="https://local.invalid";
+  const self={location:{origin},addEventListener:(name,fn)=>{handlers[name]=fn;}};
+  const fallback={status:200};
+  const caches={match:async url=>{assert.equal(url,"/offline.html");return fallback;}};
+  let status=503;
+  new Function("self","caches","fetch",readFileSync("public/sw.js","utf8"))(
+    self,caches,async()=>({status}));
+  function visit(path,method="GET",mode="navigate"){
+    let response;
+    handlers.fetch({request:{mode,method,url:origin+path},respondWith(value){response=value;}});
+    return response;
+  }
+  assert.equal(await visit("/pos"),fallback);
+  assert.equal(visit("/api/pos/checkout"),undefined);
+  assert.equal(visit("/pos","POST"),undefined);
+  assert.equal(visit("/pos","GET","cors"),undefined);
+  assert.equal((await visit("/owner")).status,503);
+  status=401;
+  assert.equal((await visit("/pos")).status,401);
 });

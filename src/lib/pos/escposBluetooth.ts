@@ -29,7 +29,7 @@ export interface ThermalReceiptPayload {
   footer?: string | null;
 }
 
-const LINE_WIDTH = 32;
+export type PaperWidth = 58 | 80;
 
 /**
  * Konversi teks ke ASCII murni untuk printer thermal ESC/POS (codepage CP437/PC850):
@@ -49,21 +49,21 @@ function formatAsciiIDR(amount: number): string {
   return sanitizeEscPosText(formatIDR(amount));
 }
 
-function padRow(left: string, right: string): string {
-  const cleanRight = sanitizeEscPosText(right);
-  const cleanL = sanitizeEscPosText(left).slice(0, Math.max(1, LINE_WIDTH - cleanRight.length - 1));
-  const spaces = Math.max(1, LINE_WIDTH - cleanL.length - cleanRight.length);
-  return `${cleanL}${" ".repeat(spaces)}${cleanRight}`;
-}
-
-export function buildThermalTextLines(p: ThermalReceiptPayload): string[] {
+export function buildThermalTextLines(p: ThermalReceiptPayload, paper: PaperWidth = 58): string[] {
+  const LINE_WIDTH = paper === 80 ? 48 : 32;
+  function padRow(left: string, right: string): string {
+    const cleanRight = sanitizeEscPosText(right);
+    const cleanL = sanitizeEscPosText(left).slice(0, Math.max(1, LINE_WIDTH - cleanRight.length - 1));
+    const spaces = Math.max(1, LINE_WIDTH - cleanL.length - cleanRight.length);
+    return `${cleanL}${" ".repeat(spaces)}${cleanRight}`;
+  }
   const sep = "-".repeat(LINE_WIDTH);
   const lines: string[] = [
     sanitizeEscPosText(p.outletName.toUpperCase()).slice(0, LINE_WIDTH),
     ...(p.address ? [sanitizeEscPosText(p.address).slice(0, LINE_WIDTH)] : []),
     ...(p.phone ? [sanitizeEscPosText(`Telp: ${p.phone}`).slice(0, LINE_WIDTH)] : []),
     sep,
-    sanitizeEscPosText(`No   : ${p.invoice}`).slice(0, LINE_WIDTH),
+    ...(sanitizeEscPosText(`No   : ${p.invoice}`).match(new RegExp(`.{1,${LINE_WIDTH}}`, "g")) ?? []),
     sanitizeEscPosText(`Kasir: ${p.cashierName} (${p.orderType.toUpperCase()})`).slice(0, LINE_WIDTH),
     sanitizeEscPosText(`Waktu: ${new Date().toLocaleString("id-ID")}`).slice(0, LINE_WIDTH),
     sep,
@@ -145,7 +145,17 @@ export function buildWhatsappReceiptMessage(
   ].join("\n");
 }
 
-export async function printViaWebBluetoothEscPos(p: ThermalReceiptPayload): Promise<void> {
+export function receiptBytes(p: ThermalReceiptPayload, width: PaperWidth) {
+  const body = new TextEncoder().encode(buildThermalTextLines(p, width).join("\n"));
+  return new Uint8Array([27, 64, ...body, 29, 86, 65, 3]);
+}
+
+// Drawer is an explicit separate operation. Neither printing nor reprinting pulses it.
+export function drawerBytes() {
+  return new Uint8Array([27, 112, 0, 25, 250]);
+}
+
+export async function sendBluetooth(full: Uint8Array): Promise<void> {
   const nav = navigator as Navigator & {
     bluetooth?: {
       requestDevice: (opts: Record<string, unknown>) => Promise<{
@@ -211,16 +221,6 @@ export async function printViaWebBluetoothEscPos(p: ThermalReceiptPayload): Prom
       throw new Error("Karakteristik cetak ESC/POS tidak ditemukan pada perangkat Bluetooth ini.");
     }
 
-    const encoder = new TextEncoder();
-    const initCmd = new Uint8Array([0x1b, 0x40]); // ESC @ (Initialize)
-    const bodyBytes = encoder.encode(buildThermalTextLines(p).join("\n"));
-    const cutCmd = new Uint8Array([0x1d, 0x56, 0x41, 0x03]); // GS V A 3 (Partial cut)
-
-    const full = new Uint8Array(initCmd.length + bodyBytes.length + cutCmd.length);
-    full.set(initCmd, 0);
-    full.set(bodyBytes, initCmd.length);
-    full.set(cutCmd, initCmd.length + bodyBytes.length);
-
     // Kirim per chunk 20 byte + jeda singkat agar aman terhadap batas ATT MTU BLE 4.0/4.2
     const CHUNK_SIZE = 20;
     for (let offset = 0; offset < full.length; offset += CHUNK_SIZE) {
@@ -242,5 +242,66 @@ export async function printViaWebBluetoothEscPos(p: ThermalReceiptPayload): Prom
     } catch {
       // Abaikan error saat memutus koneksi GATT
     }
+  }
+}
+
+interface PrinterDevice {
+  configurations: {
+    configurationValue: number;
+    interfaces: {
+      interfaceNumber: number;
+      alternates: {
+        interfaceClass: number;
+        alternateSetting: number;
+        endpoints: { direction: string; type: string; endpointNumber: number }[];
+      }[];
+    }[];
+  }[];
+  configuration?: { configurationValue: number };
+  open(): Promise<void>;
+  close(): Promise<void>;
+  selectConfiguration(n: number): Promise<void>;
+  claimInterface(n: number): Promise<void>;
+  selectAlternateInterface(n: number, setting: number): Promise<void>;
+  transferOut(endpoint: number, bytes: Uint8Array): Promise<{ status: string; bytesWritten: number }>;
+  releaseInterface(n: number): Promise<void>;
+}
+
+export async function sendUsb(bytes: Uint8Array) {
+  const usb = (navigator as Navigator & {
+    usb?: { requestDevice(options: { filters: { classCode: number }[] }): Promise<PrinterDevice> };
+  }).usb;
+  if (!usb) throw new Error("WebUSB tidak tersedia. Gunakan cetak browser atau Bluetooth.");
+  const device = await usb.requestDevice({ filters: [{ classCode: 7 }] });
+  await device.open();
+  let claimed: number | undefined;
+  try {
+    for (const config of device.configurations) {
+      for (const port of config.interfaces) {
+        for (const alt of port.alternates) {
+          if (alt.interfaceClass !== 7) continue;
+          const out = alt.endpoints.find(e => e.direction === "out" && e.type === "bulk");
+          if (!out) continue;
+          if (device.configuration?.configurationValue !== config.configurationValue) {
+            await device.selectConfiguration(config.configurationValue);
+          }
+          await device.claimInterface(port.interfaceNumber);
+          claimed = port.interfaceNumber;
+          if (alt.alternateSetting) await device.selectAlternateInterface(claimed, alt.alternateSetting);
+          for (let i = 0; i < bytes.length; i += 1024) {
+            const block = bytes.slice(i, i + 1024);
+            const result = await device.transferOut(out.endpointNumber, block);
+            if (result.status !== "ok" || result.bytesWritten !== block.length) {
+              throw new Error("Pengiriman tidak lengkap. Periksa perangkat sebelum mencoba lagi.");
+            }
+          }
+          return;
+        }
+      }
+    }
+    throw new Error("Kanal cetak USB tidak ditemukan. Gunakan cetak browser.");
+  } finally {
+    if (claimed !== undefined) await device.releaseInterface(claimed).catch(() => {});
+    await device.close().catch(() => {});
   }
 }

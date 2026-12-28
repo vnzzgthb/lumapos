@@ -220,6 +220,16 @@
   .bento-card-interactive:hover, .scroll-top-button:active { transform: none; }
 }
 
-html:has(.cart-sheet, .pos-dialog) {
+html:has(.cart-sheet, .pos-dialog, dialog[open]) {
   overflow: hidden;
+}
+
+
+/* Keep touch entry legible without changing the compact desktop layout. */
+@media (pointer: coarse) and (max-width: 767px) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]),
+  textarea {
+    font-size: max(1rem, 16px);
+  }
+  :is(button, a, summary) { touch-action: manipulation; }
 }
