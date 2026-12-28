@@ -109,7 +109,11 @@ async function flush(scope: QueueScope): Promise<SyncResult> {
     const confirming = record.sync_status === "confirming";
     if (confirming && (record.confirm_after ?? 0) > Date.now()) break;
     const verifyOnly = confirming || record.verify_only === true;
-    const claimed = await offlineDb.offlineOrders.update(key, { sync_status: "syncing", verify_only: verifyOnly });
+    // Dexie runs each conditional modification in a single read/write transaction.
+    // A stale tab must never undo a confirmed receipt or revive a dismissed conflict.
+    const byKey = () => offlineDb.offlineOrders.where("idempotency_key").equals(key);
+    const claimed = await byKey().filter(r => r.sync_status === record.sync_status)
+      .modify({ sync_status: "syncing", verify_only: verifyOnly });
     if (!claimed) continue;
     let receipt;
     try {
@@ -131,7 +135,7 @@ async function flush(scope: QueueScope): Promise<SyncResult> {
     } catch (err) {
       const status = (err as {status?: number})?.status;
       const transient = !navigator.onLine || isTransportFailure(err) || status === 401 || status === 423 || status === 403;
-      await offlineDb.offlineOrders.update(key, {
+      await byKey().filter(r => r.sync_status === "syncing").modify({
         sync_status: transient ? "pending" : "conflict",
         retry_count: record.retry_count + (transient ? 0 : 1),
         last_error: transient ? undefined : (err instanceof Error ? err.message.slice(0, 200) : "Periksa transaksi."),
@@ -140,10 +144,10 @@ async function flush(scope: QueueScope): Promise<SyncResult> {
       continue;
     }
     // A failed local write must leave this key recoverable, even after a server commit.
-    await offlineDb.offlineOrders.update(key, {
+    const confirmed = await byKey().filter(r => r.sync_status !== "synced").modify({
       sync_status: "synced", server_invoice: receipt.invoice_number, payload: {}, last_error: undefined,
     });
-    synced++;
+    if (confirmed) synced++;
   }
   if (queue.length) emitOfflineSyncUpdate();
   const counts = await getOfflineQueueCounts(scope);
@@ -177,12 +181,25 @@ export function startOfflineSyncEngine(
   triggerSync();
   window.addEventListener("online", triggerSync);
   window.addEventListener("focus", triggerSync);
+  window.addEventListener("lumapos:server-restored", triggerSync);
   window.addEventListener("lumapos:offline-enqueued", triggerSync);
   return () => {
     stopped = true;
     window.clearTimeout(timer);
     window.removeEventListener("online", triggerSync);
     window.removeEventListener("focus", triggerSync);
+    window.removeEventListener("lumapos:server-restored", triggerSync);
     window.removeEventListener("lumapos:offline-enqueued", triggerSync);
   };
+}
+
+// Present only this operator's unresolved receipts and the most recent confirmations.
+export async function listLocalReceipts(scope: QueueScope | null) {
+  if (!scope) return [];
+  const rows = await scopedOrders(scope).filter(r => r.cashier_id === scope.userId).toArray();
+  const sorted = rows.sort((a,b) => a.local_created_at.localeCompare(b.local_created_at));
+  return [...sorted.filter(r => r.sync_status !== "synced"),
+    ...sorted.filter(r => r.sync_status === "synced").slice(-10).reverse()]
+    .map(({ idempotency_key, local_invoice_ref, net_amount, sync_status, server_invoice, local_created_at, verify_only }) =>
+      ({ idempotency_key, local_invoice_ref, net_amount, sync_status, server_invoice, local_created_at, verify_only }));
 }

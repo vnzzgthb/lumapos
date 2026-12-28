@@ -8,8 +8,9 @@
     "start": "next start -p 3200",
     "lint": "next lint",
     "test:integration": "node scripts/test-load.mjs --integration",
+    "test:register": "node scripts/test-load.mjs --register",
     "test:load": "node scripts/test-load.mjs",
-    "test": "node --test scripts/test-pos-math.mjs scripts/test-offline-scope.mjs scripts/test-licenses.mjs"
+    "test": "node --test scripts/test-pos-math.mjs scripts/test-offline-scope.mjs scripts/test-licenses.mjs scripts/test-hardware.mjs"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "6.0.0",

@@ -26,7 +26,7 @@ function sanitizeAscii(text: string): string {
  * Menghasilkan byte command ESC/POS untuk printer thermal 58mm/80mm
  * termasuk perintah buka laci kasir (cash drawer kick) dalam raw bytes (anti UTF-8 corruption).
  */
-export function buildEscPosReceiptBytes(data: ThermalReceiptData, kickDrawer = true): Uint8Array {
+export function buildEscPosReceiptBytes(data: ThermalReceiptData, kickDrawer = false): Uint8Array {
   const encoder = new TextEncoder();
   const lines: string[] = [];
 

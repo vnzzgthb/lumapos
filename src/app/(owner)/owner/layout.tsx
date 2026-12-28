@@ -148,11 +148,19 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
 
   const navRef = useActiveRail(pathname, calendarReady ? visibleNavItems.length : 0);
   const query = quickSearch.trim().toLowerCase();
-  const matches = query
-    ? visibleNavItems.filter((item) =>
-        [item.label, item.title, item.subtitle].some((text) => text.toLowerCase().includes(query))
-      ).slice(0, 6)
-    : [];
+  // Search both familiar terms and accounting labels without exposing other roles' menus.
+  const results = beginner ? [...visibleNavItems, ...OWNER_NAV_ITEMS.filter(item => !simplePages[item.href])] : visibleNavItems;
+  const matches = query ? results.filter(item => {
+    const full = OWNER_NAV_ITEMS.find(entry => entry.href === item.href);
+    const keywords = [item.label, item.title, item.subtitle, full?.label, full?.title, full?.subtitle,
+      ...(simplePages[item.href] ?? [])].join(" ").toLowerCase();
+    return query.split(/\s+/).every(word => keywords.includes(word));
+  }).slice(0, 6) : [];
+  function openResult(href: string) {
+    if (beginner && !simplePages[href]) setSimple(false);
+    setQuickSearch("");
+    router.push(href);
+  }
 
   const staffQuery = useQuery({
     queryKey: ["owner-staff", "directory", me?.businessId, me?.userId, me?.role, me?.outletId],
@@ -344,7 +352,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                 <div role="group" aria-label="Mode tampilan" className="mb-2 flex flex-1 rounded-xl bg-pastel-lilac/80 p-1">
                   {[true, false].map(value => (
                     <button key={String(value)} type="button" aria-pressed={value === beginner}
-                      className={`min-h-9 flex-1 rounded-lg px-1 text-xs font-semibold text-ink-primary ${value === beginner ? "bg-white shadow-sm" : ""}`}
+                      className={`min-h-11 flex-1 rounded-lg px-1 text-xs font-semibold text-ink-primary ${value === beginner ? "bg-white shadow-sm" : ""}`}
                       onClick={() => setSimple(value)}>{value ? "Pemula" : "Lanjutan"}</button>
                   ))}
                 </div>
@@ -477,7 +485,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                   strokeWidth={1.75}
                 />
                 <input
-                  type="text"
+                  type="search"
                   value={quickSearch}
                   onChange={(e) => setQuickSearch(e.target.value)}
                   onKeyDown={(e) => {
@@ -485,14 +493,13 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                       setQuickSearch("");
                       return;
                     }
-                    if (e.key === "Enter" && matches[0]) {
-                      setQuickSearch("");
-                      router.push(matches[0].href);
+                    if (e.key === "Enter" && matches[0] && (!beginner || simplePages[matches[0].href])) {
+                      openResult(matches[0].href);
                     }
                   }}
                   placeholder="Cari menu, fitur..."
                   aria-label="Cari menu atau fitur"
-                  className="h-10 w-full rounded-full border border-white/90 bg-white/80 pl-10 pr-4 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none sm:w-52"
+                  className="h-11 w-full rounded-full border border-white/90 bg-white/80 pl-10 pr-4 text-base sm:text-sm text-ink-primary placeholder:text-ink-muted focus:border-accent-violet focus:outline-none sm:w-52"
                 />
                 {quickSearch.trim().length > 0 && (
                   <div className="absolute left-0 top-12 z-40 max-h-[50dvh] w-full overflow-y-auto overscroll-contain rounded-2xl border border-pastel-lavender bg-white/95 sm:w-64 p-1.5 shadow-shell backdrop-blur-md">
@@ -502,16 +509,13 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                         <button
                           key={item.href}
                           type="button"
-                          onClick={() => {
-                            setQuickSearch("");
-                            router.push(item.href);
-                          }}
+                          onClick={() => openResult(item.href)}
                           className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition hover:bg-pastel-lilac/60"
                         >
                           <Icon className="h-4 w-4 shrink-0 text-accent-violet" strokeWidth={1.75} />
                           <div className="min-w-0">
                             <p className="truncate font-bold text-ink-primary">{item.label}</p>
-                            <p className="truncate text-[10px] text-ink-muted">{item.title}</p>
+                            <p className="text-[11px] text-ink-secondary">{beginner && !simplePages[item.href] ? "Buka di mode Lanjutan" : item.title}</p>
                           </div>
                         </button>
                       );
