@@ -1,5 +1,6 @@
 'use client';
 
+import { SubscriptionNotice } from "@/components/owner/SubscriptionNotice";
 import { FilterScope } from "@/components/owner/FilterScope";
 import { useCallback, useEffect, useState } from "react";
 import { BackToTop, useActiveRail } from "@/components/motion/ScrollControls";
@@ -677,26 +678,9 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
             </div>
           </header>
 
-          {expiryDaysLeft !== null && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-semantic-warn/25 bg-semantic-warnBg px-5 py-2.5 text-xs font-semibold text-semantic-warn sm:px-7">
-              <span>
-                Masa aktif lisensi usaha Anda tersisa{" "}
-                <strong className="tabular-nums">{expiryDaysLeft} hari</strong> (berakhir{" "}
-                {me?.licenseExpiresAt?.slice(0, 10)}). Perpanjang lebih awal agar kasir tidak terhenti.
-              </span>
-              {adminWa && (
-                <a
-                  href={`https://wa.me/${adminWa}?text=${encodeURIComponent(
-                    `Halo Admin LumaPOS, saya ingin memperpanjang masa aktif akun ${me?.email ?? ""}.`
-                  )}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="rounded-full bg-white px-3 py-1 text-[11px] font-bold text-accent-violet shadow-sm"
-                >
-                  Perpanjang via WA Admin
-                </a>
-              )}
-            </div>
+          {!demoMode && me?.businessId && (
+            <SubscriptionNotice owner={me.role === "owner"} businessId={me.businessId} overview={pathname === "/owner"}
+              adminWa={adminWa} expiryDays={expiryDaysLeft} />
           )}
 
           <main className="flex-1 px-3.5 pt-3.5 pb-20 sm:px-4 sm:pt-4"><BeginnerContext.Provider value={beginner}>{children}</BeginnerContext.Provider></main>

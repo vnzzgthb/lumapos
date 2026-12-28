@@ -85,6 +85,19 @@ BEGIN
    GRANT EXECUTE ON FUNCTION public.post_stock_receipt(uuid,bigint,text,boolean) TO lumapos_app;
    GRANT SELECT ON public.inventory_valued TO lumapos_app;
  END IF;
+ IF to_regclass('public.platform_invoices') IS NOT NULL THEN
+    -- Backups omit ACLs. Restore the function boundaries before granting runtime access.
+    REVOKE ALL ON FUNCTION public.owner_subscription(uuid),public.issue_platform_invoices(text,uuid) FROM PUBLIC;
+    DROP POLICY IF EXISTS platform_bills ON public.platform_invoices;
+    CREATE POLICY platform_bills ON public.platform_invoices TO lumapos_platform USING (true) WITH CHECK (true);
+    DROP POLICY IF EXISTS platform_runs ON public.platform_billing_runs;
+    CREATE POLICY platform_runs ON public.platform_billing_runs TO lumapos_platform USING (true) WITH CHECK (true);
+    GRANT SELECT,INSERT ON public.platform_invoices TO lumapos_platform;
+    GRANT UPDATE(status,closed_at,closed_by,payment_ref,void_reason,renewed_until) ON public.platform_invoices TO lumapos_platform;
+    GRANT SELECT,INSERT,UPDATE ON public.platform_billing_runs TO lumapos_platform;
+    GRANT EXECUTE ON FUNCTION public.issue_platform_invoices(text,uuid) TO lumapos_platform;
+    GRANT EXECUTE ON FUNCTION public.owner_subscription(uuid) TO lumapos_app;
+ END IF;
  IF to_regprocedure('public.resolve_shift_variance(uuid,uuid,text,text,numeric)') IS NOT NULL THEN
    GRANT EXECUTE ON FUNCTION public.resolve_shift_variance(uuid,uuid,text,text,numeric) TO lumapos_app;
  END IF;

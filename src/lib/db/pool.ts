@@ -104,7 +104,7 @@ export async function authQuery<T extends QueryResultRow = QueryResultRow>(
     : pool.query<T>(text, params);
 }
 
-// Only for tenant administration after requireSuperAdmin has verified the session.
+// For verified platform administrators and the internal billing worker only.
 function platformPool(): Pool {
   const connectionString = runtimeUrl("PLATFORM_DATABASE_URL", "lumapos_platform");
   if (!connectionString) {

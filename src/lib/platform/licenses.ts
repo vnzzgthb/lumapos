@@ -7,7 +7,7 @@ export interface License {
 }
 
 export type LicenseEvent = License & {
-  action: "create" | "edit" | "extend" | "lifetime" | "suspended" | "active" | "reset";
+  action: "create" | "edit" | "extend" | "lifetime" | "suspended" | "active" | "reset" | "billing" | "issue" | "paid" | "cancel";
   actor: string;
   at: string;
 };
