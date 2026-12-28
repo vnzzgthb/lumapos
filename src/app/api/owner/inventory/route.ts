@@ -43,7 +43,7 @@ export async function GET(request: Request) {
         client.query(
           `SELECT ib.*, p.sku, p.name AS product_name, pv.variant_name, o.name AS outlet_name,
                   COALESCE(u.short_name, 'pcs') AS unit_short
-           FROM public.inventory_balances ib
+           FROM public.inventory_valued ib
            JOIN public.products p ON p.id = ib.product_id
            LEFT JOIN public.product_variants pv ON pv.id = ib.variant_id
            LEFT JOIN public.units u ON u.id = p.base_unit_id

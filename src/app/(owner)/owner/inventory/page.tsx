@@ -1,5 +1,6 @@
 'use client';
 
+import { StockReview } from "@/components/owner/StockReview";
 import Link from "next/link";
 import { Term, useBeginner } from "@/components/owner/Beginner";
 import { RecordAction } from "@/components/owner/RecordAction";
@@ -47,6 +48,8 @@ interface LiveInventoryPayload {
     qty_on_hand: string | number;
     reorder_point: string | number;
     avg_cost: string | number;
+    stock_value?: string;
+    stock_unit_cost?: string;
   }[];
   batches: {
     id: string;
@@ -98,6 +101,7 @@ export default function OwnerInventoryPage() {
   });
 
   const liveOutlets = useMemo(() => invQuery.data?.sources ?? [], [invQuery.data?.sources]);
+  const reviewOutlet = selectedOutletId || (liveOutlets.length === 1 ? liveOutlets[0].id : "");
   const destinations = useMemo(() => invQuery.data?.destinations ?? [], [invQuery.data?.destinations]);
   const central = demoMode || me?.role === "owner" || me?.role === "co_owner_finance";
 
@@ -105,6 +109,8 @@ export default function OwnerInventoryPage() {
     productId?: string;
     variantId?: string | null;
     outletId?: string;
+    stockValue?: string;
+    stockUnitCost?: string;
   })[] = useMemo(() => {
     if (demoMode) return demoStore.inventory;
     const batches = invQuery.data?.batches ?? [];
@@ -131,6 +137,8 @@ export default function OwnerInventoryPage() {
         qtyOnHand: Number(b.qty_on_hand),
         reorderPoint: Number(b.reorder_point),
         avgCost: Number(b.avg_cost),
+        stockValue: b.stock_value,
+        stockUnitCost: b.stock_unit_cost,
         batchNo: matchedBatch?.batch_no ?? "AVG-POOL",
         expiryDate: expStr,
         daysToExpiry,
@@ -236,7 +244,7 @@ export default function OwnerInventoryPage() {
   }, [demoMode, inventory, effectiveOpnameOutletId]);
 
   const totalInventoryValuation = inventory
-    .reduce((s, i) => s.plus(new Decimal(i.qtyOnHand).times(i.avgCost)), new Decimal(0))
+    .reduce((s, i) => s.plus(i.stockValue ?? new Decimal(i.qtyOnHand).times(i.avgCost).toDecimalPlaces(2)), new Decimal(0))
     .toDecimalPlaces(2)
     .toNumber();
   const lowStockCount = inventory.filter((i) => i.qtyOnHand <= i.reorderPoint).length;
@@ -448,6 +456,11 @@ export default function OwnerInventoryPage() {
         </motion.div>
       </div>
 
+      {!demoMode && me?.role === "owner" && (
+        <StockReview key={me.businessId + me.userId + reviewOutlet}
+          scope={me.businessId + me.userId} outletId={reviewOutlet} />
+      )}
+
       {(errorMsg || (!demoMode && invQuery.isError)) && (
         <div
           role="alert"
@@ -516,7 +529,7 @@ export default function OwnerInventoryPage() {
                   <th className="px-5 py-3.5">SKU &amp; Bahan / Produk</th>
                   <th className="px-4 py-3.5">Cabang &amp; Batch</th>
                   <th className="px-4 py-3.5 text-right">Stok Fisik</th>
-                  <th className="px-4 py-3.5 text-right">HPP Moving Avg</th>
+                  <th className="px-4 py-3.5 text-right">Biaya per unit</th>
                   <th className="px-4 py-3.5 text-right">Nilai Aset</th>
                   <th className="px-5 py-3.5 text-right">Status &amp; Expired</th>
                 </tr>
@@ -549,10 +562,10 @@ export default function OwnerInventoryPage() {
                           </p>
                         </td>
                         <td className="px-4 py-4 text-right font-semibold text-ink-secondary tabular-nums">
-                          {formatIDR(item.avgCost)}
+                          {formatIDR(Number(item.stockUnitCost ?? item.avgCost))}
                         </td>
                         <td className="px-4 py-4 text-right font-bold text-ink-primary tabular-nums">
-                          {formatIDR(item.qtyOnHand * item.avgCost)}
+                          {formatIDR(Number(item.stockValue ?? new Decimal(item.qtyOnHand).times(item.avgCost)))}
                         </td>
                         <td className="px-5 py-4 text-right">
                           <div className="flex flex-col items-end gap-1">

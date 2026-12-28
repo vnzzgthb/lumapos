@@ -121,7 +121,7 @@ interface LiveProductsPayload {
     has_bom_recipe: boolean;
     is_active?: boolean;
     outlet_overrides?: { allowed_outlet_ids?: string[] } | null;
-    inventory_balances: { outlet_id: string; variant_id: string | null; qty_on_hand: string | number; avg_cost: string | number }[];
+    inventory_balances: { outlet_id: string; variant_id: string | null; qty_on_hand: string | number; avg_cost: string | number; stock_unit_cost?: string | number }[];
     recipes_bom: {
       id: string;
       component_product_id: string;
@@ -255,6 +255,8 @@ export default function OwnerProductsPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  const [restockId, setRestockId] = useState("");
+  const [stockSource, setStockSource] = useState("");
   const [restockTarget, setRestockTarget] = useState<OwnerProductItem | null>(null);
   const [restockQty, setRestockQty] = useState<number>(10);
   const [restockCost, setRestockCost] = useState<number>(0);
@@ -432,6 +434,8 @@ export default function OwnerProductsPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
         queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
       ]);
       setFeedback(
@@ -473,7 +477,17 @@ export default function OwnerProductsPage() {
     const rawList = productsQuery.data?.products ?? [];
     const costByProductId = new Map<string, { cost: number; unit: string }>();
     for (const r of rawList) {
-      const avg = Number(r.inventory_balances?.[0]?.avg_cost ?? 0);
+      // Weight all visible branches and variants. A first row is not representative.
+      let units = new Decimal(0);
+      let value = new Decimal(0);
+      for (const balance of r.inventory_balances) {
+        const qty = new Decimal(balance.qty_on_hand);
+        if (qty.lte(0)) continue;
+        units = units.plus(qty);
+        value = value.plus(qty.times(balance.stock_unit_cost ?? balance.avg_cost));
+      }
+      const avg = units.gt(0) ? value.div(units).toDecimalPlaces(4).toNumber()
+        : Number(r.inventory_balances[0]?.avg_cost ?? 0);
       costByProductId.set(r.id, { cost: avg, unit: r.base_unit_short ?? "pcs" });
     }
 
@@ -489,7 +503,7 @@ export default function OwnerProductsPage() {
         (s, b) => s.plus(b.qty_on_hand ?? 0),
         new Decimal(0)
       );
-      const directCost = Number(r.inventory_balances?.[0]?.avg_cost ?? 0);
+      const directCost = costByProductId.get(r.id)?.cost ?? 0;
       const pType: OwnerProductItem["productType"] =
         r.product_type === "variant" ||
         r.product_type === "bundle" ||
@@ -567,7 +581,7 @@ export default function OwnerProductsPage() {
 
   const handleQuickRestockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!restockTarget || restockQty <= 0) return;
+    if (busy || !restockTarget || restockQty <= 0 || (!demoMode && !stockSource)) return;
     setErrorMsg(null);
     if (demoMode) {
       setDemoProducts((prev) =>
@@ -593,7 +607,7 @@ export default function OwnerProductsPage() {
     try {
       setBusy(true);
       await lumaposApi.createOwnerProduct({
-        action: "quick_restock",
+        action: "quick_restock", stockSource, requestId: restockId,
         productId: restockTarget.id,
         variantId: restockVariantId || undefined,
         qtyAdd: restockQty,
@@ -603,6 +617,7 @@ export default function OwnerProductsPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
         queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
       ]);
@@ -833,6 +848,8 @@ export default function OwnerProductsPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["owner-products"] }),
         queryClient.invalidateQueries({ queryKey: ["owner-inventory"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-accounting"] }),
+        queryClient.invalidateQueries({ queryKey: ["owner-overview"] }),
         queryClient.invalidateQueries({ queryKey: ["pos-catalog"] }),
       ]);
       if (editing.isNew && selectedOutletId && editing.allowedOutletIds?.length && !editing.allowedOutletIds.includes(selectedOutletId)) {
@@ -1126,6 +1143,8 @@ export default function OwnerProductsPage() {
                               type="button"
                               onClick={() => {
                                 setErrorMsg(null);
+                                setRestockId(demoMode ? "" : crypto.randomUUID());
+                                setStockSource("");
                                 setRestockTarget(p);
                                 setRestockQty(10);
                                 setRestockCost(0);
@@ -1189,7 +1208,7 @@ export default function OwnerProductsPage() {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="glass-app-shell w-full max-w-sm space-y-3.5 p-6"
+              className="glass-app-shell max-h-[90dvh] w-full max-w-sm space-y-3.5 overflow-y-auto p-6"
             >
               <div className="flex items-center justify-between">
                 <div>
@@ -1220,6 +1239,20 @@ export default function OwnerProductsPage() {
                   <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
                   <span>{errorMsg}</span>
                 </div>
+              )}
+              {!demoMode && (
+                <label className="block text-xs font-semibold text-ink-primary">
+                  Sumber barang
+                  <select required value={stockSource} onChange={e => setStockSource(e.target.value)}
+                    className="mt-1 h-11 w-full rounded-control border border-pastel-lilac bg-white px-3 text-sm">
+                    <option value="">Pilih sumber barang</option>
+                    <option value="capital">Setoran barang dari pemilik</option>
+                    <option value="surplus">Kelebihan stok fisik (pendapatan lain)</option>
+                  </select>
+                  <span className="mt-1 block font-normal text-ink-secondary">
+                    Jika membeli dari pemasok, gunakan menu Pembelian agar kas atau utang ikut tercatat.
+                  </span>
+                </label>
               )}
               {!demoMode && restockOutlets.length === 1 && (
                 <p className="text-xs font-semibold text-ink-primary">Cabang tujuan · {restockOutlets[0].name}</p>
@@ -1278,18 +1311,25 @@ export default function OwnerProductsPage() {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-                  Harga Beli / HPP per Unit (Rp, Opsional)
+                  Biaya per unit (Rp, opsional)
                 </label>
                 <NumericInput
                   value={restockCost}
                   onChange={setRestockCost}
-                  placeholder="Kosongkan jika sama"
+                  placeholder="Kosongkan untuk memakai HPP tersimpan"
                   className="h-10 w-full rounded-control border border-pastel-lilac bg-white px-3 text-sm font-bold tabular-nums"
                 />
+                {!demoMode && restockCost === 0 && (
+                  <p className="mt-1 text-xs text-ink-secondary tabular-nums">
+                    {Number(targetBalance?.avg_cost) > 0
+                      ? `HPP tersimpan ${formatIDR(Number(targetBalance?.avg_cost))} per unit.`
+                      : "Biaya nol hanya menambah jumlah barang, tanpa jurnal nilai."}
+                  </p>
+                )}
               </div>
               <button
                 type="submit"
-                disabled={busy || restockQty <= 0 || (!demoMode && !targetOutlet)}
+                disabled={busy || restockQty <= 0 || (!demoMode && (!targetOutlet || !stockSource))}
                 className="cta-pastel-gradient h-10 w-full rounded-control text-xs font-bold disabled:opacity-55"
               >
                 {busy ? "Menyimpan..." : `Tambah +${restockQty} ke Stok`}
@@ -1735,6 +1775,9 @@ export default function OwnerProductsPage() {
                         />
                         {!demoMode && (
                           <p className="mt-1 text-xs text-ink-secondary">
+                            {editing.stockQty > 0 && !editing.directHpp
+                              ? "Biaya nol hanya menambah jumlah barang, tanpa jurnal nilai. "
+                              : "Nilai stok awal dicatat sebagai modal barang sesuai HPP. "}
                             {initialTargets.length > 1 ? "Jumlah berlaku di setiap cabang" : "Tujuan stok"}
                             {" · "}{initialTargets.map(o => o.name).join(", ") || "Pilih cabang aktif"}
                           </p>

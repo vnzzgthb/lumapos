@@ -4,7 +4,7 @@ import { checkPosApprovals } from "./test-pos-approvals.mjs";
 import { checkApprovalExpiry } from "./test-approval-expiry.mjs";
 import {seedMonthlyHistory, checkMonthlyHistory} from "./test-monthly-history.mjs";
 import { seedReportPeriods, checkReportPeriods } from "./test-report-periods.mjs";
-// Only for an ephemeral database initialized with db/init/01 through 21 + db/admin/{auth-role,runtime-roles}.sql.
+// Only for an ephemeral database initialized with db/init/01 through 22 + db/admin/{auth-role,runtime-roles}.sql.
 // DATABASE_URL seeds fixtures. TEST_APP_DATABASE_URL must use a separate non-owner role.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -374,6 +374,97 @@ try {
   assert.deepEqual((await balances(varProduct)).map(r=>r.qty_on_hand),["7.0000","5.0000"]);
   assert.equal((await ledger(varProduct)).length,3);
   check("saldo dan mutasi per varian");
+  {
+    const review = loadTs("../app/api/owner/stock-review/route", resolve);
+    const snapshot = async branch => (await (await review.GET(new Request("http://localhost/api?outletId="+branch))).json()).data;
+    const correct = payload => review.POST(new Request("http://localhost/api",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),
+    }));
+    const receipts = await query(owner,`SELECT m.id, m.outlet_id, e.outlet_id AS branch,
+      round(m.qty_change*m.unit_cost,2) AS amount, sum(l.debit) AS debit, sum(l.credit) AS credit,
+      sum(l.debit) FILTER (WHERE l.account_code='1201') AS stock,
+      sum(l.credit) FILTER (WHERE l.account_code='3101') AS capital
+      FROM stock_movements m LEFT JOIN journal_entries e ON m.id=e.stock_movement_id AND m.business_id=e.business_id
+      LEFT JOIN journal_lines l ON l.journal_entry_id=e.id WHERE m.product_id=ANY($1::uuid[])
+      GROUP BY m.id,e.outlet_id`,[[all,average,item,fresh,varProduct]]);
+    assert.equal(receipts.length,12);
+    for (const r of receipts) {
+      assert.equal(r.outlet_id,r.branch);
+      for (const field of ["debit","credit","stock","capital"]) assert.equal(r[field],r.amount);
+    }
+    await assert.rejects(send(products.PATCH,{id:item,directHpp:1}),{code:"P0001"});
+    check("jurnal seimbang untuk dua cabang, varian, FIFO dan rata-rata, HPP stok terlindungi");
+    // Leave just the higher-cost layer after consuming the original five units.
+    const {id:layered} = await create({});
+    await add(layered);
+    await query(owner,"UPDATE inventory_batches SET remaining_qty=0 WHERE product_id=$1 AND unit_cost=10000",[layered]);
+    await query(owner,"UPDATE inventory_balances SET qty_on_hand=2 WHERE product_id=$1",[layered]);
+    assert.deepEqual(await query(owner,"SELECT stock_value,stock_unit_cost,check_layers FROM inventory_valued WHERE product_id=$1",[layered]),
+      [{stock_value:"27000.00",stock_unit_cost:"13500.0000",check_layers:false}]);
+    await query(owner,"UPDATE inventory_balances SET qty_on_hand=3 WHERE product_id=$1",[layered]);
+    assert.equal(await scalar(owner,"SELECT check_layers r FROM inventory_valued WHERE product_id=$1",[layered]),true);
+    check("nilai FIFO mengikuti sisa batch, kekurangan lapisan ditandai");
+
+    Object.assign(admin,{businessId:b2,userId:other,outletId:emptyBranch});
+    try {
+      const outletId = emptyBranch;
+      const {id} = await create({outletId,outletOverrides:{allowed_outlet_ids:[outletId]}});
+      const args = {outletId,requestId:randomUUID(),stockSource:"surplus"};
+      await Promise.all([add(id,args),add(id,args)]);
+      await assert.rejects(add(id,{...args,qtyAdd:9}),{code:"P0001"});
+      await assert.rejects(snapshot(a),{code:"P0001"});
+      const state = await snapshot(outletId);
+      assert.equal(state.value,"77000.00");
+      assert.equal(state.balance,state.value);
+      assert.equal(state.pending,0);
+      assert.equal(await scalar(other,"SELECT sum(credit) r FROM journal_lines l JOIN journal_entries e ON l.journal_entry_id=e.id WHERE e.reference_id=$1 AND account_code='4201'",[id]),"27000.00");
+      check("permintaan serentak identik masuk sekali, surplus 4201, isolasi usaha");
+
+      // Recreate two pre-22 movements in this disposable fixture only.
+      await query(other,"DELETE FROM journal_entries WHERE business_id=$1 AND reference_id=$2 AND stock_movement_id IS NOT NULL",[b2,id]);
+      const old = await snapshot(outletId);
+      assert.equal(old.eligible,true);
+      assert.equal(old.pending,2);
+      const first = {outletId,source:"capital",movement:old.movement,amount:old.amount,confirm:true};
+      assert.equal((await correct({...first,source:"surplus"})).status,409);
+      assert.equal((await correct({...first,amount:"1.00"})).status,409);
+      assert.equal((await correct({...first,confirm:false})).status,400);
+      assert.deepEqual((await Promise.all([correct(first),correct(first)])).map(r=>r.status).sort(),[201,409]);
+      const next = await snapshot(outletId);
+      assert.equal(next.kind,"quick_restock");
+      assert.equal(next.gap,"27000.00");
+      await query(other,"UPDATE inventory_balances SET qty_on_hand=6 WHERE product_id=$1",[id]);
+      const last = {...first,movement:next.movement,amount:next.amount,source:"surplus"};
+      assert.equal((await correct(last)).status,409);
+      await query(other,"UPDATE inventory_balances SET qty_on_hand=7 WHERE product_id=$1",[id]);
+      assert.equal((await correct(last)).status,201);
+      assert.equal((await correct(last)).status,409);
+      assert.deepEqual(await snapshot(outletId),state);
+      assert.equal(await scalar(other,"SELECT count(*)::int r FROM stock_movements WHERE product_id=$1",[id]),2);
+      assert.equal(await scalar(other,`SELECT count(*)::int r FROM journal_entries WHERE reference_type='stock_correction'
+        AND entry_date=(now() AT TIME ZONE 'Asia/Jakarta')::date AND created_by=$1`,[other]),2);
+      check("koreksi lama per mutasi, cegah nominal palsu, selisih ambigu dan pengiriman ganda tanpa menambah stok");
+
+      const csv = {sku:"CSV-19",name:"Uji CSV",sellPrice:5000,directHpp:1200,stockQty:3};
+      const importRow = row => send(products.POST,{action:"bulk_import",outletId,items:[row]});
+      await importRow(csv);
+      await importRow({...csv,directHpp:8888,stockQty:10});
+      const afterImport = await snapshot(outletId);
+      assert.equal(afterImport.value,"80600.00");
+      assert.equal(afterImport.balance,afterImport.value);
+      assert.equal(afterImport.pending,0);
+      check("impor ulang SKU tidak menimpa HPP, menambah stok atau menggandakan jurnal");
+
+      const [{id:manual}] = await query(other,`INSERT INTO journal_entries
+        (business_id,outlet_id,reference_type,description,created_by) VALUES ($1,$2,'manual','Uji', $3) RETURNING id`,[b2,outletId,other]);
+      await query(other,`INSERT INTO journal_lines (business_id,journal_entry_id,account_code,debit,credit)
+        VALUES ($1,$2,'1201',1,0),($1,$2,'3101',0,1)`,[b2,manual]);
+      assert.equal((await snapshot(outletId)).ambiguous,true);
+      check("jurnal manual persediaan ditandai untuk diperiksa");
+    } finally {
+      Object.assign(admin,originalSession);
+    }
+  }
   const page = async outletId => (await (await staff.GET(new Request("http://localhost/api/owner/staff?outletId="+outletId))).json()).data;
   const listBranchOptions = async () => (await (await staff.GET(new Request("http://localhost/api/owner/staff?view=outlets"))).json()).data;
   const branches = await listBranchOptions();

@@ -1,5 +1,6 @@
 'use client';
 
+import { FilterScope } from "@/components/owner/FilterScope";
 import { useCallback, useEffect, useState } from "react";
 import { BackToTop, useActiveRail } from "@/components/motion/ScrollControls";
 import Link from "next/link";
@@ -76,6 +77,10 @@ const simpleNav = OWNER_NAV_ITEMS.filter(item => simplePages[item.href]).map(ite
 });
 
 export default function OwnerLayout({ children }: { children: React.ReactNode }) {
+  return <FilterScope><OwnerShell>{children}</OwnerShell></FilterScope>;
+}
+
+function OwnerShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -193,7 +198,7 @@ export default function OwnerLayout({ children }: { children: React.ReactNode })
     onLiveAlert: handleLiveAlert,
   });
 
-  const liveOutlets = staffQuery.data?.outlets ?? [];
+  const liveOutlets = staffQuery.data?.outlets.filter(o => o.is_active) ?? [];
   const outletList = demoMode
     ? demoOutlets.map((o) => ({ id: o.id, name: o.name }))
     : liveOutlets.map((o) => ({ id: o.id, name: o.name }));

@@ -55,7 +55,7 @@ const REPORT_CATALOG_23: ReportCatalogEntry[] = [
   { no: 7, group: "Penjualan", title: "Efektivitas Promo, Diskon & Voucher", desc: "Daftar voucher aktif/nonaktif, jumlah klaim & total subsidi diskon" },
   // Inventaris (5)
   { no: 8, group: "Inventaris", title: "Kartu Stok & Saldo Gudang", desc: "Saldo stok fisik per produk, cabang, batas ROP & HPP rata-rata" },
-  { no: 9, group: "Inventaris", title: "Valuasi Nilai Persediaan", desc: "Total aset stok berdasarkan HPP Moving Average per produk & cabang" },
+  { no: 9, group: "Inventaris", title: "Valuasi Nilai Persediaan", desc: "Total aset stok berdasarkan metode biaya usaha per produk & cabang" },
   { no: 10, group: "Inventaris", title: "Stok Kritis (ROP) & Batch Kedaluwarsa", desc: "Daftar barang di bawah batas reorder & batch mendekati expired" },
   { no: 11, group: "Inventaris", title: "Riwayat Stock Opname & Selisih Stok", desc: "Rekap hasil stock opname & nilai selisih persediaan" },
   { no: 12, group: "Inventaris", title: "Rekap Pembelian Supplier (PO)", desc: "Daftar Purchase Order ke supplier, status penerimaan & nilai beli" },
@@ -123,6 +123,8 @@ interface LiveInventoryForReport {
     qty_on_hand: string | number;
     reorder_point: string | number;
     avg_cost: string | number;
+    stock_value?: string;
+    stock_unit_cost?: string;
   }[];
   batches?: {
     id: string;
@@ -587,7 +589,7 @@ export default function OwnerReportsPage() {
             b.outlet_name,
             Number(b.qty_on_hand ?? 0),
             Number(b.reorder_point ?? 0),
-            Number(b.avg_cost ?? 0),
+            Number(("stock_unit_cost" in b && b.stock_unit_cost != null) ? b.stock_unit_cost : b.avg_cost ?? 0),
           ]),
         };
       }
@@ -602,8 +604,9 @@ export default function OwnerReportsPage() {
         let grandTotal = new Decimal(0);
         const rows: (string | number)[][] = balances.map((b) => {
           const qty = new Decimal(b.qty_on_hand ?? 0);
-          const cost = new Decimal(b.avg_cost ?? 0);
-          const val = qty.times(cost).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+          const cost = new Decimal("stock_unit_cost" in b && b.stock_unit_cost != null ? b.stock_unit_cost : b.avg_cost ?? 0);
+          const val = "stock_value" in b && b.stock_value != null
+            ? new Decimal(b.stock_value) : qty.times(cost).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
           grandTotal = grandTotal.plus(val);
           return [
             b.sku,
@@ -619,7 +622,7 @@ export default function OwnerReportsPage() {
         }
         return {
           title,
-          subtitle: `${periodSubtitle} • Valuasi HPP Moving Average`,
+          subtitle: `Saldo saat ini • Metode biaya usaha`,
           headers: ["SKU", "Produk", "Cabang", "Qty Stok", "HPP Satuan (Rp)", "Total Nilai (Rp)"],
           numericColumns: [3, 4, 5],
           skipAutoTotal: true,

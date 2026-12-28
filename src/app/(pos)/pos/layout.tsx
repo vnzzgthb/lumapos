@@ -1,5 +1,6 @@
 'use client';
 
+import { FilterScope } from "@/components/owner/FilterScope";
 import { useEffect, useRef, useState } from "react";
 import { BackToTop, useActiveRail } from "@/components/motion/ScrollControls";
 import Link from "next/link";
@@ -45,6 +46,10 @@ const POS_RAIL_ITEMS = [
 ];
 
 export default function PosLayout({ children }: { children: React.ReactNode }) {
+  return <FilterScope><PosShell>{children}</PosShell></FilterScope>;
+}
+
+function PosShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const queryClient = useQueryClient();
