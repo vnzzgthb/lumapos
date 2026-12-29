@@ -1,6 +1,6 @@
 import {snapConfig,syncSnap} from "@/lib/platform/snap";
 import { NextResponse } from "next/server";
-import { dbQuery } from "@/lib/db/pool";
+import { dbQuery,platformQuery } from "@/lib/db/pool";
 import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
 import { gateway, reconcile, signed } from "@/lib/pos/gateway";
 import { readJson, isUuid } from "@/lib/api/routeHelpers";
@@ -12,7 +12,9 @@ export async function POST(request: Request) {
     const id=body.order_id.slice(3);
     const cfg=snapConfig();
     if(!cfg||!isUuid(id)||!signed(body,cfg))return invalid();
-    try{ await syncSnap(id);return NextResponse.json({ok:true}); }
+    try{
+      await platformQuery("UPDATE public.platform_snap SET notifications=notifications+1,notified_at=now() WHERE id=$1 AND merchant=$2 AND mode=$3",[id,cfg.merchant,cfg.mode]);
+      await syncSnap(id);return NextResponse.json({ok:true}); }
     catch{return NextResponse.json({ok:false},{status:503});}
   }
   if (!body || !isUuid(body.order_id)) return invalid();

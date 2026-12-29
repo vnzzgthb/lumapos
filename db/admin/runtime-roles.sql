@@ -85,6 +85,20 @@ BEGIN
    GRANT EXECUTE ON FUNCTION public.post_stock_receipt(uuid,bigint,text,boolean) TO lumapos_app;
    GRANT SELECT ON public.inventory_valued TO lumapos_app;
  END IF;
+ IF to_regclass('public.platform_signups') IS NOT NULL AND EXISTS(SELECT FROM pg_roles WHERE rolname='lumapos_platform') THEN
+   DROP POLICY IF EXISTS signup_admin ON public.platform_signups;
+   CREATE POLICY signup_admin ON public.platform_signups TO lumapos_platform USING(true) WITH CHECK(true);
+   DROP POLICY IF EXISTS challenge_admin ON public.platform_challenges;
+   CREATE POLICY challenge_admin ON public.platform_challenges TO lumapos_platform USING(true) WITH CHECK(true);
+   DROP POLICY IF EXISTS mail_admin ON public.platform_mail;
+   CREATE POLICY mail_admin ON public.platform_mail TO lumapos_platform USING(true) WITH CHECK(true);
+   GRANT SELECT,INSERT,UPDATE,DELETE ON public.platform_challenges TO lumapos_platform;
+   GRANT SELECT,INSERT,UPDATE(active,password_hash,email,full_name,shop,phone) ON public.platform_signups TO lumapos_platform;
+   GRANT SELECT,INSERT,UPDATE ON public.platform_mail TO lumapos_platform;
+   GRANT UPDATE(signup_open) ON public.platform_pricing TO lumapos_platform;
+   GRANT UPDATE(qr_until,charge_ref,notifications,notified_at) ON public.platform_snap TO lumapos_platform;
+   GRANT EXECUTE ON FUNCTION public.provision_signup(uuid) TO lumapos_platform;
+ END IF;
  IF to_regclass('public.platform_snap') IS NOT NULL THEN
    DROP POLICY IF EXISTS pricing_admin ON public.platform_pricing;
    CREATE POLICY pricing_admin ON public.platform_pricing TO lumapos_platform USING(true) WITH CHECK(true);

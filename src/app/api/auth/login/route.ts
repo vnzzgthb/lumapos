@@ -255,7 +255,7 @@ export async function POST(request: Request) {
       const acc = userRes.rows[0];
       if (!acc) {
         return NextResponse.json(
-          { error: "Akun belum terdaftar. Hubungi Pemilik Tools untuk pendaftaran akun." },
+          { error: "Akun belum terdaftar. Pilih Daftar usaha baru di halaman masuk." },
           { status: 401 }
         );
       }

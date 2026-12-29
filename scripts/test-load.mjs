@@ -101,6 +101,10 @@ async function start() {
     cfg.BILLING_MIDTRANS_MERCHANT_ID=secret();
     cfg.BILLING_MIDTRANS_SERVER_KEY="SB-"+secret();
     cfg.BILLING_PUBLIC_URL="https://example.invalid";
+    cfg.LUMAPOS_BILLING_WORKER="true";
+    cfg.BILLING_RESEND_KEY=secret();
+    cfg.BILLING_EMAIL_FROM="test@example.invalid";
+    cfg.TEST_MAIL_FILE=join(dir,"mail");
     cfg.TEST_STATUS_FILE=join(dir,"test-snap");
     writeFileSync(cfg.TEST_STATUS_FILE,"pending");
     cfg.NODE_OPTIONS+=" --require ./scripts/mock-snap.cjs";

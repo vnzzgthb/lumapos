@@ -1,4 +1,5 @@
 "use client";
+import QrPayment from "@/components/QrPayment";
 import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { CalendarDays, ReceiptText } from "lucide-react";
@@ -15,6 +16,7 @@ type Bill = {
   days: number;
   processing: boolean;
   url: string | null;
+  image: string | null; until:string|null;
 };
 type Details = {
   version: string;
@@ -45,7 +47,7 @@ export default function Renew() {
     queryFn: () => apiFetch<Details>(path),
     gcTime: 0,
     staleTime: 0,
-    refetchInterval: (q) => (q.state.data?.bill ? 30000 : false),
+    refetchInterval: (q) => (q.state.data?.bill?.processing ? 5000 : q.state.data?.bill ? 30000 : false),
   });
   const processing = data?.bill?.processing;
   useEffect(() => {
@@ -166,6 +168,7 @@ export default function Renew() {
               <p className="text-2xl font-bold">{formatIDR(bill.amount)}</p>
               {bill.processing ? (
                 <>
+                  {bill.image && <QrPayment image={bill.image} until={bill.until}/>}
                   {bill.url && (
                     <a className={primary + " flex items-center justify-center"} href={bill.url}>
                       Lanjutkan pembayaran
@@ -184,10 +187,10 @@ export default function Renew() {
                       className={primary}
                       onClick={() => send("snap", { amount: bill.amount })}
                     >
-                      Bayar via Midtrans
+                      Bayar via Midtrans QRIS
                     </button>
                   )}
-                  <p>Untuk pembayaran manual, hubungi Admin LumaPOS dengan nomor tagihan ini.</p>
+                  {!data.mode && <p>Pembayaran QRIS belum tersedia. Hubungi Admin LumaPOS.</p>}
                   {rates.daily > 0 && (
                     <button className={btn} disabled={busy} onClick={() => edit(!editing)}>
                       {editing ? "Pertahankan tagihan" : "Ubah durasi"}

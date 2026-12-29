@@ -18,5 +18,8 @@ REVOKE ALL ON FUNCTION public.pos_catalog_json(uuid,uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.resolve_shift_variance(uuid,uuid,text,text,numeric) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.issue_platform_invoices(text,uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.owner_subscription(uuid) FROM PUBLIC;
+DO $restore$ BEGIN IF to_regprocedure('public.provision_signup(uuid)') IS NOT NULL THEN
+REVOKE ALL ON FUNCTION public.provision_signup(uuid) FROM PUBLIC;
+END IF; END $restore$;
 UPDATE public.active_sessions SET is_revoked=true, revoked_at=now() WHERE NOT is_revoked;
 COMMIT;
