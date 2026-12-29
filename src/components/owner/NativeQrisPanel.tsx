@@ -48,9 +48,47 @@ export function NativeQrisPanel({ outletId, scope }: { outletId: string; scope: 
     }
   })();
 
-  const preview = selected && result
-    ? computeMdrPreview(result.amount, Number(selected.mdr_rate_pct), Number(selected.mdr_min_amount ?? 0))
-    : null;
+  const preview =
+    selected && result
+      ? computeMdrPreview(result.amount, Number(selected.mdr_rate_pct), Number(selected.mdr_min_amount ?? 0))
+      : null;
+
+  async function updateStatic(file?: File) {
+    if (!branch || busy) return;
+    if (
+      !confirm(
+        (file ? "Simpan gambar QRIS statis untuk " : "Hapus gambar statis dari ") +
+          branch.name +
+          "? Pengaturan dinamis tidak berubah.",
+      )
+    )
+      return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const image = file ? (await lumaposApi.uploadFile(file, "general")).path : null;
+      await apiFetch(endpoint, {
+        method: "POST",
+        body: JSON.stringify({
+          action: "static",
+          confirm: true,
+          outletId,
+          image,
+          previous: branch.image,
+          revision: branch.revision,
+        }),
+      });
+      setDraft(undefined);
+      setAmount("");
+      await cache.invalidateQueries({ queryKey: ["owner-staff"] });
+      setNotice("Gambar statis diperbarui. Muat ulang kasir yang sudah terbuka.");
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "Gambar belum tersimpan.");
+    } finally {
+      await query.refetch();
+      setBusy(false);
+    }
+  }
 
   async function scan(file?: File) {
     setBusy(true);
@@ -121,14 +159,56 @@ export function NativeQrisPanel({ outletId, scope }: { outletId: string; scope: 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-lg font-bold">
           <QrCode strokeWidth={1.75} />
-          QRIS nominal otomatis
+          QRIS toko
         </h2>
         {branch && (
           <span className="rounded-full bg-pastel-lilac px-3 py-1 text-xs font-semibold">
-            {branch.name} · {branch.payload ? "Aktif" : "Belum aktif"}
+            {branch.name} ·{" "}
+            {branch.payload ? "Dinamis aktif" : branch.image ? "Statis aktif" : "Belum diatur"}
           </span>
         )}
       </div>
+      {branch && (
+        <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-pastel-lilac/50 p-4">
+          {branch.image && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={lumaposApi.getUploadUrl(branch.image)}
+              alt="QRIS statis cabang"
+              className="h-28 w-28 rounded-lg bg-white object-contain p-1"
+            />
+          )}
+          <div className="min-w-0 flex-1 basis-52 space-y-2">
+            <h3 className="font-bold">Statis · pelanggan mengisi nominal</h3>
+            <p className="text-xs leading-relaxed">
+              Gambar ini tampil saat QRIS dinamis nonaktif. Periksa tujuan pembayaran sebelum digunakan.
+              Mengganti gambar tidak mengubah QRIS dinamis yang aktif.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <label className={button + " flex cursor-pointer items-center focus-within:ring-2"}>
+                {branch.image ? "Ganti gambar statis" : "Unggah gambar statis"}
+                <input
+                  className="sr-only"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  disabled={busy}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (f) void updateStatic(f);
+                  }}
+                />
+              </label>
+              {branch.image && (
+                <button className={button} disabled={busy} onClick={() => void updateStatic()}>
+                  Hapus gambar statis
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      <h3 className="font-bold">Dinamis · nominal otomatis dari kasir</h3>
       <p className="text-ink-secondary">
         Baca satu QRIS statis untuk memasukkan nominal belanja. Gambar diproses di perangkat. Kasir tetap
         memeriksa pembayaran di aplikasi merchant.
@@ -255,13 +335,19 @@ export function NativeQrisPanel({ outletId, scope }: { outletId: string; scope: 
                     {preview && selected && (
                       <div className="mt-2 space-y-1 text-left text-xs tabular-nums" aria-live="polite">
                         <p className="flex justify-between gap-2">
-                          <span>MDR toko ({preview.isFreeByThreshold ? "bebas" : Number(selected.mdr_rate_pct) + "%"})</span>
+                          <span>
+                            MDR toko (
+                            {preview.isFreeByThreshold ? "bebas" : Number(selected.mdr_rate_pct) + "%"})
+                          </span>
                           <span>{formatSettlementIDR(preview.fee)}</span>
                         </p>
                         <p className="flex justify-between gap-2 font-semibold">
-                          <span>Bersih ke settlement</span><span>{formatSettlementIDR(preview.netSettle)}</span>
+                          <span>Bersih ke settlement</span>
+                          <span>{formatSettlementIDR(preview.netSettle)}</span>
                         </p>
-                        <p className="text-ink-secondary">Atur tarif rekening di Keuangan atau sesuaikan saat transaksi di kasir.</p>
+                        <p className="text-ink-secondary">
+                          Atur tarif rekening di Keuangan atau sesuaikan saat transaksi di kasir.
+                        </p>
                       </div>
                     )}
                   </>

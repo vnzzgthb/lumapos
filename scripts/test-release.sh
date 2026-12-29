@@ -16,7 +16,7 @@ python3 -c 'import playwright.sync_api, qrcode, zxingcpp, PIL'
 cp -R .next/static .next/standalone/.next/
 cp -R public .next/standalone/
 npm test
-for suite in update backup restore readiness; do
+for suite in install update backup restore readiness; do
   python3 "scripts/test-$suite.py"
 done
 for suite in integration security stress register qris commerce billing renewal load; do

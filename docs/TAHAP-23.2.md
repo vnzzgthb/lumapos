@@ -25,13 +25,13 @@ Pemilik usaha mendaftar di **/signup** melalui **Daftar usaha baru** di halaman 
 
 Di **Settings → Access Keys → General Credentials → Payment**, salin Merchant ID, Server Key dengan izin Core API Write dan Signature Secret Key dari lingkungan yang sama. Lihat [panduan Access Keys](https://docs.midtrans.com/docs/access-keys). Simpan semuanya di server. Aplikasi memakai Server Key saat membuat QRIS dan memeriksa status. Callback diverifikasi dengan Signature Secret Key. Jika nilai itu sudah diatur, tanda tangan dengan kunci lain akan ditolak. Untuk merchant lama yang kedua nilainya masih sama, variabel tanda tangan yang belum diisi tetap memakai Server Key. Gunakan kunci tanda tangan tersendiri saat membuat Server Key baru.
 
-Untuk langganan saja, lengkapi bagian 07 dan 08 di [template](../.env.example). Bagian 09 berlaku terpisah untuk pembayaran di kasir. Jika memakai integrasi kasir, isi `MIDTRANS_SIGNATURE_SECRET_KEY` sesuai merchant kasir. Jangan kirim kunci atau tangkapan layar berisi kunci ke pihak lain.
+Untuk langganan saja, lengkapi bagian 07 dan 08 di [template](../.env.example). Bagian 09 menjelaskan QRIS lokal toko. Midtrans hanya dipakai untuk langganan. Jangan kirim kunci atau tangkapan layar berisi kunci ke pihak lain.
 
 Gunakan [prosedur pembaruan VPS](UPDATE.md#konfigurasi-sejak-tahap-2321) untuk menerapkan perubahan. Jika callback mengembalikan HTTP 403, periksa lingkungan, pasangan merchant dan Signature Secret Key. Jangan membayar ulang. Periksa hasil notifikasi di Midtrans dan status transaksi di Super Admin.
 
 ## Membuka pendaftaran
 
-1. Masuk ke **Super Admin → Langganan LumaPOS → Harga harian & voucher**. Tentukan harga positif, batas hari dalam rentang 1–365, diskon durasi dan voucher. Harga nol menutup pendaftaran. Pastikan nominal setelah diskon sesuai batas merchant.
+1. Masuk ke **Super Admin → Langganan LumaPOS → Harga harian & voucher**. Atur [enam paket](TAHAP-24.md), tarif harian positif, batas hari dalam rentang 1–365, diskon durasi dan voucher. Harga nol menutup pendaftaran. Pastikan nominal setelah diskon sesuai batas merchant.
 2. Periksa status penjadwal, lalu pilih **Buka pendaftaran**. Sakelar awal tertutup. Pemeriksaan konfigurasi hanya memeriksa kelengkapan. Pastikan email dan QRIS benar-benar bekerja sebelum membuka akses publik.
 3. Buka **/signup** di jendela pribadi. Verifikasi OTP email yang berlaku 10 menit dengan batas lima percobaan. Gunakan browser yang sama. Kode baru bisa diminta setelah 60 detik, maksimal lima kali per alamat per jam. Batasi trafik berlebihan di proxy dan pastikan header IP diteruskan dari proxy tepercaya.
 4. Isi nama, usaha, WhatsApp dan kata sandi. Pilih durasi, periksa total dan buat QRIS. Contoh tarif Rp2.000 × 17 hari dengan voucher 20% menghasilkan Rp27.200. Server memvalidasi ulang harga dan menyimpan rinciannya. QRIS diminta untuk 15 menit. Selama masih menunggu, muat ulang halaman untuk melanjutkan tagihan yang sama.

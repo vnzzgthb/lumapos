@@ -38,15 +38,10 @@ Respons sukses berada di `data`. Katalog berisi `products` dengan ID jual, SKU, 
 
 Gunakan referensi stabil sepanjang 1–90 karakter huruf ASCII, angka, titik, garis bawah, titik dua atau tanda hubung. Kirim ulang referensi dan daftar barang yang sama saat koneksi terputus. Perubahan isi dengan referensi sama ditolak. Maksimal 40 item unik per pesanan dan 1–999 unit per item. Status pesanan adalah `new`, `accepted`, `cancelled` atau `completed`. Status ini mewakili proses pesanan kanal. Periksa riwayat POS untuk void setelah transaksi selesai.
 
-## QRIS dinamis opsional
+## Pembayaran kasir sejak Tahap 24
 
-QRIS manual tetap tersedia. Seluruh variabel `MIDTRANS_*` kosong secara bawaan. Adaptor uji untuk [Midtrans Core API](https://docs.midtrans.com/reference/qris) dibatasi ke satu usaha dan satu cabang per instalasi. Untuk evaluasi terisolasi, atur `MIDTRANS_MODE` ke `sandbox` dan tambahkan `MIDTRANS_BUSINESS_ID`, `MIDTRANS_OUTLET_ID`, `MIDTRANS_MERCHANT_ID` serta `MIDTRANS_SERVER_KEY` secara privat di lingkungan server uji. Jangan masukkan kunci ke chat, log, repositori atau variabel publik. Gunakan database uji karena settlement sandbox juga menghasilkan nota. Jangan mengganti mode atau merchant di tengah permintaan.
-
-- Siapkan rekening settlement QRIS 1104 dan URL notifikasi HTTPS `/api/notifications/midtrans`. Pilih QRIS tunggal, tanpa split, nomor meja atau biaya tambahan. Gunakan **Buat QRIS dinamis** saat online.
-- Pratinjau checkout dibatalkan sebelum membuat tagihan. Tidak ada pengurangan stok permanen saat QR dibuat. Hanya status settlement yang terverifikasi terhadap ID, merchant, mata uang, jenis pembayaran dan jumlah yang memicu checkout. Webhook bertanda tangan dan pemeriksaan berkala memakai jalur yang sama.
-- Saat koneksi terputus, buka kembali POS pada cabang dan akun kasir yang sama. Jangan menagih ulang. Status tertunda atau perlu pemeriksaan menghalangi penutupan shift. Cocokkan referensi dengan penyedia dan periksa rekening, stok, voucher serta harga. Setelah masalah diperbaiki, periksa status lagi. Jika status tetap tidak diketahui, eskalasikan ke penyedia dan admin database untuk rekonsiliasi manual. Jangan menghapus permintaan atau memaksakan status lunas.
-- Sebelum penggunaan nyata, uji respons penyedia, notifikasi, pembatalan, kedaluwarsa dan pencairan di sandbox resmi. Uji otomatis hanya memakai respons simulasi lokal.
+Ikuti [pengaturan QRIS toko](TAHAP-21.1.md). Midtrans hanya untuk langganan. Selesaikan permintaan kasir lama sebelum memperbarui aplikasi.
 
 ## Verifikasi lokal
 
-Gunakan build standalone bersih, PostgreSQL 16 dan Chromium Playwright seperti uji kasir. Jalankan `npm run test:commerce`. Skrip memakai database sementara dan penyedia lokal tiruan, termasuk notifikasi bersamaan, nominal salah dan pemulihan status. Jangan mengarahkan tes ke server produksi.
+Jalankan npm run test:commerce dan npm run test:qris pada instalasi uji. Periksa isolasi cabang, pesanan, QRIS statis dan dinamis, serta penolakan callback kasir lama.

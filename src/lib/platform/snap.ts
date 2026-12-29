@@ -10,7 +10,7 @@ export function snapConfig() {
   const merchant = process.env.BILLING_MIDTRANS_MERCHANT_ID?.trim();
   const site = process.env.BILLING_PUBLIC_URL?.trim();
   if (
-    !key ||
+    !key || /mid-client-/i.test(key) ||
     !merchant ||
     !site ||
     !/^https:\/\/[a-z0-9.-]+(:[0-9]+)?\/?$/i.test(site) ||

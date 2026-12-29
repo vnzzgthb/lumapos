@@ -82,6 +82,13 @@ class MainUpdate(unittest.TestCase):
             raise u.Halt('Simulated failure')
         self.web['State']['Running']=True
 
+    def test_legacy_open_payment_stops_before_update(self):
+        with patch.object(u, 'sql', side_effect=['t','1']):
+            with self.assertRaisesRegex(u.Halt, 'gateway kasir lama'):
+                u.deploy('update')
+        self.assertEqual(self.calls,[])
+        self.assertEqual(self.env.read_bytes(),self.old)
+
     def test_transition(self):
         u.deploy('update')
         self.assertEqual(self.calls,['stop','backup','activate','cleanup'])
@@ -236,7 +243,8 @@ class Environment(unittest.TestCase):
             self.assertTrue(report({**env,'BILLING_PUBLIC_URL':'http://test.invalid'}))
             self.assertTrue(report({**env,'BILLING_RESEND_KEY':''}))
             self.assertTrue(report({**env,'BILLING_EMAIL_FROM':'bad-address'}))
-            self.assertTrue(report({'MIDTRANS_MODE':'production'}))
+            self.assertEqual(report({'MIDTRANS_MODE':'production'}),[])
+            self.assertTrue(report({**env,'BILLING_MIDTRANS_SERVER_KEY':'SB-Mid-client-fake'}))
             self.assertEqual(report({**env,'BILLING_MIDTRANS_SIGNATURE_SECRET_KEY':''}),[])
         self.assertIn('Mode lama',output.getvalue())
         for secret in env.values():

@@ -6,6 +6,21 @@ Panduan memasang aplikasi kasir dan akuntansi LumaPOS dari [GitHub main](https:/
 
 **Sudah ada transaksi di VPS?** Langsung ke [Update VPS](#update-vps). Langkah instalasi di bawah hanya untuk sistem kosong. Jangan membuat ulang database, volume atau `.env.local` yang sudah digunakan.
 
+## Tahap 24
+
+Lihat [panduan paket, logo toko L, QRIS dan instalasi](docs/TAHAP-24.md). Midtrans hanya memproses pendaftaran dan perpanjangan LumaPOS. QRIS di kasir memakai kode milik toko. Konfirmasi manual setelah memeriksa pembayaran.
+
+**Instalasi otomatis opsional.** Untuk salinan Git baru, gunakan Node.js 24 dan pilih salah satu perintah berikut **sebelum** menyalin template. Instalasi tanpa Docker memerlukan PostgreSQL 16 khusus LumaPOS, psql dan npm. Docker memerlukan Compose dengan dukungan `--wait`. Untuk Traefik gunakan jalur B di bawah.
+
+| Sistem | Perintah dari folder repo |
+| --- | --- |
+| Linux dengan Docker | `bash install.sh docker` |
+| Linux tanpa Docker | `bash install.sh native` |
+| Windows dengan Docker Desktop dan Linux containers | `.\install.ps1 docker` |
+| Windows tanpa Docker | `.\install.ps1 native` |
+
+Skrip membuat konfigurasi privat dan database baru. Jalur Docker menjalankan web. Untuk native lanjutkan dengan `npm start -- -H 127.0.0.1` atau `npm.cmd start -- -H 127.0.0.1`. Buka http://localhost:3200/login dan gunakan kredensial Super Admin dari `.env.local`. Ikuti [verifikasi](#8-verifikasi-instalasi). Jangan ulangi langkah instalasi manual setelah skrip berhasil. Jalur Windows dan Docker perlu diuji di sistem tujuan.
+
 ## Pilih metode instalasi
 
 | Metode | Kapan dipilih | Dukungan di repo |
@@ -115,7 +130,7 @@ Bila clone gagal, berhenti sebelum menjalankan perintah selanjutnya. Di Windows,
 
 ## 3. Isi konfigurasi privat
 
-**Sudah memakai LumaPOS di VPS?** Pertahankan `.env.local` lama. Sejak Tahap 23.2.1, [skrip update](docs/UPDATE.md#konfigurasi-sejak-tahap-2321) mencadangkan konfigurasi dan menambah opsi yang hilang sebagai komentar. Untuk langganan QRIS dan OTP lihat bagian 07 dan 08 pada [template](.env.example). Bagian 09 khusus Midtrans kasir.
+**Sudah memakai LumaPOS di VPS?** Pertahankan `.env.local` lama. Sejak Tahap 23.2.1, [skrip update](docs/UPDATE.md#konfigurasi-sejak-tahap-2321) mencadangkan konfigurasi dan menambah opsi yang hilang sebagai komentar. Untuk langganan QRIS dan OTP lihat bagian 07 dan 08 pada [template](.env.example). Bagian 09 menjelaskan QRIS toko tanpa gateway.
 
 Edit `.env.local`, ganti nilai pada baris yang sudah ada dan hindari duplikat. Contoh berikut untuk **A, B dan D**. Gunakan pengelola sandi untuk membuat enam nilai acak yang berbeda (lima untuk C/E, karena sandi administrator database tetap terpisah). Untuk URI database, gunakan sandi heksadesimal agar aman ditulis langsung di URL. `openssl rand -hex 32` dapat menghasilkan satu nilai per pemanggilan. Gunakan sandi `GANTI_APP` yang sama di dua URL aplikasi.
 
@@ -573,14 +588,14 @@ Untuk pendaftaran mandiri, OTP email, tarif harian, voucher dan perpanjangan via
 #### Admin Utama atau pemilik usaha
 
 1. Di `/login` pilih **Admin Utama**. Masuk dengan akun usaha, ganti sandi sementara di `/change-password`, lalu selesaikan `/onboarding`. Periksa metode HPP, cabang pertama dan saldo awal.
-2. Di `/owner/staff` buat cabang dan atur mode POS, logo, struk, QRIS, serta aturan lokasi. Catat kode toko. Pilih cabang tugas saat membuat pegawai, lalu tetapkan username, PIN enam digit, peran dan batas diskon. Periksa filter cabang jika pegawai belum terlihat.
+2. Di `/owner/staff` buat cabang dan atur mode POS, logo, struk serta aturan lokasi. Catat kode toko. Pilih cabang tugas saat membuat pegawai, lalu tetapkan username, PIN enam digit, peran dan batas diskon. Periksa filter cabang jika pegawai belum terlihat.
 3. Di `/owner/finance` pilih cabang dan siapkan kas laci, brankas serta rekening penerima sesuai kebutuhan. Periksa saldo awal per cabang. Rekening pusat tanpa cabang tidak otomatis dipakai untuk penjualan lokal.
 4. Di `/owner/products` pilih cabang pada formulir produk. Pilihan ini didahulukan dari filter dasbor. Untuk produk bersama, periksa stok awal **per cabang** sebelum menyimpan. Siapkan satuan, varian, resep, harga bertingkat atau impor CSV sesuai kebutuhan.
 5. Masuk sebagai kasir uji. Pastikan produk, harga, laci dan rekening sesuai cabang tugas. Uji transaksi dan penutupan shift di lingkungan latihan sebelum memakai data riil.
 
 #### Pembayaran QRIS
 
-Di `/owner/finance` pilih cabang transaksi lalu buat rekening aktif **Settlement QRIS / Ojol (CoA 1104)** bertipe `qris_settlement`. Isi biaya MDR dan batas bebas MDR sesuai perjanjian dengan penyedia. Di **Staf & Cabang → Struk & QRIS**, cocokkan gambar QR dengan rekening tujuan.
+Di `/owner/finance` pilih cabang transaksi lalu buat rekening aktif **Settlement QRIS / Ojol (CoA 1104)** bertipe `qris_settlement`. Isi biaya MDR dan batas bebas MDR sesuai perjanjian dengan penyedia. Di **Bisnis & Kanal → pilih cabang → QRIS toko**, unggah gambar statis dan atur QRIS dinamis lokal. Cocokkan tujuan dan rekening sebelum menggunakan kasir.
 
 Untuk [MDR per transaksi](docs/TAHAP-21.2.md), pemilik dapat memberi izin pada tombol **MDR** di kartu rekening. Potongan mengurangi penerimaan toko. Nominal QR pelanggan tetap sesuai porsi tagihan.
 

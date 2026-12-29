@@ -13,6 +13,15 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   const challenge = { action: "send", email };
   await request(path, "", challenge, null, 403);
   await request("/api/superadmin/billing", owner, { action: "registration", enabled: true }, null, 403);
+  const current = (await summary()).pricing;
+  await save({
+    action: "pricing",
+    revision: current.revision,
+    settings: {
+      ...current.settings,
+      packages: { 7: 14000, 15: 28000, 30: 50000, 60: 95000, 90: 135000, 365: 480000 },
+    },
+  });
   await toggle(true);
   const info = await request(path);
   assert(info.open && !JSON.stringify(info).includes("HEMAT"));
@@ -47,6 +56,8 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.equal(v.email, email);
   assert.equal((await request(path, cookie)).pending, undefined);
   await send({ action: "verify", otp }, 400);
+  // All six prices are checked in the browser without six redundant quote requests.
+  assert.deepEqual(info.rates.packages,{7:14000,15:28000,30:50000,60:95000,90:135000,365:480000});
   const plan = { days: 17, code: "HEMAT", revision: v.revision };
   const quote = await send({ ...plan, action: "quote" });
   assert.equal(quote.amount, 27200);
@@ -78,7 +89,11 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.notEqual(second.order, first.order);
   const event = { order_id: second.order, status_code: "200", gross_amount: "27200.00" };
   event.signature_key = createHash("sha512")
-    .update(second.order + "20027200.00" + (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY))
+    .update(
+      second.order +
+        "20027200.00" +
+        (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY),
+    )
     .digest("hex");
   const notify = (n = 200) => request("/api/notifications/midtrans", "", event, null, n);
   for (const invalid of ["wrong", "nonqr", "other"]) {
@@ -96,6 +111,8 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   await Promise.all([notify(), notify(), send({ action: "sync" })]);
   assert.equal(await count(), 1);
   assert.equal((await view()).order.state, "paid");
+  assert.equal(Number((await view()).order.receipt.amount), 27200);
+  assert.equal((await view()).order.receipt.sandbox, true);
   const report = await summary();
   assert.equal(report.signups.length, 0);
   assert.equal(report.callbacks.find((c) => "LP-" + c.id === second.order).notifications, 6);

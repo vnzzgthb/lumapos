@@ -10,7 +10,7 @@ Jalankan [SQL 25](../db/init/25-qris-mdr.sql) sesudah SQL 24 melalui [prosedur p
 4. Pada [pratinjau QRIS nominal](TAHAP-21.1.md), periksa potongan sesuai rekening. Pratinjau tidak membuat nota.
 5. Di kasir pilih **QRIS**. Jika diizinkan, sesuaikan tarif atau batas untuk nota ini. **Ikuti rekening** memulihkan aturan awal. Nota berikutnya kembali mengikuti rekening.
 
-Kasir menghitung ulang MDR dari bagian QRIS setelah diskon dan pembagian pembayaran. Sampai dengan batas bebas, biaya nol. Di atasnya, tarif berlaku atas seluruh bagian QRIS. Biaya dibulatkan dua desimal. QRIS statis, nominal dan gateway menggunakan aturan yang sama. Pengaturan ini hanya memengaruhi pembukuan LumaPOS. Tarif penyedia dan nominal yang dibayar pelanggan tidak berubah. QRIS nominal tetap perlu konfirmasi manual setelah memeriksa mutasi.
+Kasir menghitung ulang MDR dari bagian QRIS setelah diskon dan pembagian pembayaran. Sampai dengan batas bebas, biaya nol. Di atasnya, tarif berlaku atas seluruh bagian QRIS. Biaya dibulatkan dua desimal. QRIS statis dan nominal menggunakan aturan yang sama. Pengaturan ini hanya memengaruhi pembukuan LumaPOS. Tarif penyedia dan nominal yang dibayar pelanggan tidak berubah. QRIS nominal tetap perlu konfirmasi manual setelah memeriksa mutasi.
 
 ## Mencocokkan arus kas
 
@@ -20,7 +20,7 @@ Sesudah dana masuk, buka **Transfer Antar Kas / Cairkan QRIS**. Pilih rekening Q
 
 ## Verifikasi lokal
 
-Gunakan PostgreSQL 16 dan build standalone. Jalankan `npm run test:integration` untuk jurnal, batas bebas, pembatalan, saldo dan arus kas. Jalankan `npm run test:qris` untuk pembacaan QR dari layar, izin pemilik, pembayaran gabungan dan audit. Jalankan `npm run test:commerce` untuk simulasi gateway dan perubahan izin ketika permintaan menunggu pembayaran. Semua menggunakan data uji.
+Gunakan PostgreSQL 16 dan build standalone. Jalankan `npm run test:integration` untuk jurnal, batas bebas, pembatalan, saldo dan arus kas. Jalankan `npm run test:qris` untuk pembacaan QR dari layar, izin pemilik, pembayaran gabungan dan audit. Jalankan `npm run test:commerce` untuk memastikan kasir tidak terhubung ke Midtrans. Semua menggunakan data uji.
 
 ## Revisi kasir
 

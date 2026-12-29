@@ -2,9 +2,10 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleCheck, Store } from "lucide-react";
+import { CircleCheck } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
-import { price, type Rates } from "@/lib/platform/pricing";
+import { Brand, Plans, SignupInfo, Receipt, type PaidBill } from "@/components/Subscription";
+import { price, defaultDays, type Rates } from "@/lib/platform/pricing";
 import { formatIDR } from "@/lib/utils";
 import QrPayment from "@/components/QrPayment";
 
@@ -17,7 +18,14 @@ type View = {
   mode: string;
   rates?: Omit<Rates, "vouchers">;
   revision: number;
-  order?: { image: string | null; until: string | null; amount: number; days: string; state: string };
+  order?: {
+    receipt?: PaidBill;
+    image: string | null;
+    until: string | null;
+    amount: number;
+    days: string;
+    state: string;
+  };
 };
 const input =
   "mt-1 block w-full h-12 rounded-control border border-pastel-lavender bg-white px-3 font-normal text-base";
@@ -77,12 +85,28 @@ export default function Signup() {
     return () => clearInterval(id);
   }, [requested, dataUpdatedAt]);
   const rates = v?.rates;
-  const duration = days ?? (rates ? Math.max(rates.min, Math.min(30, rates.max)) : 30);
+  const duration = days ?? defaultDays(rates);
+  function selectDays(n: number) {
+    setDays(n);
+    setPromo(null);
+    setMessage("");
+  }
+  useEffect(() => {
+    try {
+      const saved = Number(sessionStorage.getItem("signup-duration"));
+      if (rates && saved && price(rates, saved)) setDays((old) => old ?? saved);
+    } catch {
+      /* storage unavailable */
+    }
+  }, [rates]);
   const details = { days: duration, code, revision: v?.revision };
   const key = JSON.stringify(details);
   const quote = rates ? price(rates, duration, promo?.key === key ? promo.percent : 0) : null;
   const done = order?.state === "paid" || v?.registered;
   const stage = done ? 3 : order ? 2 : v?.email ? 1 : 0;
+  useEffect(() => {
+    window.scrollTo({top:0,behavior:"instant"});
+  }, [stage,requested?.email]);
   const login = (
     <Link href="/login?owner=1" className="block py-3 font-bold text-accent-violet">
       Masuk sebagai Admin Utama
@@ -94,6 +118,11 @@ export default function Signup() {
     setMessage("");
     try {
       if (action === "send") {
+        try {
+          sessionStorage.setItem("signup-duration", String(duration));
+        } catch {
+          /* optional */
+        }
         const { pending } = await apiFetch<{ pending?: View["pending"] }>(path, {
           method: "POST",
           body: JSON.stringify({ action: "prepare", ...fields }),
@@ -115,6 +144,11 @@ export default function Signup() {
           setAddress("");
           setCode("");
           setPromo(null);
+          try {
+            sessionStorage.removeItem("signup-duration");
+          } catch {
+            /* optional */
+          }
           setDays(null);
           setRetry(0);
         }
@@ -128,266 +162,283 @@ export default function Signup() {
     }
   }
   return (
-    <main className="mx-auto min-h-screen max-w-lg space-y-5 px-4 py-7 text-sm tabular-nums sm:py-12">
-      <header className="flex items-center gap-2 text-lg font-bold text-accent-violet">
-        <Store strokeWidth={1.75} />
-        LumaPOS
+    <main className="mx-auto min-h-screen max-w-6xl px-3 py-4 text-sm leading-relaxed tabular-nums sm:px-6 sm:py-8">
+      <header className="mb-5 flex items-center justify-between gap-2 px-1 sm:mb-8">
+        <Brand />
+        <a href="#bantuan" className="rounded-full border border-white bg-white/70 px-4 py-3 font-semibold">
+          Pusat bantuan
+        </a>
       </header>
-      <section className="bento-card space-y-5 p-5 sm:p-7">
-        <ol className="flex gap-2 text-xs font-bold">
-          {["Email", "Usaha", "QRIS", "Aktif"].map((label, i) => (
-            <li
-              key={label}
-              aria-current={i === stage ? "step" : undefined}
-              className={
-                "flex-1 border-t-4 pt-2 " +
-                (i <= stage
-                  ? "border-accent-violet text-accent-violet"
-                  : "border-pastel-lavender text-ink-secondary")
-              }
-            >
-              {label}
-            </li>
-          ))}
-        </ol>
-        {v?.mode === "sandbox" && (
-          <p className="rounded-control bg-pastel-lilac p-3 font-semibold">
-            Mode uji Sandbox. Gunakan simulator Midtrans saja.
-          </p>
-        )}
-        {error && !v ? (
-          <button className={minor} onClick={() => refetch()}>
-            Gagal memuat. Coba lagi
-          </button>
-        ) : !v ? (
-          <p>Memuat pendaftaran…</p>
-        ) : done ? (
-          <div className="space-y-2 text-center">
-            <CircleCheck className="mx-auto text-accent-violet" size={44} strokeWidth={1.75} />
-            <h1 className="text-xl font-bold">
-              {v.registered ? "Email sudah terdaftar" : "Pembayaran berhasil"}
-            </h1>
-            <p>
-              {v.registered
-                ? "Gunakan akun Anda untuk masuk."
-                : "Toko Anda siap digunakan. Masuk dengan email dan kata sandi yang tadi Anda buat."}
+      <div className="grid items-start gap-3 rounded-[28px] border border-white/90 bg-white/40 p-1.5 shadow-bento sm:p-3 lg:grid-cols-[.78fr_1.22fr]">
+        <section className="min-w-0 space-y-5 rounded-[22px] bg-white p-4 shadow-sm sm:p-8 lg:col-start-2">
+          <ol className="flex gap-2 text-[11px] font-bold sm:text-xs">
+            {[requested ? "OTP" : "Daftar", "Usaha", "QRIS", "Aktif"].map((label, i) => (
+              <li
+                key={label}
+                aria-current={i === stage ? "step" : undefined}
+                className={
+                  "flex-1 border-t-4 pt-2 " +
+                  (i <= stage
+                    ? "border-accent-violet text-accent-violet"
+                    : "border-pastel-lavender text-ink-secondary")
+                }
+              >
+                {label}
+              </li>
+            ))}
+          </ol>
+          {v?.mode === "sandbox" && (
+            <p className="rounded-control bg-pastel-lilac p-3 font-semibold">
+              Mode uji Sandbox. Gunakan simulator Midtrans saja.
             </p>
-            {login}
-          </div>
-        ) : order ? (
-          <div className="space-y-4 text-center">
-            <h1 className="text-xl font-bold">Langganan {order.days} hari</h1>
-            <p className="text-3xl font-bold">{formatIDR(order.amount)}</p>
-            {order.state === "review" ? (
-              <p>Pembayaran perlu diperiksa admin. Jangan membayar lagi.</p>
-            ) : (
-              <>
-                {order.image ? (
-                  <QrPayment image={order.image} until={order.until} />
-                ) : (
-                  <p>Menunggu kode dari Midtrans…</p>
-                )}
-                <p>Status diperbarui otomatis. Jika sudah membayar, jangan bayar lagi.</p>
-                <button className={button} disabled={busy} onClick={() => run("sync")}>
-                  Periksa pembayaran
-                </button>
-              </>
-            )}
-          </div>
-        ) : !v.open ? (
-          <>
-            <h1 className="text-xl font-bold">Pendaftaran belum dibuka</h1>
-            {login}
-          </>
-        ) : !v.email ? (
-          <form
-            key={requested ? "otp" : "email"}
-            className="space-y-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void (requested
-                ? run("verify", { otp: new FormData(e.currentTarget).get("otp") })
-                : run("send", { email: address }));
-            }}
-          >
-            <h1 className="text-2xl font-bold">{requested ? "Verifikasi email" : "Daftar usaha baru"}</h1>
-            {requested ? (
-              <>
-                <p className="break-words">
-                  Masukkan 6 digit kode dari email {requested.email}. Kode berlaku 10 menit.
-                </p>
-                <label className="block font-semibold">
-                  Kode verifikasi
-                  <input
-                    required
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    pattern="[0-9]{6}"
-                    maxLength={6}
-                    className={input}
-                    name="otp"
-                  />
-                </label>
-              </>
-            ) : (
-              <>
-                <p>Tarif {formatIDR(rates!.daily)} per hari. Pilih durasi sendiri dan bayar dengan QRIS.</p>
-                <label className="block font-semibold">
-                  Email pemilik
-                  <input
-                    type="email"
-                    disabled={busy}
-                    required
-                    autoComplete="email"
-                    maxLength={160}
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    className={input}
-                  />
-                </label>
-              </>
-            )}
-            <button disabled={busy} className={button}>
-              {busy ? "Memproses…" : requested ? "Verifikasi email" : "Kirim kode verifikasi"}
+          )}
+          {error && !v ? (
+            <button className={minor} onClick={() => refetch()}>
+              Gagal memuat. Coba lagi
             </button>
-            {requested && (
-              <div className="flex justify-between">
-                <button type="button" className={minor} disabled={busy} onClick={() => run("reset")}>
-                  Ganti email
-                </button>
-                <button
-                  type="button"
-                  className={minor}
-                  disabled={busy || retry > 0}
-                  onClick={() => run("send", { email: requested.email })}
-                >
-                  Kirim ulang {retry > 0 && `(${retry})`}
-                </button>
-              </div>
-            )}
-            {login}
-          </form>
-        ) : (
-          rates && (
+          ) : !v ? (
+            <p>Memuat pendaftaran…</p>
+          ) : done ? (
+            <div className="space-y-2 text-center">
+              <CircleCheck className="mx-auto text-accent-violet" size={44} strokeWidth={1.75} />
+              <h1 className="text-xl font-bold">
+                {v.registered ? "Email sudah terdaftar" : "Pembayaran berhasil"}
+              </h1>
+              <p>
+                {v.registered
+                  ? "Gunakan akun Anda untuk masuk."
+                  : "Toko Anda siap digunakan. Masuk dengan email dan kata sandi yang tadi Anda buat."}
+              </p>
+              {order?.receipt && <Receipt bill={order.receipt} />}
+              {login}
+            </div>
+          ) : order ? (
+            <div className="space-y-4 text-center">
+              <h1 className="text-xl font-bold">Langganan {order.days} hari</h1>
+              <p className="text-3xl font-bold">{formatIDR(order.amount)}</p>
+              {order.state === "review" ? (
+                <p>Pembayaran perlu diperiksa admin. Jangan membayar lagi.</p>
+              ) : (
+                <>
+                  {order.image ? (
+                    <QrPayment image={order.image} until={order.until} />
+                  ) : (
+                    <p>Menunggu kode dari Midtrans…</p>
+                  )}
+                  <p>Status diperbarui otomatis. Jika sudah membayar, jangan bayar lagi.</p>
+                  <button className={button} disabled={busy} onClick={() => run("sync")}>
+                    Periksa pembayaran
+                  </button>
+                </>
+              )}
+            </div>
+          ) : !v.open ? (
+            <>
+              <h1 className="text-xl font-bold">Pendaftaran belum dibuka</h1>
+              {login}
+            </>
+          ) : !v.email ? (
             <form
+              key={requested ? "otp" : "email"}
               className="space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                const fields = Object.fromEntries(new FormData(e.currentTarget));
-                if (fields.password !== fields.repeat) {
-                  setMessage("Kata sandi belum sama.");
-                  return;
-                }
-                void run("create", {
-                  ...details,
-                  name: fields.name,
-                  shop: fields.shop,
-                  phone: fields.phone,
-                  password: fields.password,
-                  amount: quote?.amount,
-                });
+                void (requested
+                  ? run("verify", { otp: new FormData(e.currentTarget).get("otp") })
+                  : run("send", { email: address }));
               }}
             >
-              <h1 className="text-2xl font-bold">Siapkan toko Anda</h1>
-              <p className="break-words">{v.email} · Terverifikasi</p>
-              {v.closed && (
-                <p className="rounded-control bg-pastel-lilac p-3">
-                  QRIS sebelumnya sudah ditutup. Lengkapi data untuk membuat QRIS baru.
-                </p>
-              )}
-              <fieldset className="space-y-3" disabled={busy}>
-                {(
-                  [
-                    ["name", "Nama lengkap", "text", "name"],
-                    ["shop", "Nama usaha", "text", "organization"],
-                    ["phone", "Nomor WhatsApp", "tel", "tel"],
-                    ["password", "Kata sandi", "password", "new-password"],
-                    ["repeat", "Ulangi kata sandi", "password", "new-password"],
-                  ] as const
-                ).map(([name, label, type, auto]) => (
-                  <label key={name} className="block font-semibold">
-                    {label}
-                    <input
-                      className={input}
-                      name={name}
-                      required
-                      type={type}
-                      autoComplete={auto}
-                      minLength={type === "password" ? 8 : 2}
-                      maxLength={type === "password" ? 72 : 120}
-                      pattern={type === "tel" ? "[+]?[0-9]{8,16}" : undefined}
-                      placeholder={name === "password" ? "Minimal 8 karakter" : undefined}
-                    />
-                  </label>
-                ))}
-                <div className="rounded-control bg-pastel-lilac/50 p-3 space-y-3">
+              <h1 className="text-2xl font-bold">{requested ? "Verifikasi email" : "Daftar usaha baru"}</h1>
+              {requested ? (
+                <>
+                  <p className="break-words">
+                    Masukkan 6 digit kode dari email {requested.email}. Kode berlaku 10 menit.
+                  </p>
                   <label className="block font-semibold">
-                    Durasi ({rates.min}–{rates.max} hari)
+                    Kode verifikasi
                     <input
-                      className={input}
-                      type="number"
                       required
-                      min={rates.min}
-                      max={rates.max}
-                      value={duration || ""}
-                      onChange={(e) => setDays(Number(e.target.value))}
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
+                      className={input}
+                      name="otp"
                     />
                   </label>
-                  <div className="flex gap-2 items-end">
-                    <label className="min-w-0 flex-1 font-semibold">
-                      Voucher (opsional)
-                      <input
-                        className={input}
-                        maxLength={24}
-                        value={code}
-                        onChange={(e) => setCode(e.target.value)}
-                      />
-                    </label>
-                    <button
-                      className={minor}
-                      type="button"
-                      disabled={!code.trim() || !quote}
-                      onClick={() => run("quote", details)}
-                    >
-                      Terapkan
-                    </button>
-                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-ink-secondary">
+                    Pilih durasi langganan. Semua paket mencakup kasir, stok, dan laporan.
+                  </p>
+                  <Plans rates={rates!} days={duration} onChange={selectDays} />
                   {quote && (
-                    <>
-                      <p>
-                        {formatIDR(quote.daily)} × {duration} hari · Diskon {quote.percent}%
-                      </p>
-                      <p className="flex flex-wrap justify-between gap-1 text-lg font-bold">
-                        Total <span>{formatIDR(quote.amount)}</span>
-                      </p>
-                    </>
-                  )}
-                  {code.trim() && (
-                    <p>
-                      {promo?.key === key
-                        ? "Voucher berlaku. Diskon terbesar digunakan."
-                        : "Terapkan atau hapus kode voucher."}
+                    <p
+                      aria-live="polite"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-pastel-lilac/70 p-3"
+                    >
+                      Total untuk {duration} hari{" "}
+                      <strong className="text-lg">{formatIDR(quote.amount)}</strong>
                     </p>
                   )}
+                  <label className="block font-semibold">
+                    Email pemilik
+                    <input
+                      type="email"
+                      disabled={busy}
+                      required
+                      autoComplete="email"
+                      maxLength={160}
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      className={input}
+                    />
+                  </label>
+                </>
+              )}
+              <button disabled={busy || (!requested && !quote)} className={button}>
+                {busy ? "Memproses…" : requested ? "Verifikasi email" : "Kirim kode verifikasi"}
+              </button>
+              {requested && (
+                <div className="flex justify-between">
+                  <button type="button" className={minor} disabled={busy} onClick={() => run("reset")}>
+                    Ganti email
+                  </button>
+                  <button
+                    type="button"
+                    className={minor}
+                    disabled={busy || retry > 0}
+                    onClick={() => run("send", { email: requested.email })}
+                  >
+                    Kirim ulang {retry > 0 && `(${retry})`}
+                  </button>
                 </div>
-                <button disabled={!quote || Boolean(code.trim() && promo?.key !== key)} className={button}>
-                  {busy ? "Memproses…" : "Buat QRIS pembayaran"}
-                </button>
-              </fieldset>
+              )}
+              {login}
             </form>
-          )
-        )}
-        {message && (
-          <p role="alert" className="rounded-control bg-pastel-lilac p-3 font-semibold">
-            {message}
-          </p>
-        )}
-        {(v?.email || v?.registered) && (
-          <button className={minor} disabled={busy} onClick={() => run("reset")}>
-            Gunakan email lain
-          </button>
-        )}
-      </section>
+          ) : (
+            rates && (
+              <form
+                className="space-y-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const fields = Object.fromEntries(new FormData(e.currentTarget));
+                  if (fields.password !== fields.repeat) {
+                    setMessage("Kata sandi belum sama.");
+                    return;
+                  }
+                  void run("create", {
+                    ...details,
+                    name: fields.name,
+                    shop: fields.shop,
+                    phone: fields.phone,
+                    password: fields.password,
+                    amount: quote?.amount,
+                  });
+                }}
+              >
+                <h1 className="text-2xl font-bold">Siapkan toko Anda</h1>
+                <p className="break-words">{v.email} · Terverifikasi</p>
+                {v.closed && (
+                  <p className="rounded-control bg-pastel-lilac p-3">
+                    QRIS sebelumnya sudah ditutup. Lengkapi data untuk membuat QRIS baru.
+                  </p>
+                )}
+                <fieldset className="space-y-3" disabled={busy}>
+                  {(
+                    [
+                      ["name", "Nama lengkap", "text", "name"],
+                      ["shop", "Nama usaha", "text", "organization"],
+                      ["phone", "Nomor WhatsApp", "tel", "tel"],
+                      ["password", "Kata sandi", "password", "new-password"],
+                      ["repeat", "Ulangi kata sandi", "password", "new-password"],
+                    ] as const
+                  ).map(([name, label, type, auto]) => (
+                    <label key={name} className="block font-semibold">
+                      {label}
+                      <input
+                        className={input}
+                        name={name}
+                        required
+                        type={type}
+                        autoComplete={auto}
+                        minLength={type === "password" ? 8 : 2}
+                        maxLength={type === "password" ? 72 : 120}
+                        pattern={type === "tel" ? "[+]?[0-9]{8,16}" : undefined}
+                        placeholder={name === "password" ? "Minimal 8 karakter" : undefined}
+                      />
+                    </label>
+                  ))}
+                  <div className="rounded-control bg-pastel-lilac/50 p-3 space-y-3">
+                    <Plans rates={rates} days={duration} onChange={selectDays} />
+                    <div className="flex gap-2 items-end">
+                      <label className="min-w-0 flex-1 font-semibold">
+                        Voucher (opsional)
+                        <input
+                          className={input}
+                          maxLength={24}
+                          value={code}
+                          onChange={(e) => setCode(e.target.value)}
+                        />
+                      </label>
+                      <button
+                        className={minor}
+                        type="button"
+                        disabled={!code.trim() || !quote}
+                        onClick={() => run("quote", details)}
+                      >
+                        Terapkan
+                      </button>
+                    </div>
+                    {quote && (
+                      <>
+                        <p>
+                          {quote.fixed
+                            ? "Paket " + duration + " hari · " + formatIDR(quote.gross)
+                            : formatIDR(quote.daily) + " × " + duration + " hari"}{" "}
+                          · Diskon {quote.percent}%
+                        </p>
+                        <p className="flex flex-wrap justify-between gap-1 text-lg font-bold">
+                          Total <span>{formatIDR(quote.amount)}</span>
+                        </p>
+                      </>
+                    )}
+                    {code.trim() && (
+                      <p>
+                        {promo?.key === key
+                          ? "Voucher berlaku. Diskon terbesar digunakan."
+                          : "Terapkan atau hapus kode voucher."}
+                      </p>
+                    )}
+                  </div>
+                  <p className="text-xs text-ink-secondary">
+                    Dengan melanjutkan Anda menyetujui{" "}
+                    <a href="#bantuan" className="underline">
+                      ketentuan langganan dan privasi data
+                    </a>
+                    . Pastikan nominal benar sebelum membayar.
+                  </p>
+                  <button disabled={!quote || Boolean(code.trim() && promo?.key !== key)} className={button}>
+                    {busy ? "Memproses…" : "Buat QRIS pembayaran"}
+                  </button>
+                </fieldset>
+              </form>
+            )
+          )}
+          {message && (
+            <p role="alert" className="rounded-control bg-pastel-lilac p-3 font-semibold">
+              {message}
+            </p>
+          )}
+          {(v?.email || v?.registered) && (
+            <button className={minor} disabled={busy} onClick={() => run("reset")}>
+              Gunakan email lain
+            </button>
+          )}
+        </section>
+        <SignupInfo />
+      </div>
     </main>
   );
 }

@@ -196,7 +196,7 @@ export default function OwnerStaffPage() {
   const [newOutletAddr, setNewOutletAddr] = useState("");
   const [newOutletTax, setNewOutletTax] = useState(10);
 
-  // Modal Pengaturan Struk, Mode POS, & QRIS Statis Cabang
+  // Modal pengaturan struk dan mode POS cabang
   const [editOutlet, setEditOutlet] = useState<{
     id: string;
     code: string;
@@ -205,7 +205,6 @@ export default function OwnerStaffPage() {
     address: string;
     receiptFooter: string;
     googleReviewUrl: string;
-    qrisImagePath: string;
     receiptLogoPath: string;
     taxRate: number;
     taxInclusive: boolean;
@@ -219,7 +218,6 @@ export default function OwnerStaffPage() {
     geofenceLng: string;
     geofenceRadiusM: number;
   } | null>(null);
-  const [uploadingQris, setUploadingQris] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -462,7 +460,6 @@ export default function OwnerStaffPage() {
       address: raw?.address ?? (o.address === "Alamat belum diatur" ? "" : o.address),
       receiptFooter: raw?.receipt_footer ?? "",
       googleReviewUrl: raw?.google_review_url ?? "",
-      qrisImagePath: raw?.qris_image_path ?? "",
       receiptLogoPath: raw?.receipt_logo_path ?? "",
       taxRate: o.taxRate,
       taxInclusive: o.taxInclusive,
@@ -476,26 +473,6 @@ export default function OwnerStaffPage() {
       geofenceLng: raw?.geofence_lng != null ? String(raw.geofence_lng) : "",
       geofenceRadiusM: Number(o.geofenceRadiusM || 100),
     });
-  };
-
-  const handleUploadQris = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || !editOutlet) return;
-    if (demoMode) {
-      setErrorMsg("Unggah QRIS statis hanya tersedia pada mode PostgreSQL live.");
-      return;
-    }
-    try {
-      setUploadingQris(true);
-      setErrorMsg(null);
-      const uploaded = await lumaposApi.uploadFile(file, "general");
-      setEditOutlet((prev) => (prev ? { ...prev, qrisImagePath: uploaded.path } : null));
-    } catch (err) {
-      setErrorMsg((err as Error).message);
-    } finally {
-      setUploadingQris(false);
-    }
   };
 
   const handleUploadReceiptLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -541,7 +518,6 @@ export default function OwnerStaffPage() {
         address: editOutlet.address.trim() || undefined,
         receiptFooter: editOutlet.receiptFooter.trim() || undefined,
         googleReviewUrl: editOutlet.googleReviewUrl.trim() || undefined,
-        qrisImagePath: editOutlet.qrisImagePath.trim() || undefined,
         receiptLogoPath: editOutlet.receiptLogoPath.trim() || undefined,
         taxRate: editOutlet.taxRate,
         taxInclusive: editOutlet.taxInclusive,
@@ -559,7 +535,7 @@ export default function OwnerStaffPage() {
         queryClient.invalidateQueries({ queryKey: ["owner-staff"] }),
         queryClient.invalidateQueries({ queryKey: ["pos-operations"] }),
       ]);
-      setFeedback(`Pengaturan struk, mode POS, & QRIS cabang "${editOutlet.name}" tersimpan.`);
+      setFeedback(`Pengaturan struk, mode POS cabang "${editOutlet.name}" tersimpan.`);
       setEditOutlet(null);
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -1507,7 +1483,7 @@ export default function OwnerStaffPage() {
                         {hasQris && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-semantic-upBg px-2 py-0.5 text-[10px] font-bold text-semantic-up">
                             <QrCode className="h-3 w-3" strokeWidth={1.75} />
-                            QRIS Aktif
+                            Gambar QRIS tersimpan
                           </span>
                         )}
                       </div>
@@ -1520,7 +1496,7 @@ export default function OwnerStaffPage() {
                     className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-pastel-lavender bg-white px-3 text-[11px] font-bold text-accent-violet transition hover:bg-pastel-lilac/40"
                   >
                     <Settings2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>Struk &amp; QRIS</span>
+                    <span>Atur cabang</span>
                   </button>
                 </div>
 
@@ -1681,7 +1657,7 @@ export default function OwnerStaffPage() {
         )}
       </AnimatePresence>
 
-      {/* Modal Pengaturan Struk, Mode POS, & QRIS Statis Cabang */}
+      {/* Modal pengaturan struk dan mode POS cabang */}
       <AnimatePresence>
         {editOutlet && (
           <motion.div
@@ -1701,7 +1677,7 @@ export default function OwnerStaffPage() {
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-base font-bold text-ink-primary">
-                    Pengaturan Struk, Mode POS &amp; QRIS
+                    Pengaturan Struk, Mode POS
                   </h3>
                   <p className="text-[11px] text-ink-secondary">
                     Cabang {editOutlet.code} • Perubahan langsung berlaku di Panel Kasir
@@ -2059,51 +2035,11 @@ export default function OwnerStaffPage() {
                 )}
               </div>
 
-              <div className="rounded-2xl border border-pastel-lilac bg-white/80 p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-bold text-ink-primary">Gambar QRIS Statis Toko</p>
-                    <p className="text-[11px] text-ink-secondary">
-                      Tampil otomatis di layar kasir saat pelanggan pilih bayar QRIS
-                    </p>
-                  </div>
-                  <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-pastel-lavender bg-white px-3 text-[11px] font-bold text-accent-violet hover:bg-pastel-lilac/40">
-                    <Upload className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>{uploadingQris ? "Mengunggah..." : "Upload QRIS"}</span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      disabled={uploadingQris}
-                      onChange={handleUploadQris}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-                {editOutlet.qrisImagePath && (
-                  <div className="mt-3 flex items-center gap-3">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={lumaposApi.getUploadUrl(editOutlet.qrisImagePath)}
-                      alt="Preview QRIS Statis"
-                      className="h-20 w-20 rounded-xl border border-pastel-lilac bg-white object-contain p-1"
-                    />
-                    <div className="text-[11px] text-ink-secondary">
-                      <p className="font-semibold text-semantic-up">QRIS siap ditampilkan di Kasir</p>
-                      <button
-                        type="button"
-                        onClick={() => setEditOutlet({ ...editOutlet, qrisImagePath: "" })}
-                        className="mt-1 font-semibold text-semantic-down underline"
-                      >
-                        Hapus QRIS
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              <p className="p-2 text-xs">Untuk mengatur gambar statis dan QRIS dinamis, pilih cabang di menu Saran &amp; pesanan atau Bisnis &amp; Kanal → QRIS toko.</p>
 
               <button
                 type="submit"
-                disabled={busy || uploadingQris}
+                disabled={busy}
                 className="cta-pastel-gradient h-11 w-full rounded-control text-xs font-bold disabled:opacity-60"
               >
                 Simpan Pengaturan Cabang

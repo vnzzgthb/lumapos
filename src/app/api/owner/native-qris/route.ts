@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
 import { isUuid, pgErrorResponse, readJson, requireRole } from "@/lib/api/routeHelpers";
@@ -47,10 +49,26 @@ export async function POST(request: Request) {
     !body ||
     !isUuid(body.outletId) ||
     body.confirm !== true ||
-    (body.action !== "activate" && body.action !== "disable") ||
+    (body.action !== "activate" && body.action !== "disable" && body.action !== "static") ||
     (body.revision !== null && !isUuid(body.revision))
   ) {
     return NextResponse.json({ error: "Periksa cabang dan konfirmasi pengaturan." }, { status: 400 });
+  }
+  const image = body.image;
+  if (
+    body.action === "static" &&
+    (!(body.previous === null || typeof body.previous === "string") ||
+      (image !== null &&
+        (typeof image !== "string" ||
+          !image.startsWith(s.businessId + "/general/") ||
+          !/^[\da-f-]{36}\.(jpg|png|webp)$/.test(image.split("/").at(-1)!) ||
+          image.split("/").length !== 3)))
+  )
+    return NextResponse.json({ error: "Periksa gambar QRIS cabang." }, { status: 400 });
+  if (body.action === "static" && typeof image === "string") {
+    const file = await stat(path.join(process.env.UPLOAD_DIR || "/app/uploads", image)).catch(() => null);
+    if (!file?.isFile())
+      return NextResponse.json({ error: "Gambar tidak ditemukan. Unggah ulang." }, { status: 400 });
   }
   const activate = body.action === "activate";
   const payload = body.payload;
@@ -76,6 +94,20 @@ export async function POST(request: Request) {
         args,
       );
       if ((prior?.revision ?? null) !== body.revision) fail("Pengaturan telah berubah. Muat ulang halaman.");
+      if (body.action === "static") {
+        const changed = await c.query(
+          `UPDATE public.outlets SET qris_image_path=$3,updated_at=now()
+           WHERE business_id=$1 AND id=$2 AND qris_image_path IS NOT DISTINCT FROM $4`,
+          [...args, image, body.previous],
+        );
+        if (!changed.rowCount) fail("Gambar telah berubah. Muat ulang halaman.");
+        await c.query(
+          `INSERT INTO public.audit_logs(business_id,actor_id,actor_role,action,entity_name,entity_id,new_data)
+          VALUES($1,$2,'owner','QRIS_STATIC','outlets',$3,$4)`,
+          [s.businessId, s.userId, outlet, { hasImage: !!image }],
+        );
+        return;
+      }
       if (activate) {
         const account = await c.query(
           `SELECT id FROM public.financial_accounts WHERE business_id=$1 AND outlet_id=$2
@@ -105,7 +137,10 @@ export async function POST(request: Request) {
         ],
       );
     });
-    return NextResponse.json({ data: { active: activate } }, { headers });
+    return NextResponse.json(
+      { data: body.action === "static" ? { saved: true } : { active: activate } },
+      { headers },
+    );
   } catch (err) {
     return pgErrorResponse(err, "POST native QRIS");
   }

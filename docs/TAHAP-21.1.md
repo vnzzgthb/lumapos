@@ -5,16 +5,16 @@ Fitur opsional ini menambahkan nominal dari kasir ke data QRIS statis milik usah
 ## Sebelum mengaktifkan
 
 - Terapkan [SQL 24](../db/init/24-native-qris.sql) setelah SQL 23 sesuai [prosedur pembaruan](UPDATE.md). Tidak ada aktivasi otomatis dan gambar statis lama tetap tersimpan.
-- Pastikan penyedia QRIS mengizinkan penambahan nominal seperti ini. Dukungan pemindai dan penerimaan transaksi bergantung pada penyedia. Jika integrasi resmi diwajibkan, gunakan QRIS asli atau gateway yang didukung.
+- Pastikan penyedia QRIS mengizinkan penambahan nominal seperti ini. Dukungan pemindai dan penerimaan transaksi bergantung pada penyedia. Jika integrasi resmi diwajibkan, gunakan QRIS asli dari penyedia.
 - Gunakan hanya gambar milik merchant yang benar dan pilih rekening pembukuan settlement QRIS 1104 milik cabang itu. Memilih rekening pembukuan tidak mengubah tujuan pembayaran di QRIS.
 - Ikuti [ketentuan nominal Bank Indonesia](https://www.bi.go.id/id/fungsi-utama/sistem-pembayaran/ritel/kanal-layanan/QRIS/default.aspx) dan [kebijakan MDR](https://www.bi.go.id/id/publikasi/ruang-media/cerita-bi/Pages/mdr-qris.aspx). Batas penerbit bisa lebih rendah.
 
 ## Pengaturan pemilik
 
-1. Buka **Saran & pesanan** pada mode Pemula atau **Bisnis & Kanal** pada mode Lanjutan. Pilih satu cabang lalu cari **QRIS nominal otomatis**.
+1. Buka **Saran & pesanan** pada mode Pemula atau **Bisnis & Kanal** pada mode Lanjutan. Pilih satu cabang lalu cari **QRIS toko**.
 2. Pilih PNG, JPEG atau WebP sampai 5 MB berisi satu QRIS statis, atau baca gambar yang sudah tersimpan di pengaturan cabang.
 3. Cocokkan nama, kota dan NMID dengan data resmi merchant. Coba nominal dalam rupiah bulat, misalnya `38000`. Pindai pratinjau untuk memeriksa penerima dan nominal tanpa menyelesaikan pembayaran.
-4. Pilih rekening cabang dan tekan **Aktifkan di kasir**. Hanya pemilik yang dapat menyimpan, mengganti atau menonaktifkan konfigurasi. Gambar baru tidak diunggah. Saat diaktifkan, data teks QRIS dan referensi rekening tersimpan di PostgreSQL. Log audit mencatat tindakan dan rekening, tanpa menyalin data QRIS.
+4. Pilih rekening cabang dan tekan **Aktifkan di kasir**. Hanya pemilik yang dapat menyimpan, mengganti atau menonaktifkan konfigurasi. Tombol Pilih gambar QRIS untuk konversi memproses berkas di perangkat. Tombol Unggah gambar statis menyimpan gambar di server. Saat diaktifkan, data teks QRIS dan referensi rekening tersimpan di PostgreSQL. Log audit mencatat tindakan dan rekening, tanpa menyalin data QRIS.
 5. Muat ulang POS yang telah terbuka setelah perubahan. Uji dahulu dengan aplikasi pembayaran yang digunakan pelanggan. Jangan mengaktifkan untuk pelanggan jika penerima atau nominal berbeda.
 
 ## Di kasir
@@ -23,7 +23,7 @@ Pilih **QRIS**. Jika tersedia beberapa rekening, pilih rekening yang terhubung. 
 
 Periksa transaksi sukses di aplikasi merchant, termasuk nominal, waktu dan referensi yang belum dipakai untuk nota lain. Tekan **Konfirmasi pembayaran QRIS** hanya setelah cocok. Jika koneksi hilang ketika layar sudah dimuat, konversi tetap berjalan secara lokal. Penyelesaian transaksi QRIS membutuhkan koneksi. Periksa mutasi dan riwayat lebih dahulu jika respons terputus agar pelanggan tidak ditagih ulang.
 
-Gunakan **Nonaktifkan QRIS nominal** untuk kembali ke alur QRIS sebelumnya. Gambar yang pernah disalin tidak bisa dicabut oleh LumaPOS. Untuk mengganti tujuan QRIS, hubungi penyedia. Konfigurasi ini terpisah dari gambar statis pada menu pegawai dan dari [gateway Tahap 21](TAHAP-21.md).
+Gunakan **Nonaktifkan QRIS nominal** untuk kembali ke alur QRIS sebelumnya. Gambar yang pernah disalin tidak bisa dicabut oleh LumaPOS. Untuk mengganti tujuan QRIS, hubungi penyedia. Gambar statis dan pengaturan dinamis berada di panel QRIS toko yang sama. Midtrans hanya untuk langganan.
 
 ## Batas teknis
 

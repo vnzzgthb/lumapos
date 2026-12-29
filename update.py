@@ -321,6 +321,9 @@ def deploy(mode):
     current=status()
     need(current[0]==14,'Diperlukan skema 14 yang sudah diverifikasi.')
     pending=plan(DB)
+    if mode in ('check','update') and sql(DB,"SELECT to_regclass('public.payment_requests') IS NOT NULL")=='t':
+        need(sql(DB,"SELECT count(*) FROM public.payment_requests WHERE state IN ('creating','pending','review')")=='0',
+             'Selesaikan pembayaran gateway kasir lama di versi aktif sebelum beralih ke QRIS toko.')
     tag='lumapos-main:'+rev
     target=live
     adopting=active.resolve()!=ROOT

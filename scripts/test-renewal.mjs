@@ -39,7 +39,21 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   };
   const pricing = { action: "pricing", revision: (await summary()).pricing.revision, settings };
   await save({ ...pricing, settings: { ...settings, annual: 100 } }, 400);
+  const packages = { 7: 14000, 15: 28000, 30: 50000, 60: 95000, 90: 135000, 365: 480000 };
+  const plans = { ...settings, packages, custom: false };
+  await save({ ...pricing, settings: { ...plans, packages: { 13: 4500 } } }, 400);
+  await save({ ...pricing, settings: { ...plans, packages: { 7: -10 } } }, 400);
+  await save({ ...pricing, settings: plans });
+  const packaged = await mine();
+  for (const [n, amount] of Object.entries(packages)) {
+    assert.equal((await send({ ...ctx(packaged), action: "quote", days: Number(n) })).amount, amount);
+  }
+  await send({ ...ctx(packaged), action: "create", days: 15, amount: 1 }, 409);
+  await send({ ...ctx(packaged), action: "quote", days: 17 }, 400);
+  assert.equal((await send({ ...ctx(packaged), action: "quote", days: 30, code: "HEMAT" })).amount, 40000);
+  pricing.revision = (await summary()).pricing.revision;
   await save(pricing);
+  console.log("OK Enam paket, tarif tetap, voucher, durasi bebas dan validasi nominal");
   await save(pricing, 409);
   const initial = await mine();
   assert(!JSON.stringify(initial).includes("HEMAT"));
@@ -76,7 +90,10 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
     });
   const attempt = { ...ctx(invoice), action: "snap", amount: 3000 };
   const snap = await send(attempt);
-  assert.equal((await mine()).bill.image,"https://api.sandbox.midtrans.com/v2/qris/test-"+snap.order+"/qr-code");
+  assert.equal(
+    (await mine()).bill.image,
+    "https://api.sandbox.midtrans.com/v2/qris/test-" + snap.order + "/qr-code",
+  );
   await send(attempt, 409);
   const manual = {
     id: a.id,
@@ -93,11 +110,17 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   const webhook = "/api/notifications/midtrans";
   await request(webhook, "", payment, null, 403);
   if (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY) {
-    payment.signature_key = createHash("sha512").update(payment.order_id + "2003000.00" + cfg.BILLING_MIDTRANS_SERVER_KEY).digest("hex");
+    payment.signature_key = createHash("sha512")
+      .update(payment.order_id + "2003000.00" + cfg.BILLING_MIDTRANS_SERVER_KEY)
+      .digest("hex");
     await request(webhook, "", payment, null, 403);
   }
   payment.signature_key = createHash("sha512")
-    .update(payment.order_id + "2003000.00" + (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY))
+    .update(
+      payment.order_id +
+        "2003000.00" +
+        (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY),
+    )
     .digest("hex");
   for (const invalid of ["wrong", "other"]) {
     status(invalid);
@@ -117,7 +140,9 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   );
   const pw = randomUUID();
   await db.query("UPDATE app_users SET password_hash=crypt($1,gen_salt('bf')) WHERE email=$2", [pw, b.email]);
-  await db.query("UPDATE platform_owner_whitelist SET expires_at=now()-interval '2 days' WHERE id=$1", [b.id]);
+  await db.query("UPDATE platform_owner_whitelist SET expires_at=now()-interval '2 days' WHERE id=$1", [
+    b.id,
+  ]);
   const login = () => request("/api/auth/login", "", { identifier: b.email, secret: pw, loginKind: "owner" });
   const expired = await login();
   const locked = await mine(expired);
@@ -164,7 +189,11 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   const changed = await mine();
   const event = { order_id: late.order, status_code: "200", gross_amount: "21000.00" };
   event.signature_key = createHash("sha512")
-    .update(event.order_id + "20021000.00" + (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY))
+    .update(
+      event.order_id +
+        "20021000.00" +
+        (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY),
+    )
     .digest("hex");
   status("settlement");
   await request(webhook, "", event);
@@ -177,7 +206,7 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   assert.equal((await mine()).expires, changed.expires);
   assert.equal(await ledger(), before);
   console.log("OK Laporan terpisah, status belum tersedia dan pemeriksaan pembayaran terlambat");
-  const {testSignup}=await import("./test-signup.mjs");
-  await testSignup({base,db,cfg,request,owner,admin,summary,save,status});
+  const { testSignup } = await import("./test-signup.mjs");
+  await testSignup({ base, db, cfg, request, owner, admin, summary, save, status });
   console.log("OK Login terbatas, pembayaran kedaluwarsa, ganti durasi, pembayaran manual dan login ulang");
 }

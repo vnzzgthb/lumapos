@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { CalendarDays, ReceiptText } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
-import { price, type Rates } from "@/lib/platform/pricing";
+import { Plans, Brand, Receipt, type PaidBill } from "@/components/Subscription";
+import { price, defaultDays, type Rates } from "@/lib/platform/pricing";
 import { dateWIB, invoiceNumber } from "@/lib/platform/billing";
 import { DAY } from "@/lib/platform/licenses";
 import { formatIDR } from "@/lib/utils";
@@ -16,7 +17,8 @@ type Bill = {
   days: number;
   processing: boolean;
   url: string | null;
-  image: string | null; until:string|null;
+  image: string | null;
+  until: string | null;
 };
 type Details = {
   version: string;
@@ -26,7 +28,7 @@ type Details = {
   bill: Bill | null;
   mode: string | null;
   restricted: boolean;
-  history: { number: string; amount: string; days: number; closed_at: string; renewed_until: string }[];
+  history: PaidBill[];
 };
 const path = "/api/renew";
 const btn =
@@ -69,7 +71,7 @@ export default function Renew() {
   const [notice, setNotice] = useState("");
   const bill = data?.bill;
   const rates = data?.rates;
-  const days = selected ?? (rates ? Math.max(rates.min, Math.min(30, rates.max)) : 30);
+  const days = selected ?? defaultDays(rates);
   const key = JSON.stringify([days, code, data?.version]);
   const quote = rates ? price(rates, days, promo?.key === key ? promo.percent : 0) : null;
   const active = data?.expires && Date.parse(data.expires) > Date.now();
@@ -111,9 +113,9 @@ export default function Renew() {
   };
   const busy = action.isPending;
   return (
-    <main className="mx-auto min-h-screen max-w-xl space-y-4 px-4 py-6 text-sm tabular-nums text-ink-primary sm:py-10">
+    <main className="mx-auto min-h-screen max-w-2xl space-y-4 px-4 py-6 text-sm tabular-nums text-ink-primary sm:py-10">
       <header className="flex items-center justify-between gap-2">
-        <strong className="text-lg text-accent-violet">LumaPOS</strong>
+        <Brand />
         {data && !data.restricted && active ? (
           <a className={btn} href="/owner">
             Dasbor
@@ -168,7 +170,7 @@ export default function Renew() {
               <p className="text-2xl font-bold">{formatIDR(bill.amount)}</p>
               {bill.processing ? (
                 <>
-                  {bill.image && <QrPayment image={bill.image} until={bill.until}/>}
+                  {bill.image && <QrPayment image={bill.image} until={bill.until} />}
                   {bill.url && (
                     <a className={primary + " flex items-center justify-center"} href={bill.url}>
                       Lanjutkan pembayaran
@@ -204,39 +206,17 @@ export default function Renew() {
             <fieldset className="bento-card min-w-0 space-y-4 p-5" disabled={busy}>
               <h2 className="flex items-center gap-2 font-bold">
                 <CalendarDays size={18} strokeWidth={1.75} />
-                Durasi · {formatIDR(rates.daily)} per hari
+                Paket langganan
               </h2>
-              <div className="flex flex-wrap gap-2">
-                {[1, 7, 30, 90, 365]
-                  .filter((n) => n >= rates.min && n <= rates.max)
-                  .map((n) => (
-                    <button
-                      key={n}
-                      aria-pressed={n === days}
-                      className={btn + " aria-pressed:ring-2 aria-pressed:ring-accent-violet"}
-                      onClick={() => {
-                        choose(n);
-                        setNotice("");
-                      }}
-                    >
-                      {n} hari
-                    </button>
-                  ))}
-              </div>
-              <label className="block">
-                Jumlah hari ({rates.min}–{rates.max})
-                <input
-                  className={field}
-                  type="number"
-                  min={rates.min}
-                  max={rates.max}
-                  value={days || ""}
-                  onChange={(e) => {
-                    choose(Number(e.target.value));
-                    setNotice("");
-                  }}
-                />
-              </label>
+              <Plans
+                rates={rates}
+                days={days}
+                onChange={(n) => {
+                  choose(n);
+                  setNotice("");
+                  setPromo(null);
+                }}
+              />
               <div className="flex items-end gap-2">
                 <label className="min-w-0 flex-1">
                   Voucher (opsional)
@@ -266,7 +246,8 @@ export default function Renew() {
                   </p>
                   <p className="text-2xl font-bold">Total {formatIDR(quote.amount)}</p>
                   <p>
-                    Estimasi aktif hingga {dateWIB(Math.max(Date.now(), Date.parse(data.expires)) + days * DAY)}
+                    Estimasi aktif hingga{" "}
+                    {dateWIB(Math.max(Date.now(), Date.parse(data.expires)) + days * DAY)}
                   </p>
                 </div>
               ) : (
@@ -307,6 +288,7 @@ export default function Renew() {
                     {invoiceNumber(i.number)} · {formatIDR(Number(i.amount))} · {i.days} hari
                   </strong>
                   <p>Lunas {dateWIB(i.closed_at)}</p>
+                  <Receipt bill={i} />
                 </div>
               ))}
             </section>

@@ -1,4 +1,5 @@
 'use client';
+import Image from "next/image";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Decimal from "decimal.js";
@@ -10,7 +11,6 @@ import {
   Landmark,
   Layers,
   ShieldCheck,
-  Sparkles,
   Store,
   UtensilsCrossed,
   Wallet,
@@ -172,7 +172,7 @@ export default function OnboardingPage() {
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
-              <Sparkles className="h-5 w-5" strokeWidth={1.75} />
+              <Image src="/icon.svg" width={36} height={36} alt="LumaPOS" />
             </div>
             <div>
               <h1 className="text-xl font-bold tracking-tight text-ink-primary">LumaPOS</h1>

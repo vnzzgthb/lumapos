@@ -40,7 +40,7 @@ def supplement(original):
 
 def changed_payments(target, live):
     return [name for _, name in template_keys()
-            if name.startswith(('BILLING_', 'MIDTRANS_', 'LUMAPOS_BILLING_'))
+            if name.startswith(('BILLING_', 'LUMAPOS_BILLING_'))
             and (target.get(name) or '') != (live.get(name) or '')]
 
 
@@ -52,7 +52,6 @@ def payment_report(env):
 
     for prefix, title, extra in [
         ('BILLING_MIDTRANS_', 'Langganan', ['BILLING_PUBLIC_URL']),
-        ('MIDTRANS_', 'Kasir', ['MIDTRANS_BUSINESS_ID', 'MIDTRANS_OUTLET_ID']),
     ]:
         required = [prefix + suffix for suffix in ('MODE','MERCHANT_ID','SERVER_KEY')] + extra
         signature = prefix + 'SIGNATURE_SECRET_KEY'
@@ -66,6 +65,8 @@ def payment_report(env):
         if mode and (mode not in ('sandbox','production') or
                      (key and key.startswith('SB-') != (mode == 'sandbox'))):
             errors.append(title + ' · Periksa mode dan lingkungan Server Key.')
+        if 'mid-client-' in key.lower():
+            errors.append('Gunakan Server Key, bukan Client Key, untuk langganan.')
         if mode == 'sandbox':
             print(title, '· Sandbox hanya untuk aplikasi dan database uji terpisah.')
         if not value(signature):

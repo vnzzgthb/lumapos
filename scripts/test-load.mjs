@@ -43,7 +43,7 @@ async function port() {
 
 const dir=mkdtempSync(join(tmpdir(),"lumapos-load-"));
 const data=join(dir,"data");
-const cfg={...env, NODE_ENV:"production", HOSTNAME:host, NODE_OPTIONS:"--max-old-space-size=512",
+const cfg={...env, UPLOAD_DIR:join(dir,"uploads"), NODE_ENV:"production", HOSTNAME:host, NODE_OPTIONS:"--max-old-space-size=512",
   LUMAPOS_REQUIRE_RLS:"true", AUTH_SECRET:secret(), PLATFORM_ADMIN_PASSWORD:secret(),
   NEXT_PUBLIC_ENABLE_DEMO_PREVIEW:"false"};
 let db, web, started=false, base;
@@ -85,17 +85,6 @@ async function start() {
       TEST_APP_DATABASE_URL:cfg.DATABASE_URL, AUTH_DATABASE_URL:cfg.AUTH_DATABASE_URL};
     execFileSync(process.execPath,["scripts/test-outlet-scope.mjs"],{env:fixtureEnv,stdio:"inherit",timeout:180000});
     return;
-  }
-  if(commerce) {
-    cfg.MIDTRANS_MODE="sandbox";
-    cfg.MIDTRANS_BUSINESS_ID=randomUUID();
-    cfg.MIDTRANS_OUTLET_ID=randomUUID();
-    cfg.MIDTRANS_MERCHANT_ID=secret();
-    cfg.MIDTRANS_SERVER_KEY="SB-"+secret();
-    if(!process.env.LUMAPOS_TEST_LEGACY_KEYS) cfg.MIDTRANS_SIGNATURE_SECRET_KEY=secret();
-    cfg.TEST_STATUS_FILE=join(dir,"test-status");
-    writeFileSync(cfg.TEST_STATUS_FILE,"pending");
-    cfg.NODE_OPTIONS+=" --require ./scripts/mock-qris.cjs";
   }
   if(renewal){
     cfg.BILLING_MIDTRANS_MODE="sandbox";
@@ -154,12 +143,12 @@ async function seed(){
     const email="owner"+i+"@owner.lumapos.local", pw=secret();
     const u=await id("INSERT INTO app_users(email,full_name,password_hash) VALUES ($1,'Pemilik Uji',crypt($2,gen_salt('bf')))",[email,pw]);
     await db.query("INSERT INTO platform_owner_whitelist(user_id,email,max_outlets,max_staff,expires_at) VALUES ($1,$2,2,8,now()+interval '30 days')",[u,email]);
-    const b=await id("INSERT INTO businesses(name,owner_user_id,id) VALUES ('Uji',$1,$2)",[u,i===0&&commerce?cfg.MIDTRANS_BUSINESS_ID:randomUUID()]);
+    const b=await id("INSERT INTO businesses(name,owner_user_id,id) VALUES ('Uji',$1,$2)",[u,randomUUID()]);
     const cookie=await request("/api/auth/login","",{identifier:email,secret:pw,loginKind:"owner"});
     owners.push({b,cookie,events:new Map()});
     for(let j=0;j<2;j++){
       const code="CB"+i+j;
-      const o=await id("INSERT INTO outlets(business_id,code,name,id) VALUES ($1,$2,$2,$3)",[b,code,i+j===0&&commerce?cfg.MIDTRANS_OUTLET_ID:randomUUID()]);
+      const o=await id("INSERT INTO outlets(business_id,code,name,id) VALUES ($1,$2,$2,$3)",[b,code,randomUUID()]);
       const drawer=await id("INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code) VALUES ($1,$2,'Laci','cash_drawer','1101')",[b,o]);
       const products=await db.query(`INSERT INTO products(business_id,sku,name,sell_price,track_inventory,outlet_overrides)
         SELECT $1, $2::text||'-'||n, $2::text||' Produk '||n,$3,true,jsonb_build_object('allowed_outlet_ids',jsonb_build_array($4::text))

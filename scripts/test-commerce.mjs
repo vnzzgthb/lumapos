@@ -1,9 +1,20 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import { writeFileSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 
-export async function testCommerce({ base, db, cfg, request, id, clerks, branches, payload, price, initial }) {
+export async function testCommerce({
+  base,
+  db,
+  cfg,
+  request,
+  id,
+  clerks,
+  branches,
+  payload,
+  price,
+  initial,
+}) {
   const clerk = clerks[0],
     { cookie, shift } = clerk;
   const { b, o, product, drawer, owner } = branches[0];
@@ -129,66 +140,19 @@ export async function testCommerce({ base, db, cfg, request, id, clerks, branche
   await request("/api/owner/insights", owner.cookie, { ...closing, action: "reopen" });
   assert(!(await insights()).summary.closed);
   console.log("OK Prediksi, cabang dan penguncian buku termasuk baris jurnal");
-  const endpoint = "/api/pos/gateway";
-  const gateway = (body, code = 200) => request(endpoint, cookie, { outletId: o, ...body }, null, code);
-  assert.equal((await request(endpoint, clerks[1].cookie, { outletId: branches[1].o })).enabled, false);
-  const account = await id(
+  const removed = await fetch(base + "/api/pos/gateway", {
+    method: "POST",
+    headers: { cookie, origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ outletId: o, action: "charge" }),
+  });
+  assert.ok([404, 405, 410].includes(removed.status));
+  await request("/api/notifications/midtrans", "", { order_id: randomUUID() }, null, 403);
+  assert.equal(await count(), 2);
+  await id(
     "INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code) VALUES ($1,$2,'QR','qris_settlement','1104')",
     [b, o],
   );
-  const sale = {
-    ...payload(clerk),
-    payments: [{ method: "qris", amount: price, financial_account_id: account,
-      qris_mdr: { ratePct: 0.7, freeThrough: 0, manual: true } }],
-  };
-  const charge = { action: "charge", payload: sale };
-  const authorize = allowPosQrisMdr => request("/api/owner/finance", owner.cookie, {
-    action: "update_account_mdr", accountId: account, mdrRatePct: 0, mdrMinAmount: 0, allowPosQrisMdr,
-  });
-  await gateway(charge, 400);
-  await authorize(true);
-  const first = (await gateway(charge)).payment;
-  await authorize(false); // An issued charge keeps its previously authorized fee.
-  assert.equal(first.state, "pending");
-  assert(first.image);
-  assert.equal((await gateway(charge)).payment.id, first.id);
-  assert.equal((await gateway({ id: sale.idempotency_key })).payment.id, first.id);
-  await gateway({ ...charge, payload: { ...sale, idempotency_key: randomUUID() } }, 400);
-  await assert.rejects(db.query("UPDATE cashier_shifts SET status='closed' WHERE id=$1", [shift]), /QRIS/);
-  const notification = "/api/notifications/midtrans";
-  const body = { order_id: first.id, status_code: "200", gross_amount: price.toFixed(2) };
-  await request(notification, "", body, null, 403);
-  if (cfg.MIDTRANS_SIGNATURE_SECRET_KEY) {
-    body.signature_key = createHash("sha512").update(first.id + "200" + body.gross_amount + cfg.MIDTRANS_SERVER_KEY).digest("hex");
-    await request(notification, "", body, null, 403);
-  }
-  body.signature_key = createHash("sha512")
-    .update(first.id + "200" + body.gross_amount + (cfg.MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.MIDTRANS_SERVER_KEY))
-    .digest("hex");
-  writeFileSync(cfg.TEST_STATUS_FILE, "mismatch");
-  assert.equal((await gateway({})).payment.state, "review");
-  assert.equal(await count(), 2);
-  writeFileSync(cfg.TEST_STATUS_FILE, "settlement");
-  await Promise.all([
-    request(notification, "", body),
-    request(notification, "", body),
-    gateway({ id: first.id }),
-  ]);
-  const paid = (await gateway({ id: first.id })).payment;
-  assert.equal(paid.state, "settled");
-  assert(paid.invoice);
-  assert.equal(await count(), 3);
-  assert.equal(await stock(), initial - 4);
-  const fees = await db.query(`SELECT mdr_fee_amount::float8 AS fee,net_settlement_amount::float8 AS net
-    FROM order_payments WHERE financial_account_id=$1`,[account]);
-  assert.deepEqual(fees.rows,[{fee:35,net:4965}]);
-  await authorize(true);
-  const second = (await gateway({ ...charge, payload: { ...sale, idempotency_key: randomUUID() } })).payment;
-  writeFileSync(cfg.TEST_STATUS_FILE, "expire");
-  assert.equal((await gateway({ id: second.id })).payment.state, "failed");
-  assert.equal(await count(), 3);
-  console.log("OK Simulasi QRIS, nominal salah, tanda tangan, webhook ganda, pemulihan & kedaluwarsa");
-  writeFileSync(cfg.TEST_STATUS_FILE, "pending");
+  console.log("OK Kasir tanpa gateway dan callback hanya untuk langganan");
   execFileSync("python3", ["scripts/test-commerce-browser.py"], {
     stdio: ["pipe", "inherit", "inherit"],
     timeout: 90000,
@@ -197,11 +161,10 @@ export async function testCommerce({ base, db, cfg, request, id, clerks, branche
       owner: owner.cookie,
       cashier: cookie,
       outlet: o,
-      status: cfg.TEST_STATUS_FILE,
     }),
   });
-  assert.equal(await count(), 5);
-  assert.equal(await stock(), initial - 6);
+  assert.equal(await count(), 4);
+  assert.equal(await stock(), initial - 5);
 
   await db.query("UPDATE products SET product_type='variant' WHERE id=$1", [product]);
   const variant = await id(
@@ -223,7 +186,7 @@ export async function testCommerce({ base, db, cfg, request, id, clerks, branche
   );
   const catalog = await request("/api/pos/catalog?outletId=" + o, cookie);
   const item = catalog.find((p) => p.id === product);
-  assert.equal(item.qty_on_hand, initial - 6);
+  assert.equal(item.qty_on_hand, initial - 5);
   assert.equal(item.variants[0].qty_on_hand, 7);
   assert.equal(item.variants[0].ojol_price, 9000);
   assert.deepEqual(item.price_tiers, [{ variant_id: variant, min_qty: 5, max_qty: null, tier_price: 7300 }]);

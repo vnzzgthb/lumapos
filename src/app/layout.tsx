@@ -12,9 +12,9 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "LumaPOS — Universal UMKM Command Center & Omni-Mode POS",
+  title: "LumaPOS — Kasir dan pengelolaan usaha",
   description:
-    "Platform ERP Pemilik & Kasir UMKM Universal dengan Glassmorphic Pastel Workspace dan keamanan Zero-Trust PostgreSQL 16.",
+    "Kelola kasir, persediaan dan laporan keuangan toko dari satu aplikasi.",
   manifest: "/manifest.json",
   icons: {
     icon: "/icon.svg",

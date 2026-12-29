@@ -1,4 +1,5 @@
 'use client';
+import Image from "next/image";
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,7 +13,6 @@ import {
   Trash2,
   LogOut,
   AlertTriangle,
-  Sparkles,
   RefreshCw,
   Copy,
   KeyRound,
@@ -262,7 +262,7 @@ export default function SuperAdminPage() {
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-pastel-lilac pb-5">
           <div className="flex items-center gap-3">
             <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
-              <Sparkles className="h-5 w-5" strokeWidth={1.75} />
+              <Image src="/icon.svg" width={36} height={36} alt="LumaPOS" />
             </span>
             <div>
               <h1 className="text-xl font-bold text-ink-primary">

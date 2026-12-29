@@ -859,7 +859,6 @@ export async function PATCH(request: Request) {
       const address = strField(body.address, 300) || null;
       const receiptFooter = strField(body.receiptFooter, 300) || null;
       const googleReviewUrl = strField(body.googleReviewUrl, 300) || null;
-      const qrisImagePath = strField(body.qrisImagePath, 300) || null;
       const receiptLogoPath = strField(body.receiptLogoPath, 300) || null;
       const taxRate = parseDecimal(body.taxRate ?? 0, { max: new Decimal(100) });
       const serviceChargeRate = parseDecimal(body.serviceChargeRate ?? 0, { max: new Decimal(100) });
@@ -879,12 +878,6 @@ export async function PATCH(request: Request) {
       if (googleReviewUrl && !/^https?:\/\//i.test(googleReviewUrl)) {
         return NextResponse.json(
           { error: "Link Google Review harus diawali http:// atau https://." },
-          { status: 400 }
-        );
-      }
-      if (qrisImagePath && !qrisImagePath.startsWith(`${session.businessId}/`)) {
-        return NextResponse.json(
-          { error: "Path gambar QRIS tidak valid untuk bisnis ini." },
           { status: 400 }
         );
       }
@@ -932,21 +925,20 @@ export async function PATCH(request: Request) {
                address = $3,
                receipt_footer = $4,
                google_review_url = $5,
-               qris_image_path = $6,
-               receipt_logo_path = $7,
-               tax_rate = $8,
-               tax_inclusive = $9,
-               service_charge_rate = $10,
-               enabled_modes = $11::text[],
-               shift_start_time = $12,
-               late_tolerance_minutes = $13,
-               late_penalty_amount = $14,
-               geofence_enabled = COALESCE($15, geofence_enabled),
-               geofence_lat = COALESCE($16, geofence_lat),
-               geofence_lng = COALESCE($17, geofence_lng),
-               geofence_radius_m = COALESCE($18, geofence_radius_m),
+               receipt_logo_path = $6,
+               tax_rate = $7,
+               tax_inclusive = $8,
+               service_charge_rate = $9,
+               enabled_modes = $10::text[],
+               shift_start_time = $11,
+               late_tolerance_minutes = $12,
+               late_penalty_amount = $13,
+               geofence_enabled = COALESCE($14, geofence_enabled),
+               geofence_lat = COALESCE($15, geofence_lat),
+               geofence_lng = COALESCE($16, geofence_lng),
+               geofence_radius_m = COALESCE($17, geofence_radius_m),
                updated_at = NOW()
-           WHERE id = $19 AND business_id = $20
+           WHERE id = $18 AND business_id = $19
            RETURNING id, name, code, phone, address, receipt_footer, google_review_url,
                      qris_image_path, receipt_logo_path, tax_rate, tax_inclusive, service_charge_rate,
                      enabled_modes, shift_start_time, late_tolerance_minutes, late_penalty_amount,
@@ -957,7 +949,6 @@ export async function PATCH(request: Request) {
             address,
             receiptFooter,
             googleReviewUrl,
-            qrisImagePath,
             receiptLogoPath,
             taxRate.toFixed(2),
             body.taxInclusive === true,
@@ -984,7 +975,7 @@ export async function PATCH(request: Request) {
               session.userId,
               session.role,
               body.outletId,
-              JSON.stringify({ name, enabledModes, hasQris: Boolean(qrisImagePath) }),
+              JSON.stringify({ name, enabledModes }),
             ]
           );
         }

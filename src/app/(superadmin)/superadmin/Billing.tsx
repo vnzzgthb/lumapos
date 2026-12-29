@@ -4,7 +4,7 @@ import { ReceiptText, X } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
 import { formatIDR } from "@/lib/utils";
 import { dateWIB, invoiceNumber, type Statement } from "@/lib/platform/billing";
-import type { Rates } from "@/lib/platform/pricing";
+import { durations, suggested, type Rates } from "@/lib/platform/pricing";
 import type { Tenant } from "@/lib/platform/licenses";
 
 const endpoint = "/api/superadmin/billing";
@@ -321,6 +321,13 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
                   revision: data.pricing.revision,
                   settings: {
                     daily: Number(f.get("daily")),
+                    custom: f.has("custom"),
+                    packages: Object.fromEntries(
+                      durations.flatMap((n) => {
+                        const value = f.get("package" + n);
+                        return value === "" ? [] : [[String(n), Number(value)]];
+                      }),
+                    ),
                     min: Number(f.get("min")),
                     max: Number(f.get("max")),
                     monthly: Number(f.get("monthly")),
@@ -356,6 +363,56 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
                   </label>
                 ))}
               </div>
+              <fieldset className="space-y-3 rounded-xl bg-pastel-lilac/50 p-4">
+                <legend className="font-bold">Paket daftar &amp; perpanjang (Rp)</legend>
+                <p>
+                  Kosong mengikuti tarif harian dan diskon durasi. Isi 0 untuk menutup durasi. Harga tetap
+                  hanya mendapat diskon voucher. Batas hari tetap berlaku.
+                </p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {durations.map((n, i) => (
+                    <label key={n}>
+                      {n} hari
+                      <input
+                        className={input + " tabular-nums"}
+                        name={"package" + n}
+                        type="number"
+                        min={0}
+                        max={730000000}
+                        defaultValue={data.pricing.settings.packages?.[n] ?? ""}
+                        placeholder={String(suggested[i])}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <button
+                  className={button}
+                  type="button"
+                  onClick={(e) => {
+                    const form = e.currentTarget.form!;
+                    durations.forEach((n, i) => {
+                      (form.elements.namedItem("package" + n) as HTMLInputElement).value = String(
+                        suggested[i],
+                      );
+                    });
+                    (form.elements.namedItem("daily") as HTMLInputElement).value = "2000";
+                  }}
+                >
+                  Isi contoh paket dan tarif Rp2.000/hari
+                </button>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    name="custom"
+                    defaultChecked={data.pricing.settings.custom !== false}
+                  />{" "}
+                  Izinkan durasi bebas
+                </label>
+                <p>
+                  Tarif khusus pelanggan menggantikan harga paket. Tagihan lama tetap sama. Simpan untuk
+                  menerapkan ke tagihan baru.
+                </p>
+              </fieldset>
               <label className="block">
                 Voucher (satu kode dan persen per baris)
                 <textarea
@@ -372,7 +429,7 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
                 dipakai. Tagihan terbit tetap memakai harga lama.
               </p>
               <button disabled={run.isPending} className={primary}>
-                Simpan tarif harian
+                Simpan tarif harian dan paket
               </button>
             </form>
           </details>

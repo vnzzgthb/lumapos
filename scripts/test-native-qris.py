@@ -78,6 +78,11 @@ with sync_playwright() as pw:
 
         owner.goto(base+'/owner/commerce', wait_until='domcontentloaded')
         owner.get_by_label('Filter Cabang', exact=True).select_option(value=v['outlet'])
+        owner.on("dialog", lambda dlg: dlg.accept())
+        owner.get_by_label("Unggah gambar statis").set_input_files(png(qr()))
+        owner.get_by_alt_text("QRIS statis cabang").wait_for()
+        assert owner.request.post(endpoint,data=dict(action="static",outletId=v["outlet"],image=None,previous=None,revision=None,confirm=True),headers=headers).status==400
+        assert owner.request.post(endpoint,data=dict(action="static",outletId=v["outlet"],image="other/general/test.png",previous=None,revision=None,confirm=True),headers=headers).status==400
         chooser = owner.get_by_label('Pilih gambar QRIS', exact=True)
         chooser.set_input_files(png('BUKAN QRIS'))
         owner.get_by_text('Format QRIS tidak didukung.').wait_for()
@@ -95,7 +100,6 @@ with sync_playwright() as pw:
             amount.fill(str(n))
             check_code(owner, 'Pratinjau QRIS nominal', n)
         owner.context.set_offline(False)
-        owner.on('dialog', lambda d: d.accept())
         btn(owner,'Aktifkan di kasir').click()
         owner.get_by_text('QRIS nominal disimpan.', exact=False).wait_for()
         assert owner.request.post(endpoint, data=params,headers=headers).status == 400
@@ -167,6 +171,10 @@ with sync_playwright() as pw:
         btn(owner,'Nonaktifkan QRIS nominal').click()
         owner.get_by_text('QRIS nominal dinonaktifkan.',exact=False).wait_for()
         assert owner.request.get(endpoint+'?outletId='+v['outlet']).json()['data']['payload'] is None
+        owner.get_by_text('Statis aktif',exact=False).first.wait_for()
+        btn(owner,'Hapus gambar statis').click()
+        owner.get_by_text('Belum diatur',exact=False).first.wait_for()
+        assert owner.request.get(endpoint+'?outletId='+v['outlet']).json()['data']['image'] is None
         assert not errors, errors
         print('OK Kasir dan layar pelanggan, split, offline, batal, konfirmasi manual dan nonaktifkan')
     finally:

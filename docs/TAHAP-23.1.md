@@ -15,7 +15,7 @@ Pemilik dengan sandi aktif yang masa lisensinya sudah habis dapat masuk ke halam
 
 ## Konfigurasi server
 
-Gunakan variabel runtime terpisah dari konfigurasi kasir. Simpan kredensial hanya pada pengelola rahasia server. Jangan masukkan nilai rahasia ke Git, chat, log atau variabel publik.
+Sejak Tahap 24 hanya langganan memakai Midtrans. Simpan kredensial hanya pada pengelola rahasia server. Jangan masukkan nilai rahasia ke Git, chat, log atau variabel publik.
 
 | Variabel | Penggunaan |
 | --- | --- |

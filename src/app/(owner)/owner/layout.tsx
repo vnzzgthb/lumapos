@@ -1,4 +1,5 @@
 'use client';
+import Image from "next/image";
 
 import { SubscriptionNotice } from "@/components/owner/SubscriptionNotice";
 import { FilterScope } from "@/components/owner/FilterScope";
@@ -58,9 +59,9 @@ const OWNER_NAV_ITEMS = [
   { label: "Kas & Keuangan", href: "/owner/finance", icon: Wallet, title: "Keuangan & Multi-Kas", subtitle: "Rekening bank/QRIS, transfer kas, OPEX berulang, aset tetap, prive & AP." },
   { label: "Akuntansi", href: "/owner/accounting", icon: BookOpenCheck, title: "Akuntansi SAK EMKM", subtitle: "29 CoA, jurnal double-entry otomatis, Laba Rugi, Neraca, Arus Kas & PPh 0,5%." },
   { label: "Laporan (23)", href: "/owner/reports", icon: BarChart3, title: "Pusat 23 Laporan", subtitle: "Analisis lengkap penjualan, stok, anti-fraud, SAK EMKM & ekspor PDF/Excel." },
-  { label: "Bisnis & Kanal", href: "/owner/commerce", icon: Store, title: "Bisnis & Kanal", subtitle: "Prediksi stok, pelanggan, tutup buku bulanan, menu QR dan pesanan mitra." },
+  { label: "Bisnis & Kanal", href: "/owner/commerce", icon: Store, title: "Bisnis & Kanal", subtitle: "QRIS toko, prediksi stok, pelanggan, tutup buku bulanan, menu QR dan pesanan mitra." },
   { label: "CRM & Promo", href: "/owner/crm", icon: Users, title: "CRM RFM & Promo", subtitle: "Segmentasi pelanggan otomatis, poin loyalti, limit kasbon & kampanye voucher." },
-  { label: "SDM & Cabang", href: "/owner/staff", icon: UserCheck, title: "SDM, Komisi & Cabang", subtitle: "Kelola akun login pegawai (Username + PIN), absensi shift, gaji/komisi, struk & QRIS." },
+  { label: "SDM & Cabang", href: "/owner/staff", icon: UserCheck, title: "SDM, Komisi & Cabang", subtitle: "Kelola akun login pegawai (Username + PIN), absensi shift, gaji/komisi dan struk." },
   { label: "Security Hub", href: "/owner/security", icon: ShieldCheck, title: "Security & Anti-Fraud", subtitle: "Remote approval, active devices kill switch, immutable audit trail & cart audit." },
 ];
 
@@ -70,8 +71,8 @@ const simplePages: Record<string, [string, string]> = {
   "/owner/inventory": ["Stok", "Lihat sisa barang dan cocokkan dengan hitungan fisik."],
   "/owner/finance": ["Uang masuk & keluar", "Catat biaya, modal dan perpindahan uang."],
   "/owner/reports": ["Laporan", "Lihat keuntungan dan penjualan sesuai periode."],
-  "/owner/commerce": ["Saran & pesanan", "Pantau kebutuhan stok, pelanggan dan pesanan dari menu QR."],
-  "/owner/staff": ["Pegawai & cabang", "Atur akun kasir, shift dan pembayaran cabang."],
+  "/owner/commerce": ["Saran & pesanan", "Kelola QRIS toko, pantau kebutuhan stok, pelanggan dan pesanan."],
+  "/owner/staff": ["Pegawai & cabang", "Atur akun kasir, shift dan struk cabang."],
   "/owner/security": ["Keamanan", "Periksa permintaan persetujuan dan perangkat yang masuk."],
 };
 const simpleNav = OWNER_NAV_ITEMS.filter(item => simplePages[item.href]).map(item => {
@@ -335,33 +336,13 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
             <div className="mb-3 flex items-center justify-between gap-2 px-1 md:mb-4 md:px-2">
               <Link href="/owner" className="flex items-center gap-2">
                 <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-lilac text-accent-violet">
-                  <Sparkles className="h-4 w-4" strokeWidth={1.75} />
+                  <Image src="/icon.svg" width={36} height={36} alt="LumaPOS" />
                 </div>
                 <span className="text-base font-bold tracking-tight text-ink-primary">LumaPOS</span>
               </Link>
-              {canOpenPos && (
-                <Link
-                  href="/pos"
-                  className="cta-pastel-gradient inline-flex h-8 items-center gap-1 rounded-full px-3 text-[11px] font-bold md:hidden"
-                >
-                  <span>Kasir POS</span>
-                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
-                </Link>
-              )}
+
             </div>
 
-            {modeKey && !isWarehouseStaff && (
-              <div className="flex flex-wrap items-center gap-x-2 md:block">
-                <div role="group" aria-label="Mode tampilan" className="mb-2 flex flex-1 rounded-xl bg-pastel-lilac/80 p-1">
-                  {[true, false].map(value => (
-                    <button key={String(value)} type="button" aria-pressed={value === beginner}
-                      className={`min-h-11 flex-1 rounded-lg px-1 text-xs font-semibold text-ink-primary ${value === beginner ? "bg-white shadow-sm" : ""}`}
-                      onClick={() => setSimple(value)}>{value ? "Pemula" : "Lanjutan"}</button>
-                  ))}
-                </div>
-                <div className="px-1"><HelpCenter /></div>
-              </div>
-            )}
             <nav ref={navRef} aria-label="Menu pengelola" className="scroll-panel flex gap-1 overflow-x-auto pb-1.5 md:flex-col md:overflow-visible md:pb-0">
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
@@ -401,6 +382,28 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                 );
               })}
             </nav>
+            {modeKey && !isWarehouseStaff && (
+              <div className="flex flex-wrap items-center gap-x-2 md:block">
+                <div className="px-1"><HelpCenter /></div>
+                <div role="group" aria-label="Mode tampilan" className="mb-2 flex flex-1 rounded-xl bg-pastel-lilac/80 p-1">
+                  {[true, false].map(value => (
+                    <button key={String(value)} type="button" aria-pressed={value === beginner}
+                      className={`min-h-11 flex-1 rounded-lg px-1 text-xs font-semibold text-ink-primary ${value === beginner ? "bg-white shadow-sm" : ""}`}
+                      onClick={() => setSimple(value)}>{value ? "Pemula" : "Lanjutan"}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+              {canOpenPos && (
+                <Link
+                  href="/pos"
+                  className="cta-pastel-gradient inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-full px-3 text-[11px] font-bold md:hidden"
+                >
+                  <span>Kasir POS</span>
+                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+                </Link>
+              )}
+
           </div>
 
           <div className="mt-4 hidden flex-col gap-3 md:flex">

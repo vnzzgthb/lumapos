@@ -1,4 +1,5 @@
 'use client';
+import Image from "next/image";
 
 import { FilterScope } from "@/components/owner/FilterScope";
 import { useEffect, useRef, useState } from "react";
@@ -18,7 +19,6 @@ import {
   ChefHat,
   LockKeyhole,
   LayoutDashboard,
-  Sparkles,
   Zap,
   LogOut,
   KeyRound,
@@ -151,7 +151,7 @@ function PosShell({ children }: { children: React.ReactNode }) {
               title="LumaPOS Terminal Kasir"
               className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-2xl md:flex bg-pastel-lilac text-accent-violet"
             >
-              <Sparkles className="h-5 w-5" strokeWidth={1.75} />
+              <Image src="/icon.svg" width={36} height={36} alt="LumaPOS" />
             </Link>
 
             <nav ref={navRef} aria-label="Menu kasir" className="scroll-panel flex w-full items-center gap-1 overflow-x-auto md:flex-col md:overflow-visible">

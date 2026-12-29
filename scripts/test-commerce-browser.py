@@ -3,7 +3,6 @@ import json
 import os
 import sys
 import re
-from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 v = json.load(sys.stdin)
@@ -49,21 +48,18 @@ with sync_playwright() as pw:
         phone.reload()
         phone.get_by_text('Transaksi tercatat', exact=True).wait_for()
         cashier.set_viewport_size({'width': 1340, 'height': 840})
-        cashier.route("https://api.sandbox.midtrans.com/**", lambda route: route.abort())
+        calls = []
+        cashier.on("request", lambda req: calls.append(req.url))
         cashier.goto(v['base'] + '/pos', wait_until='domcontentloaded')
         cashier.get_by_text('CB00 Produk 1', exact=True).first.click()
         cashier.keyboard.press('F8')
         cashier.get_by_role('button', name=re.compile('^QRIS')).first.click()
-        button(cashier, 'Buat QRIS dinamis (uji)').click()
-        cashier.get_by_text('Menunggu pembayaran', exact=True).wait_for()
-        cashier.reload()
-        cashier.get_by_text('Menunggu pembayaran', exact=True).wait_for()
-        Path(v['status']).write_text('settlement')
-        button(cashier, 'Periksa status').click()
-        cashier.get_by_text('Pembayaran terverifikasi', exact=True).wait_for()
-        button(cashier, 'Selesai').click()
+        assert not cashier.get_by_text('Beralih ke gateway').count()
+        button(cashier, 'Konfirmasi & Selesaikan Transaksi').click()
+        cashier.get_by_text('Transaksi Berhasil', exact=False).first.wait_for()
+        assert not any('midtrans.com' in url or '/api/pos/gateway' in url for url in calls)
         assert not errors, errors
-        print('OK Pemulihan QRIS aktif dan penyelesaian otomatis di browser')
+        print('OK Kasir QRIS statis tanpa Midtrans')
         print('OK Menu QR dari pemilik, pelanggan seluler, kasir dan status setelah muat ulang')
     finally:
         browser.close()

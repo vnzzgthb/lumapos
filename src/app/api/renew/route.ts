@@ -47,6 +47,10 @@ async function handle(body: Record<string, unknown>) {
     const raw = p.settings as Rates;
     const { vouchers, ...rates } = raw;
     rates.daily = w.daily_override ?? raw.daily;
+    // A negotiated daily rate overrides public prices, including fixed packages.
+    if (w.daily_override != null && rates.packages) {
+      rates.packages = Object.fromEntries(Object.entries(rates.packages).filter(([,v])=>v===0));
+    }
     const version = w.version + "-" + p.revision;
     const {
       rows: [bill],
@@ -60,7 +64,7 @@ async function handle(body: Record<string, unknown>) {
     const matches = !bill?.attempt || (config?.mode === bill.mode && config?.merchant === bill.merchant);
     if (body.action === "view") {
       const { rows: history } = await client.query(
-        `SELECT number,days,amount,closed_at,renewed_until FROM public.platform_invoices
+        `SELECT number,days,amount,closed_at,renewed_until,closed_by='midtrans:sandbox' AS sandbox FROM public.platform_invoices
      WHERE license_id=$1 AND status='paid' ORDER BY closed_at DESC LIMIT 12`,
         [w.id],
       );

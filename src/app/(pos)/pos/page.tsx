@@ -45,7 +45,6 @@ import { usePosCartStore, type CartItem, type PosOrderType } from "@/stores/useP
 import { useShiftStore } from "@/stores/useShiftStore";
 import { calculatePosTotals } from "@/lib/calculators/posMath";
 import { lumaposApi } from "@/lib/api/client";
-import { DynamicPayment, useDynamicPayment } from "@/components/pos/DynamicPayment";
 import { usePosLiveData } from "@/hooks/usePosLiveData";
 import { useOwnerFilterStore } from "@/hooks/useOwnerLiveData";
 import { formatIDR, formatSettlementIDR } from "@/lib/utils";
@@ -266,7 +265,6 @@ export default function PosCashierPage() {
   const [cameraScanStatus, setCameraScanStatus] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [cameraFacing, setCameraFacing] = useState<"environment" | "user">("environment");
-  const [preferGateway, setPreferGateway] = useState(false);
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [payMethod, setPayMethod] = useState<"cash" | "qris" | "bank_transfer" | "kasbon">("cash");
   const [splitEnabled, setSplitEnabled] = useState(false);
@@ -642,7 +640,6 @@ export default function PosCashierPage() {
     ? `Shift #${liveShift.id.slice(0, 6).toUpperCase()} Aktif`
     : "Shift Ditutup — Buka di Menu Shift";
   const outletTitle = demoMode ? "Cabang Pusat" : ops?.outlet?.name ?? "Cabang Aktif";
-  const gateway = useDynamicPayment(effectiveOutletId, [me?.businessId, me?.userId, liveShift?.id].join(":"), !demoMode && !!liveShift);
   const cashierTitle = demoMode ? "Kasir Rina" : me?.fullName ?? "Kasir";
 
   const logSilentCartCancel = useCallback(
@@ -1168,7 +1165,6 @@ export default function PosCashierPage() {
     setSplitEnabled(false);
     setSplitAmount1(0);
     setCashTendered(totals.netAmount);
-    setPreferGateway(false);
     setQrisOverride(null);
     setPayModalOpen(true);
   }, [items.length, totals.netAmount, stockWarning]);
@@ -1302,11 +1298,8 @@ export default function PosCashierPage() {
   );
 
   const needsConnection = splitEnabled || payMethod === "qris" || payMethod === "bank_transfer";
-  const dynamicAvailable = gateway.data?.enabled && !splitEnabled && payMethod === "qris" &&
-    !selectedTableNumber.trim();
-  const useNative = nativeAccount && !(preferGateway && dynamicAvailable);
   const nativeQr = useMemo(() => {
-    if (!useNative || !nativeConfig || !payModalOpen || checkoutSuccess || gateway.data?.payment ||
+    if (!nativeAccount || !nativeConfig || !payModalOpen || checkoutSuccess ||
         (splitEnabled && (payMethod === splitMethod2 || splitAmount1 <= 0 || splitAmount1 >= totals.netAmount))) {
       return null;
     }
@@ -1315,10 +1308,9 @@ export default function PosCashierPage() {
     } catch {
       return null;
     }
-  }, [useNative, nativeConfig, payModalOpen, checkoutSuccess, gateway.data?.payment, qrisBaseAmount,
+  }, [nativeAccount, nativeConfig, payModalOpen, checkoutSuccess, qrisBaseAmount,
     splitEnabled, payMethod, splitMethod2, splitAmount1, totals.netAmount]);
-  const handleCompletePayment = async (dynamic = false) => {
-    if (gateway.data?.payment) return;
+  const handleCompletePayment = async () => {
     if (stockWarning) { setPayError(stockWarning); return; }
     if (submittingPay || submittingRef.current) return;
     if ((!navigator.onLine || !isOnline) && needsConnection) {
@@ -1555,7 +1547,7 @@ export default function PosCashierPage() {
       payments: paymentLegs,
     };
 
-    if (nativeConfig && paymentLegs.some(p => p.method === "qris") && !dynamic) {
+    if (nativeConfig && paymentLegs.some(p => p.method === "qris")) {
       if (!nativeQr) {
         setPayError("Periksa rekening QRIS, nominal dan metode pembayaran.");
         return;
@@ -1568,21 +1560,6 @@ export default function PosCashierPage() {
     const online = navigator.onLine && isOnline;
     if (!online && needsConnection) {
       setPayError("Pembayaran ini memerlukan koneksi.");
-      return;
-    }
-    if (dynamic && dynamicAvailable) {
-      submittingRef.current = true;
-      setSubmittingPay(true);
-      try {
-        await gateway.charge(rpcPayload);
-        setPayModalOpen(false);
-        setMobileCartOpen(false);
-      } catch (err) {
-        setPayError(err instanceof Error ? err.message : "Periksa status QRIS.");
-      } finally {
-        submittingRef.current = false;
-        setSubmittingPay(false);
-      }
       return;
     }
     const record: OfflineOrderRecord = {
@@ -1859,14 +1836,6 @@ export default function PosCashierPage() {
 
   return (
     <div className="flex flex-1 flex-col md:flex-row min-h-0 md:min-h-[22rem] md:overflow-hidden">
-      <DynamicPayment gateway={gateway} finish={() => {
-        clearCart();
-        setPayModalOpen(false);
-        setMobileCartOpen(false);
-        setCashTendered(0);
-        setQrisOverride(null);
-        invalidatePos();
-      }}/>
       {/* LEFT PANE (65%): Katalog Produk & Filter */}
       <section className="flex flex-1 flex-col min-h-0 min-w-0 border-b border-white/60 p-3 sm:p-4 md:border-b-0 md:border-r">
         {!shiftIsOpen && (
@@ -3374,23 +3343,14 @@ export default function PosCashierPage() {
                       {nativeConfig ? (
                         <div className="space-y-2 text-xs">
                           {!nativeAccount ? <p>Pilih rekening QRIS yang telah dihubungkan pemilik.</p>
-                            : useNative ? nativeQr ? (
+                            : nativeQr ? (
                               <>
                                 <b>{nativeQr.merchant} · {nativeQr.city}</b>
                                 {!submittingPay && <QRCodeSVG title="QRIS nominal kasir" value={nativeQr.code} size={272}
                                   level="M" marginSize={4} className="mx-auto h-auto max-w-full" />}
                                 <p className="text-ink-secondary">Cek pembayaran di aplikasi merchant. Kode tidak kedaluwarsa otomatis.</p>
                               </>
-                            ) : <p role="alert">Periksa pembagian pembayaran dan nominal QRIS Rp1 sampai Rp10.000.000 tanpa desimal.</p>
-                            : <p>Gunakan tombol gateway untuk meminta pembayaran terverifikasi.</p>}
-                          {nativeAccount && dynamicAvailable && (
-                            <button type="button" className="min-h-11 font-semibold underline" disabled={submittingPay}
-                              onClick={() => {
-                                if (preferGateway || window.confirm("Pastikan QR sebelumnya belum dibayar sebelum beralih ke gateway.")) {
-                                  setPreferGateway(!preferGateway);
-                                }
-                              }}>{preferGateway ? "Gunakan QRIS toko" : "Beralih ke gateway"}</button>
-                          )}
+                            ) : <p role="alert">Periksa pembagian pembayaran dan nominal QRIS Rp1 sampai Rp10.000.000 tanpa desimal.</p>}
                         </div>
                       ) : ops?.outlet?.qris_image_path ? (
                         <>
@@ -3505,12 +3465,6 @@ export default function PosCashierPage() {
                     </div>
                   )}
 
-                  {dynamicAvailable && (!nativeConfig || (nativeAccount && preferGateway)) && (
-                    <button className="mb-2 min-h-12 w-full rounded-control border bg-white text-sm font-bold disabled:opacity-50"
-                      disabled={submittingPay || !isOnline} onClick={() => void handleCompletePayment(true)}>
-                      Buat QRIS dinamis {gateway.data?.sandbox ? "(uji)" : ""}
-                    </button>
-                  )}
                   <motion.button
                     whileTap={{ scale: 0.985 }}
                     disabled={submittingPay || isCashInsufficient || (!isOnline && needsConnection) ||
@@ -3525,7 +3479,7 @@ export default function PosCashierPage() {
                         ? `Uang Tunai Kurang ${formatIDR(cashShortfall)}`
                         : !isOnline ? (needsConnection ? "Perlu koneksi" : "Simpan ke antrean")
                         : nativeQr ? "Konfirmasi pembayaran QRIS"
-                        : dynamicAvailable ? "Konfirmasi QRIS manual" : "Konfirmasi & Selesaikan Transaksi"}
+                        : "Konfirmasi & Selesaikan Transaksi"}
                     </span>
                     <ArrowRight className="h-4 w-4" strokeWidth={2} />
                   </motion.button>

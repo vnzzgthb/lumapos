@@ -31,10 +31,10 @@ with sync_playwright() as pw:
         owner.get_by_role("button", name="Bayar via Midtrans").wait_for()
         owner.get_by_role("button", name="Ubah durasi").click()
         owner.get_by_role("button", name="30 hari", exact=True).click()
-        owner.get_by_text("81.000", exact=False).wait_for()
+        owner.get_by_text("Total Rp 81.000", exact=False).wait_for()
         owner.get_by_label("Voucher (opsional)").fill("hemat")
         owner.get_by_role("button", name="Terapkan").click()
-        owner.get_by_text("72.000", exact=False).wait_for()
+        owner.get_by_text("Total Rp 72.000", exact=False).wait_for()
         assert owner.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors, errors
         print("OK Tarif admin dan kalkulator voucher pada lebar 360 px")

@@ -1,10 +1,11 @@
 'use client';
+import Image from "next/image";
 
+import { InstallApp } from "@/components/Subscription";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
-  Sparkles,
   ArrowRight,
   Lock,
   UserCheck,
@@ -178,16 +179,16 @@ export default function LoginPage() {
         initial={{ opacity: 0, y: 10, scale: 0.99 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.2, ease: SILKY_EASE }}
-        className="glass-app-shell w-full max-w-md p-7 sm:p-9"
+        className="w-full max-w-md rounded-[28px] border border-white bg-white/95 p-6 shadow-bento sm:p-9"
       >
         <div className="mb-6 flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-pastel-lilac text-accent-violet">
-            <Sparkles className="h-5 w-5" strokeWidth={1.75} />
+            <Image src="/icon.svg" width={36} height={36} alt="LumaPOS" />
           </div>
           <div>
             <h1 className="text-xl font-bold tracking-tight text-ink-primary">LumaPOS</h1>
             <p className="text-xs font-medium text-ink-secondary">
-              Sistem Terpisah Admin Utama &amp; Terminal Kasir Pegawai
+              Masuk untuk mengelola toko atau membuka kasir
             </p>
           </div>
         </div>
@@ -407,6 +408,7 @@ export default function LoginPage() {
             </div>
           </div>
         )}
+        <InstallApp/>
       </motion.div>
     </main>
   );

@@ -22,6 +22,16 @@ with sync_playwright() as pw:
         otp = p.get_by_label("Kode verifikasi")
         send = p.get_by_role("button", name="Kirim kode verifikasi")
         change = p.get_by_role("button", name="Ganti email")
+        p.get_by_label("Email pemilik").wait_for()
+        p.set_viewport_size({"width":1280,"height":920})
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        p.set_viewport_size({"width":360,"height":800})
+        for days, cost in [(7,"14.000"),(15,"28.000"),(30,"50.000"),(60,"95.000"),(90,"135.000"),(365,"480.000")]:
+            p.get_by_role("button", name=f"{days} hari", exact=True).click()
+            assert p.get_by_role("spinbutton").input_value()==str(days)
+            assert cost in p.locator(f"#cost-{days}").inner_text()
+            assert cost in p.locator('p[aria-live="polite"]').inner_text()
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.get_by_label("Email pemilik").fill("first@example.invalid")
         send.click()
         otp.wait_for()
@@ -60,6 +70,9 @@ with sync_playwright() as pw:
         Path(v["status"]).write_text("settlement")
         p.get_by_role("button", name="Periksa pembayaran").click()
         p.get_by_text("Pembayaran berhasil").wait_for()
+        with p.expect_download() as receipt:
+            p.get_by_text("Unduh bukti simulasi").click()
+        assert b"SIMULASI SANDBOX" in receipt.value.path().read_bytes()
         p.get_by_text("Masuk sebagai Admin Utama").click()
         p.get_by_text("Login Dashboard Admin Utama").wait_for()
         assert not errors, errors

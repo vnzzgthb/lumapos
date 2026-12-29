@@ -149,7 +149,8 @@ async function handle(request: Request, body: Record<string, unknown>) {
     rows: [order],
   } = await platformQuery(
     `SELECT s.id,s.state,s.redirect_url,s.qr_until,s.mode,s.merchant,
- g.amount,g.quote->>'days' AS days FROM public.platform_signups g JOIN public.platform_snap s ON s.signup_id=g.id
+ g.amount,g.quote->>'days' AS days,i.number,i.closed_at,i.renewed_until FROM public.platform_signups g JOIN public.platform_snap s ON s.signup_id=g.id
+ LEFT JOIN public.platform_invoices i ON i.id=s.invoice_id AND i.status='paid'
  WHERE g.email=$1 ORDER BY g.created_at DESC LIMIT 1`,
     [email],
   );
@@ -164,6 +165,10 @@ async function handle(request: Request, body: Record<string, unknown>) {
       email,
       order: {
         state: order.state,
+        receipt: order.state==="paid" && order.number ? {
+          number:order.number, days:Number(order.days), amount:order.amount, closed_at:order.closed_at,
+          renewed_until:order.renewed_until, sandbox:order.mode==="sandbox"
+        } : undefined,
         amount: Number(order.amount),
         days: order.days,
         image: order.redirect_url,
