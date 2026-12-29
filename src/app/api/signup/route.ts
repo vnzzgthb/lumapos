@@ -27,7 +27,7 @@ const existing = `SELECT 1 FROM public.app_users WHERE lower(email)=$1
  UNION ALL SELECT 1 FROM public.platform_owner_whitelist WHERE lower(email)=$1 LIMIT 1`;
 const lock = "SELECT pg_advisory_xact_lock(hashtextextended($1,293))";
 
-async function challenge(request: Request, raw: string) {
+async function challenge(request: Request, raw: string, prepare: boolean) {
   const email = raw.toLowerCase();
   if (
     email.length > 160 ||
@@ -39,7 +39,6 @@ async function challenge(request: Request, raw: string) {
     return fail("Gunakan alamat email pribadi yang valid.");
   const nonce = randomBytes(32).toString("hex");
   const token = digest(nonce);
-  const otp = String(randomInt(100000, 1000000));
   const sent = await withPlatformTransaction(actor, async (client) => {
     await client.query(lock, [email]);
     const {
@@ -50,21 +49,12 @@ async function challenge(request: Request, raw: string) {
       [email],
     );
     if (limit.blocked) return false;
-    await client.query("INSERT INTO public.platform_challenges(token,email,otp) VALUES($1,$2,$3)", [
-      token,
-      email,
-      digest(nonce + ":" + otp),
-    ]);
+    await client.query("INSERT INTO public.platform_challenges(token,email) VALUES($1,$2)", [token, email]);
     return true;
   });
   if (!sent) return fail("Tunggu sebelum meminta kode lagi. Maksimal 5 kode per jam.", 429);
-  await sendMail(
-    email,
-    "Kode verifikasi LumaPOS",
-    `Kode pendaftaran Anda ${otp}. Berlaku 10 menit. Jangan bagikan kode ini. Abaikan bila Anda tidak mendaftar.`,
-    token,
-  );
-  const res = ok({ sent: true });
+  // The browser binds its session before delivery. Older clients still send in one request.
+  const res = prepare ? ok({ pending: { email, retryAfter: 60 } }) : await deliver(nonce, email);
   res.cookies.set(cookie, nonce, {
     ...getSessionCookieOptions(request),
     path: "/api/signup",
@@ -72,6 +62,33 @@ async function challenge(request: Request, raw: string) {
     maxAge: 3600,
   });
   return res;
+}
+
+async function deliver(nonce: string, email: string) {
+  const token = digest(nonce);
+  const otp = String(randomInt(100000, 1000000));
+  const result = await platformQuery(
+    `UPDATE public.platform_challenges SET otp=$3
+     WHERE token=$1 AND email=$2 AND otp IS NULL AND verified_at IS NULL
+     AND created_at>now()-interval '60 seconds'`,
+    [token, email, digest(nonce + ":" + otp)],
+  );
+  if (!result.rowCount) return expired();
+  try {
+    await sendMail(
+      email,
+      "Kode verifikasi LumaPOS",
+      `Kode pendaftaran Anda ${otp}. Berlaku 10 menit. Jangan bagikan kode ini. Abaikan bila Anda tidak mendaftar.`,
+      token,
+    );
+    return ok({ sent: true });
+  } catch {
+    // The provider may already have accepted the message before the connection failed.
+    return fail(
+      "Pengiriman belum terkonfirmasi. Jika kode sudah masuk, masukkan di sini. Jika belum, kirim ulang setelah hitung mundur selesai.",
+      503,
+    );
+  }
 }
 
 async function handle(request: Request, body: Record<string, unknown>) {
@@ -86,23 +103,27 @@ async function handle(request: Request, body: Record<string, unknown>) {
   const { vouchers, ...rates } = p.settings as Rates;
   const open = Boolean(p.signup_open && rates.daily && registrationReady());
   const info = { open, mode: config.mode, rates: open ? rates : undefined, revision: p.revision };
-  if (action === "send") {
+  if (action === "send" || action === "prepare") {
     if (!open) return fail("Pendaftaran ditutup.", 403);
     try {
-      return await challenge(request, clean(body.email));
+      return await challenge(request, clean(body.email), action === "prepare");
     } catch {
       return fail("Kode belum bisa dikirim. Coba lagi setelah satu menit.", 503);
     }
   }
   const nonce = (await cookies()).get(cookie)?.value;
   if (!nonce) return action === "view" ? ok(info) : expired();
+  if (action === "deliver") {
+    if (!open) return fail("Pendaftaran ditutup.", 403);
+    return deliver(nonce, clean(body.email).toLowerCase());
+  }
   const token = digest(nonce);
   if (action === "verify") {
     const result = await platformQuery(
       `UPDATE public.platform_challenges
    SET failures=failures+1, verified_at=CASE WHEN otp=$2 THEN now() END,
    otp=CASE WHEN otp=$2 THEN NULL ELSE otp END
-   WHERE token=$1 AND verified_at IS NULL AND failures<5 AND created_at>now()-interval '10 minutes'
+   WHERE token=$1 AND otp IS NOT NULL AND verified_at IS NULL AND failures<5 AND created_at>now()-interval '10 minutes'
    RETURNING verified_at`,
       [token, digest(nonce + ":" + clean(body.otp))],
     );
@@ -111,11 +132,18 @@ async function handle(request: Request, body: Record<string, unknown>) {
   const {
     rows: [user],
   } = await platformQuery(
-    `SELECT email FROM public.platform_challenges WHERE token=$1
- AND verified_at IS NOT NULL AND created_at>now()-interval '1 hour'`,
+    `SELECT email,verified_at,
+     greatest(0,ceil(extract(epoch FROM created_at+interval '60 seconds'-now())))::int AS retry_after
+     FROM public.platform_challenges WHERE token=$1 AND created_at>now()-interval '1 hour'
+     AND (verified_at IS NOT NULL OR (failures<5 AND created_at>now()-interval '10 minutes'))`,
     [token],
   );
-  if (!user) return action === "view" ? ok(info) : expired();
+  if (!user?.verified_at) {
+    if (action !== "view") return expired();
+    return ok(
+      user && open ? { ...info, pending: { email: user.email, retryAfter: user.retry_after } } : info,
+    );
+  }
   const email: string = user.email;
   const {
     rows: [order],

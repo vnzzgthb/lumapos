@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleCheck, Store } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
 import { price, type Rates } from "@/lib/platform/pricing";
@@ -12,6 +12,7 @@ type View = {
   open: boolean;
   registered?: boolean;
   email?: string;
+  pending?: { email: string; retryAfter: number };
   closed?: boolean;
   mode: string;
   rates?: Omit<Rates, "vouchers">;
@@ -28,13 +29,15 @@ const post = (action: string, fields: object = {}) =>
   apiFetch<{ percent: number }>(path, { method: "POST", body: JSON.stringify({ action, ...fields }) });
 
 export default function Signup() {
+  const client = useQueryClient();
   const {
     data: v,
+    dataUpdatedAt,
     error,
     refetch,
   } = useQuery({
     queryKey: ["signup"],
-    queryFn: () => apiFetch<View>(path),
+    queryFn: ({ signal }) => apiFetch<View>(path, { signal, cache: "no-store" }),
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: true,
@@ -42,7 +45,7 @@ export default function Signup() {
       ["creating", "pending"].includes(q.state.data?.order?.state ?? "") ? 5000 : false,
   });
   const [address, setAddress] = useState("");
-  const [requested, setRequested] = useState(false);
+  const requested = v?.pending;
   const [days, setDays] = useState<number | null>(null);
   const [code, setCode] = useState("");
   const [promo, setPromo] = useState<{ key: string; percent: number } | null>(null);
@@ -62,11 +65,17 @@ export default function Signup() {
     return () => clearInterval(id);
   }, [waiting, refetch]);
   useEffect(() => {
-    if (retry > 0) {
-      const t = setTimeout(() => setRetry(retry - 1), 1000);
-      return () => clearTimeout(t);
-    }
-  }, [retry]);
+    if (!requested) return;
+    const until = dataUpdatedAt + requested.retryAfter * 1000;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+      setRetry(left);
+      if (left === 0) clearInterval(id);
+    };
+    const id = setInterval(tick, 1000);
+    tick();
+    return () => clearInterval(id);
+  }, [requested, dataUpdatedAt]);
   const rates = v?.rates;
   const duration = days ?? (rates ? Math.max(rates.min, Math.min(30, rates.max)) : 30);
   const details = { days: duration, code, revision: v?.revision };
@@ -84,16 +93,26 @@ export default function Signup() {
     setBusy(true);
     setMessage("");
     try {
-      const res = await post(action, fields);
       if (action === "send") {
-        setRequested(true);
-        setRetry(60);
-      } else if (action === "quote") {
+        const { pending } = await apiFetch<{ pending?: View["pending"] }>(path, {
+          method: "POST",
+          body: JSON.stringify({ action: "prepare", ...fields }),
+        });
+        if (!pending) {
+          await refetch();
+          return;
+        }
+        await client.cancelQueries({ queryKey: ["signup"] });
+        client.setQueryData<View>(["signup"], (old) => old && { ...old, pending });
+        await post("deliver", { email: pending.email });
+        return;
+      }
+      const res = await post(action, fields);
+      if (action === "quote") {
         setPromo({ key, percent: res.percent });
       } else {
         if (action === "reset") {
           setAddress("");
-          setRequested(false);
           setCode("");
           setPromo(null);
           setDays(null);
@@ -103,7 +122,7 @@ export default function Signup() {
       }
     } catch (e) {
       setMessage((e as Error).message);
-      if (action === "create" || action === "sync") await refetch();
+      if (["send", "verify", "create", "sync"].includes(action)) await refetch();
     } finally {
       setBusy(false);
     }
@@ -182,6 +201,7 @@ export default function Signup() {
           </>
         ) : !v.email ? (
           <form
+            key={requested ? "otp" : "email"}
             className="space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
@@ -193,7 +213,9 @@ export default function Signup() {
             <h1 className="text-2xl font-bold">{requested ? "Verifikasi email" : "Daftar usaha baru"}</h1>
             {requested ? (
               <>
-                <p className="break-words">Masukkan kode yang dikirim ke {address}. Kode berlaku 10 menit.</p>
+                <p className="break-words">
+                  Masukkan 6 digit kode dari email {requested.email}. Kode berlaku 10 menit.
+                </p>
                 <label className="block font-semibold">
                   Kode verifikasi
                   <input
@@ -214,6 +236,7 @@ export default function Signup() {
                   Email pemilik
                   <input
                     type="email"
+                    disabled={busy}
                     required
                     autoComplete="email"
                     maxLength={160}
@@ -236,7 +259,7 @@ export default function Signup() {
                   type="button"
                   className={minor}
                   disabled={busy || retry > 0}
-                  onClick={() => run("send", { email: address })}
+                  onClick={() => run("send", { email: requested.email })}
                 >
                   Kirim ulang {retry > 0 && `(${retry})`}
                 </button>
