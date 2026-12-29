@@ -1,5 +1,6 @@
 'use client';
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
@@ -38,6 +39,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    if(params.get("owner")==="1")setTab("owner");
     const reason = params.get("reason");
     if (reason === "idle_timeout") {
       setErrorMsg(
@@ -236,7 +238,7 @@ export default function LoginPage() {
           <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
             {tab === "staff"
               ? "Gunakan Kode Toko, Username, dan 6-digit PIN yang dibuatkan oleh Pemilik Usaha."
-              : "Masuk menggunakan Username dan Password resmi yang diberikan oleh Admin LumaPOS."}
+              : "Gunakan email atau username dan kata sandi pemilik usaha."}
           </p>
         </div>
 
@@ -270,7 +272,7 @@ export default function LoginPage() {
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-ink-secondary">
-              {tab === "staff" ? "Username Pegawai" : "Username Admin Utama"}
+              {tab === "staff" ? "Username Pegawai" : "Email atau username Admin Utama"}
             </label>
             <input
               type="text"
@@ -366,8 +368,9 @@ export default function LoginPage() {
           <p className="text-[11px] leading-relaxed text-ink-secondary">
             {tab === "staff"
               ? "Belum punya akun kasir? Minta Pemilik Usaha Anda membuatkan akun di menu SDM & Cabang."
-              : "Belum punya akun usaha LumaPOS? Hubungi WhatsApp Pemilik / Admin untuk pendaftaran & aktivasi lisensi."}
+              : "Masuk dengan email atau username dan kata sandi pemilik usaha."}
           </p>
+          {!demoMode && <Link href="/signup" className="flex min-h-11 items-center justify-center rounded-control bg-pastel-lilac text-sm font-bold text-accent-violet">Daftar usaha baru</Link>}
           {adminWa && (
             <a
               href={`https://wa.me/${adminWa}?text=${encodeURIComponent(

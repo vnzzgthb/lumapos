@@ -1,0 +1,49 @@
+"""Local, intercepted registration on a narrow phone. No real email or QRIS."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from playwright.sync_api import sync_playwright
+
+v = json.load(sys.stdin)
+base = v["base"]
+assert base.startswith("http://127.0.0.1:")
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.environ["LUMAPOS_CHROMIUM"])
+    p = browser.new_page(viewport={"width": 360, "height": 800}, reduced_motion="reduce")
+    p.set_default_timeout(8000)
+    errors = []
+    p.on("pageerror", lambda err: errors.append(str(err)))
+    p.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/") else r.abort())
+    try:
+        p.goto(base + "/login")
+        p.get_by_text("Daftar usaha baru").click()
+        p.get_by_label("Email pemilik").fill("mobile@example.invalid")
+        p.get_by_role("button", name="Kirim kode verifikasi").click()
+        otp = p.get_by_label("Kode verifikasi")
+        otp.wait_for()
+        letter = json.loads(Path(v["mail"]).read_text().splitlines()[-1])
+        otp.fill(re.search(r"\d{6}", letter["text"])[0])
+        p.get_by_role("button", name="Verifikasi email").click()
+        for field, value in [("name","Uji Seluler"),("shop","Kedai Seluler"),("phone","081234567890"),
+                             ("password","TestOnly232"),("repeat","TestOnly232")]:
+            p.locator(f'input[name="{field}"]').fill(value)
+        p.get_by_role("spinbutton").fill("17")
+        p.get_by_label("Voucher").fill("hemat")
+        p.get_by_role("button", name="Terapkan").click()
+        p.get_by_text("27.200", exact=False).wait_for()
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        p.get_by_role("button", name="Buat QRIS pembayaran").click()
+        p.get_by_text("Buka gambar QRIS").wait_for()
+        p.reload()
+        p.get_by_text("Buka gambar QRIS").wait_for()
+        Path(v["status"]).write_text("settlement")
+        p.get_by_role("button", name="Periksa pembayaran").click()
+        p.get_by_text("Pembayaran berhasil").wait_for()
+        p.get_by_text("Masuk sebagai Admin Utama").click()
+        p.get_by_text("Login Dashboard Admin Utama").wait_for()
+        assert not errors, errors
+        print("OK Daftar mandiri 360 px, OTP, diskon, muat ulang QRIS, aktivasi dan tautan masuk")
+    finally:
+        browser.close()

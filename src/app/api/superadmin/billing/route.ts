@@ -1,3 +1,4 @@
+import { registrationReady } from "@/lib/platform/mail";
 import { settle } from "@/lib/platform/settle";
 import { snapConfig, syncSnap } from "@/lib/platform/snap";
 import { validRates, validMoney, type Rates } from "@/lib/platform/pricing";
@@ -30,7 +31,19 @@ export async function GET(request: Request) {
           (date_trunc('month',now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta')),0) AS month_paid
         FROM public.platform_invoices`);
       const runs = await platformQuery("SELECT * FROM public.platform_billing_runs");
-      const pricing = await platformQuery("SELECT settings, revision FROM public.platform_pricing");
+      const pricing = await platformQuery(
+        "SELECT settings, revision,signup_open FROM public.platform_pricing",
+      );
+      const signups =
+        await platformQuery(`SELECT g.email,g.shop,g.amount,s.id,s.state,s.started_at,s.checked_at,s.provider_ref
+        FROM public.platform_signups g JOIN public.platform_snap s ON s.signup_id=g.id
+        WHERE s.state IN ('creating','pending','review') AND s.reviewed_at IS NULL
+        ORDER BY (s.state='review') DESC,s.started_at DESC LIMIT 50`);
+      const callbacks =
+        await platformQuery(`SELECT s.id,s.state,s.notifications,s.notified_at,s.checked_at,s.provider_ref,coalesce(i.amount,g.amount) AS amount,
+        s.signup_id IS NOT NULL AS signup FROM public.platform_snap s
+        LEFT JOIN public.platform_invoices i ON i.id=s.invoice_id LEFT JOIN public.platform_signups g ON g.id=s.signup_id
+        ORDER BY s.started_at DESC LIMIT 20`);
       const reviews = await platformQuery(
         `SELECT i.number,s.id,s.provider_ref,i.amount FROM public.platform_snap s JOIN public.platform_invoices i ON i.id=s.invoice_id WHERE s.state='review' AND s.reviewed_at IS NULL ORDER BY s.started_at DESC LIMIT 30`,
       );
@@ -41,6 +54,9 @@ export async function GET(request: Request) {
        coalesce(sum(amount) FILTER (WHERE closed_by='midtrans:sandbox'),0) AS sandbox
        FROM public.platform_invoices WHERE status='paid' GROUP BY 1 ORDER BY 1 DESC LIMIT 12`);
       return ok({
+        ready: registrationReady(),
+        signups: signups.rows,
+        callbacks: callbacks.rows,
         revenue: revenue.rows,
         pricing: pricing.rows[0],
         reviews: reviews.rows,
@@ -85,12 +101,23 @@ export async function POST(request: Request) {
       );
       return done.rowCount ? ok({ saved: true }) : stale();
     }
+    if (action === "registration" && typeof enabled === "boolean" && Number.isInteger(body.revision)) {
+      if (enabled && !registrationReady())
+        return fail("Lengkapi Midtrans, email, dan worker terlebih dahulu.");
+      const changed = await platformQuery(
+        `UPDATE public.platform_pricing SET signup_open=$1,revision=revision+1,
+       changed_by=$2,changed_at=now() WHERE revision=$3 AND (NOT $1 OR (settings->>'daily')::int>0)`,
+        [enabled, actor, body.revision],
+      );
+      return changed.rowCount ? ok({ saved: true }) : stale();
+    }
     if (action === "pricing") {
       const rates = body.settings as Rates;
       if (!validRates(rates) || !Number.isInteger(body.revision))
         return fail("Periksa harga, batas hari, diskon berurutan dan kode voucher.");
       const changed = await platformQuery(
-        `UPDATE public.platform_pricing SET settings=$1,revision=revision+1,changed_by=$2,changed_at=now()
+        `UPDATE public.platform_pricing SET settings=$1,revision=revision+1,changed_by=$2,changed_at=now(),
+        signup_open=signup_open AND ($1::jsonb->>'daily')::int>0
         WHERE revision=$3`,
         [JSON.stringify(rates), actor, body.revision],
       );
@@ -113,7 +140,8 @@ export async function POST(request: Request) {
         WHERE w.id=$1 AND w.deleted_at IS NULL FOR UPDATE OF w`,
         [id],
       );
-      if (!row || !row.business_id || isPlatformAdminEmail(row.email)) return fail("Akun tidak tersedia.", 404);
+      if (!row || !row.business_id || isPlatformAdminEmail(row.email))
+        return fail("Akun tidak tersedia.", 404);
       const active = row.status === "active" && row.expires_at;
       if (action === "override") {
         if (row.version !== body.version) return stale();
@@ -204,7 +232,8 @@ export async function POST(request: Request) {
     if (response.ok && action === "pay") invalidateTenantAccessCache();
     return response;
   } catch (error) {
-    if ((error as { code?: string })?.code === "23505") return fail("Referensi pembayaran sudah dipakai.", 409);
+    if ((error as { code?: string })?.code === "23505")
+      return fail("Referensi pembayaran sudah dipakai.", 409);
     return fail("Gagal memproses tagihan.", 500);
   }
 }

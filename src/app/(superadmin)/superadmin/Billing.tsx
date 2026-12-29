@@ -15,7 +15,27 @@ const primary =
 const input =
   "mt-1 h-11 w-full rounded-control border border-pastel-lavender bg-white px-3 text-sm tabular-nums";
 type Summary = {
-  pricing: { revision: number; settings: Rates };
+  ready: boolean;
+  signups: {
+    email: string;
+    shop: string;
+    amount: string;
+    id: string;
+    state: string;
+    started_at: string;
+    provider_ref: string | null;
+  }[];
+  callbacks: {
+    notifications: number;
+    notified_at: string | null;
+    id: string;
+    state: string;
+    checked_at: string | null;
+    provider_ref: string | null;
+    amount: string;
+    signup: boolean;
+  }[];
+  pricing: { signup_open: boolean; revision: number; settings: Rates };
   mode: string | null;
   revenue: { month: string; invoices: number; total: string; snap: string; sandbox: string }[];
   reviews: { id: string; amount: string; number: string; provider_ref: string }[];
@@ -109,13 +129,130 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
             {" · "}Untuk akun dengan penagihan aktif, mulai 7 hari sebelum habis (6 hari untuk periode
             mingguan). Tanpa debit otomatis.
           </p>
+          <div className="rounded-control bg-pastel-lilac/40 p-3 space-y-2 tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <strong className="text-sm">Pendaftaran mandiri</strong>
+                <p>
+                  {data.pricing.signup_open && data.ready && data.pricing.settings.daily
+                    ? "Terbuka · /signup"
+                    : "Ditutup"}{" "}
+                  · QRIS Midtrans
+                </p>
+              </div>
+              <button
+                className={button}
+                disabled={
+                  run.isPending ||
+                  (!data.pricing.signup_open && (!data.ready || !data.pricing.settings.daily))
+                }
+                onClick={() =>
+                  run.mutate({
+                    action: "registration",
+                    enabled: !data.pricing.signup_open,
+                    revision: data.pricing.revision,
+                  })
+                }
+              >
+                {data.pricing.signup_open ? "Tutup pendaftaran" : "Buka pendaftaran"}
+              </button>
+            </div>
+            {!data.ready ? (
+              <p>Lengkapi konfigurasi Midtrans, email dan penjadwal di server.</p>
+            ) : !data.pricing.settings.daily ? (
+              <p>Atur harga harian untuk menerima pendaftaran.</p>
+            ) : null}
+            <details>
+              <summary className="cursor-pointer py-2 font-bold">
+                Pendaftaran tertunda ({data.signups.length})
+              </summary>
+              {data.signups.map((r) => (
+                <div key={r.id} className="border-t border-pastel-lavender py-2 break-words">
+                  <strong>
+                    {r.shop} · {formatIDR(Number(r.amount))}
+                  </strong>
+                  <p>
+                    {r.email} · {dateWIB(r.started_at)}
+                  </p>
+                  {r.state === "review" ? (
+                    <form
+                      className="space-y-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        run.mutate({
+                          action: "review",
+                          snapId: r.id,
+                          note: new FormData(e.currentTarget).get("note"),
+                        });
+                      }}
+                    >
+                      <p>Perlu pemeriksaan · {r.provider_ref}</p>
+                      <input
+                        className={input}
+                        aria-label="Hasil pemeriksaan"
+                        name="note"
+                        minLength={5}
+                        maxLength={240}
+                        required
+                        placeholder="Hasil pemeriksaan pembayaran"
+                      />
+                      <button className={button} disabled={run.isPending}>
+                        Catat penyelesaian
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      className={button}
+                      disabled={run.isPending}
+                      onClick={() => run.mutate({ action: "sync", snapId: r.id })}
+                    >
+                      Periksa pembayaran
+                    </button>
+                  )}
+                </div>
+              ))}
+            </details>
+            <details>
+              <summary className="cursor-pointer py-2 font-bold">
+                Riwayat pembayaran dan callback Midtrans
+              </summary>
+              {data.callbacks.length === 0 && <p>Belum ada transaksi Midtrans.</p>}
+              {data.callbacks.map((c) => (
+                <div key={c.id} className="border-t border-pastel-lavender py-2 break-all">
+                  <strong>
+                    {c.signup ? "Pendaftaran" : "Perpanjangan"} · {formatIDR(Number(c.amount))} ·{" "}
+                    {
+                      (
+                        {
+                          paid: "Lunas",
+                          creating: "Diproses",
+                          closed: "Ditutup",
+                          pending: "Menunggu",
+                          review: "Perlu diperiksa",
+                        } as Record<string, string>
+                      )[c.state]
+                    }
+                  </strong>
+                  <p>LP-{c.id}</p>
+                  <p>
+                    {c.notifications} callback {c.notified_at && "· Terakhir " + dateWIB(c.notified_at)}
+                  </p>
+                  {c.checked_at && <p>Diperiksa {dateWIB(c.checked_at)}</p>}
+                </div>
+              ))}
+            </details>
+          </div>
           {data.reviews.map((r) => (
             <form
               key={r.id}
               className="space-y-2 rounded-control bg-semantic-warnBg p-3"
               onSubmit={(e) => {
                 e.preventDefault();
-                run.mutate({ action: "review", snapId: r.id, note: new FormData(e.currentTarget).get("note") });
+                run.mutate({
+                  action: "review",
+                  snapId: r.id,
+                  note: new FormData(e.currentTarget).get("note"),
+                });
               }}
             >
               <p className="break-all">
@@ -163,7 +300,7 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
             <summary className="cursor-pointer font-bold text-accent-violet">
               Harga harian & voucher ·{" "}
               {data.pricing.settings.daily ? formatIDR(data.pricing.settings.daily) + "/hari" : "Nonaktif"} ·{" "}
-              {data.mode ? "Snap " + data.mode : "Manual"}
+              {data.mode ? "QRIS " + data.mode : "Manual"}
             </summary>
             <form
               key={data.pricing.revision}
@@ -225,7 +362,9 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
                   className={input + " min-h-20 py-2"}
                   name="codes"
                   placeholder="HEMAT 15"
-                  defaultValue={data.pricing.settings.vouchers.map((v) => v.code + " " + v.percent).join("\n")}
+                  defaultValue={data.pricing.settings.vouchers
+                    .map((v) => v.code + " " + v.percent)
+                    .join("\n")}
                 />
               </label>
               <p>
@@ -338,7 +477,11 @@ export function BillingDialog({ row, close }: { row: Tenant; close: () => void }
         {mutation.isSuccess && <p role="status">Perubahan tersimpan.</p>}
       </div>
       {data && (
-        <fieldset disabled={busy} className="min-w-0 space-y-4 p-5 tabular-nums" key={data.version + bill?.id}>
+        <fieldset
+          disabled={busy}
+          className="min-w-0 space-y-4 p-5 tabular-nums"
+          key={data.version + bill?.id}
+        >
           <p>
             {data.plan_name || "Langganan"} ·{" "}
             {data.expires_at ? "Akhir lisensi " + dateWIB(data.expires_at) : "Lifetime"}
@@ -451,7 +594,9 @@ export function BillingDialog({ row, close }: { row: Tenant; close: () => void }
                     <button className={primary}>Konfirmasi lunas & perpanjang {bill.days} hari</button>
                   </form>
                   <details>
-                    <summary className="cursor-pointer font-bold text-semantic-down">Batalkan tagihan</summary>
+                    <summary className="cursor-pointer font-bold text-semantic-down">
+                      Batalkan tagihan
+                    </summary>
                     <form
                       className="mt-3 space-y-3"
                       onSubmit={(e) => {

@@ -137,6 +137,9 @@ export async function POST(request: Request) {
     }
 
     const id = await withPlatformTransaction(session.userId, async client => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,293))",[normalizedEmail]);
+      if ((await client.query("SELECT 1 FROM public.platform_signups WHERE email=$1 AND active",[normalizedEmail])).rowCount)
+        throw Object.assign(new Error("Pendaftaran aktif"),{code:"23505"});
       const user = await client.query(
         `INSERT INTO public.app_users
           (email, full_name, password_hash, must_change_password, failed_login_attempts, locked_until, is_email_verified)

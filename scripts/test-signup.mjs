@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+
+export async function testSignup({ base, db, cfg, request, owner, admin, summary, save, status }) {
+  await db.query(readFileSync("db/init/29-self-service.sql", "utf8"));
+  const path = "/api/signup",
+    email = "uji@example.invalid",
+    password = randomUUID();
+  const toggle = async (enabled) =>
+    save({ action: "registration", enabled, revision: (await summary()).pricing.revision });
+  const challenge = { action: "send", email };
+  await request(path, "", challenge, null, 403);
+  await request("/api/superadmin/billing", owner, { action: "registration", enabled: true }, null, 403);
+  await toggle(true);
+  const info = await request(path);
+  assert(info.open && !JSON.stringify(info).includes("HEMAT"));
+  const resp = await fetch(base + path, {
+    method: "POST",
+    headers: { origin: base, "content-type": "application/json" },
+    body: JSON.stringify(challenge),
+  });
+  assert.equal(resp.status, 200);
+  const cookie = resp.headers.getSetCookie()[0].split(";")[0];
+  const send = (body, n = 200) => request(path, cookie, body, null, n);
+  const otp = JSON.parse(readFileSync(cfg.TEST_MAIL_FILE, "utf8").trim()).text.match(/\d{6}/)[0];
+  await send(challenge, 429);
+  await send({ action: "verify", otp: "000000" }, 400);
+  await request(path, "", { action: "verify", otp }, null, 410);
+  const v = await send({ action: "verify", otp });
+  assert.equal(v.email, email);
+  await send({ action: "verify", otp }, 400);
+  const plan = { days: 17, code: "HEMAT", revision: v.revision };
+  const quote = await send({ ...plan, action: "quote" });
+  assert.equal(quote.amount, 27200);
+  const form = {
+    ...plan,
+    action: "create",
+    amount: quote.amount,
+    name: "Pemilik Uji",
+    shop: "Toko Uji",
+    phone: "08123456789",
+    password,
+  };
+  await send({ ...form, amount: 1 }, 400);
+  status("pending");
+  const first = await send(form);
+  assert(first.order.startsWith("LP-"));
+  await send(form, 409);
+  const view = () => request(path, cookie);
+  assert((await view()).order.image.includes("sandbox.midtrans.com"));
+  assert.equal((await summary()).signups.length, 1);
+  const count = async () =>
+    Number((await db.query("SELECT count(*) FROM app_users WHERE email=$1", [email])).rows[0].count);
+  assert.equal(await count(), 0);
+  status("expire");
+  await send({ action: "sync" });
+  assert((await view()).closed);
+  status("pending");
+  const second = await send(form);
+  assert.notEqual(second.order, first.order);
+  const event = { order_id: second.order, status_code: "200", gross_amount: "27200.00" };
+  event.signature_key = createHash("sha512")
+    .update(second.order + "20027200.00" + cfg.BILLING_MIDTRANS_SERVER_KEY)
+    .digest("hex");
+  const notify = (n = 200) => request("/api/notifications/midtrans", "", event, null, n);
+  for (const invalid of ["wrong", "nonqr", "other"]) {
+    status(invalid);
+    await notify(503);
+    assert.equal(await count(), 0);
+  }
+  await toggle(false);
+  status("settlement");
+  // Confirm a failed provisioning rolls back the paid marker, so the same payment can be retried.
+  await db.query("ALTER TABLE platform_mail ADD CONSTRAINT test_fail CHECK (kind<>'active') NOT VALID");
+  await notify(503);
+  assert.equal(await count(), 0);
+  await db.query("ALTER TABLE platform_mail DROP CONSTRAINT test_fail");
+  await Promise.all([notify(), notify(), send({ action: "sync" })]);
+  assert.equal(await count(), 1);
+  assert.equal((await view()).order.state, "paid");
+  const report = await summary();
+  assert.equal(report.signups.length, 0);
+  assert.equal(report.callbacks.find((c) => "LP-" + c.id === second.order).notifications, 6);
+  const account = (await request("/api/superadmin/tenants", admin)).tenants.find((t) => t.email === email);
+  assert(account.business_id && account.store_code && !account.must_change_password);
+  assert.equal(account.business_name, form.shop);
+  const login = await request("/api/auth/login", "", {
+    identifier: email,
+    secret: password,
+    loginKind: "owner",
+  });
+  await request("/api/owner/overview", login);
+  const renewal = await request("/api/renew", login);
+  assert.equal(renewal.history.length, 1);
+  assert.equal(renewal.history[0].days, 17);
+  assert.equal(Number(renewal.history[0].amount), 27200);
+  assert(Math.abs(Date.parse(renewal.expires) - Date.now() - 17 * 86400000) < 60000);
+  assert.equal(
+    (
+      await db.query("SELECT count(*) FROM financial_accounts WHERE business_id=$1 AND current_balance=0", [
+        account.business_id,
+      ])
+    ).rows[0].count,
+    "3",
+  );
+  assert.equal(
+    (await db.query("SELECT count(*) FROM platform_signups WHERE password_hash IS NOT NULL")).rows[0].count,
+    "0",
+  );
+  assert.equal((await db.query("SELECT count(*) FROM platform_mail WHERE kind='active'")).rows[0].count, "1");
+  console.log(
+    "OK OTP, kuota kirim, voucher, QRIS kedaluwarsa, callback ganda, pemulihan, aktivasi dan login pemilik",
+  );
+  await testMail(cfg, db, account.id);
+  if (process.env.LUMAPOS_CHROMIUM) {
+    await toggle(true);
+    status("pending");
+    execFileSync("python3", ["scripts/test-signup-ui.py"], {
+      input: JSON.stringify({ base, mail: cfg.TEST_MAIL_FILE, status: cfg.TEST_STATUS_FILE }),
+      stdio: ["pipe", "inherit", "inherit"],
+      timeout: 55000,
+    });
+  }
+}
+async function testMail(cfg, db, license) {
+  const mail = {};
+  const { default: ts } = await import("typescript");
+  const { default: pg } = await import("pg");
+  const role = new pg.Client({ connectionString: cfg.PLATFORM_DATABASE_URL });
+  await role.connect();
+  try {
+    const delivered = [],
+      keys = new Set();
+    const source = readFileSync("src/lib/platform/mail.ts", "utf8");
+    const deps = {
+      "@/lib/db/pool": { platformQuery: (...args) => role.query(...args) },
+      "./billing": { dateWIB: (t) => String(t) },
+      "./snap": { snapConfig: () => ({ site: cfg.BILLING_PUBLIC_URL }) },
+    };
+    const stub = async (url, options) => {
+      assert.equal(url, "https://api.resend.com/emails");
+      assert(!keys.has(options.headers["Idempotency-Key"]));
+      keys.add(options.headers["Idempotency-Key"]);
+      const message = JSON.parse(options.body);
+      assert.deepEqual(message.to, ["uji@example.invalid"]);
+      delivered.push(message.subject);
+      return Response.json({ id: "test" });
+    };
+    new Function(
+      "exports",
+      "require",
+      "process",
+      "fetch",
+      ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      }).outputText,
+    )(mail, (k) => deps[k], { env: cfg }, stub);
+    await mail.sendQueued();
+    assert.deepEqual(delivered, ["Akun LumaPOS sudah aktif"]);
+    for (const day of [7, 3, 1]) {
+      await db.query(
+        "UPDATE platform_owner_whitelist SET created_at=now()-interval '10 days',expires_at=now()+$2*interval '24 hours' WHERE id=$1",
+        [license, day],
+      );
+      await mail.queueReminders();
+      await mail.queueReminders();
+      await Promise.all([mail.sendQueued(), mail.sendQueued()]);
+    }
+    assert.equal(delivered.length, 4);
+    const { rows } = await db.query(
+      "SELECT kind FROM platform_mail WHERE license_id=$1 AND sent_at IS NOT NULL ORDER BY kind",
+      [license],
+    );
+    assert.deepEqual(
+      rows.map((r) => r.kind),
+      ["1", "3", "7", "active"],
+    );
+    console.log("OK Antrean email aktivasi dan pengingat H-7/H-3/H-1 terkirim sekali per jadwal");
+  } finally {
+    await role.end();
+  }
+}

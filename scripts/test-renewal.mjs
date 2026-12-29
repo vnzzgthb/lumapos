@@ -76,7 +76,7 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
     });
   const attempt = { ...ctx(invoice), action: "snap", amount: 3000 };
   const snap = await send(attempt);
-  assert(snap.url.startsWith("https://app.sandbox.midtrans.com/"));
+  assert.equal((await mine()).bill.image,"https://api.sandbox.midtrans.com/v2/qris/test-"+snap.order+"/qr-code");
   await send(attempt, 409);
   const manual = {
     id: a.id,
@@ -89,7 +89,7 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   };
   await save(manual, 409);
   assert.equal((await send({ action: "sync" })).state, "waiting");
-  const payment = { order_id: snap.url.split("/").pop(), status_code: "200", gross_amount: "3000.00" };
+  const payment = { order_id: snap.order, status_code: "200", gross_amount: "3000.00" };
   const webhook = "/api/notifications/midtrans";
   await request(webhook, "", payment, null, 403);
   payment.signature_key = createHash("sha512")
@@ -109,7 +109,7 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   await save(manual, 409);
   assert.equal(Number((await summary()).month_paid), 3000);
   console.log(
-    "OK Snap simulasi, notifikasi ditolak bila tidak valid, pembayaran bersamaan memperpanjang sekali",
+    "OK QRIS Core API simulasi, notifikasi ditolak bila tidak valid, pembayaran bersamaan memperpanjang sekali",
   );
   const pw = randomUUID();
   await db.query("UPDATE app_users SET password_hash=crypt($1,gen_salt('bf')) WHERE email=$2", [pw, b.email]);
@@ -158,7 +158,7 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
     a.id,
   ]);
   const changed = await mine();
-  const event = { order_id: late.url.split("/").pop(), status_code: "200", gross_amount: "21000.00" };
+  const event = { order_id: late.order, status_code: "200", gross_amount: "21000.00" };
   event.signature_key = createHash("sha512")
     .update(event.order_id + "20021000.00" + cfg.BILLING_MIDTRANS_SERVER_KEY)
     .digest("hex");
@@ -173,5 +173,7 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   assert.equal((await mine()).expires, changed.expires);
   assert.equal(await ledger(), before);
   console.log("OK Laporan terpisah, status belum tersedia dan pemeriksaan pembayaran terlambat");
+  const {testSignup}=await import("./test-signup.mjs");
+  await testSignup({base,db,cfg,request,owner,admin,summary,save,status});
   console.log("OK Login terbatas, pembayaran kedaluwarsa, ganti durasi, pembayaran manual dan login ulang");
 }

@@ -6,7 +6,7 @@ import { hasCurrentAssignment } from "@/lib/api/outletScope";
 import { withUserDbContext, withPlatformTransaction } from "@/lib/db/pool";
 import { recordChange } from "@/lib/platform/admin";
 import { price, type Rates } from "@/lib/platform/pricing";
-import { snapConfig, startSnap, syncSnap } from "@/lib/platform/snap";
+import { snapConfig, startQris, syncSnap } from "@/lib/platform/snap";
 
 const fail = (error: string, status = 400) => NextResponse.json({ error }, { status });
 const ok = (data: unknown) =>
@@ -52,7 +52,7 @@ async function handle(body: Record<string, unknown>) {
       rows: [bill],
     } = await client.query(
       `SELECT i.id,i.number,i.days,i.amount,
-    s.id AS attempt,s.state,s.redirect_url,s.mode,s.merchant FROM public.platform_invoices i
+    s.id AS attempt,s.state,s.qris,s.qr_until,s.redirect_url,s.mode,s.merchant FROM public.platform_invoices i
     LEFT JOIN public.platform_snap s ON s.invoice_id=i.id AND s.state IN ('pending','creating')
     WHERE i.license_id=$1 AND i.status='open' FOR UPDATE OF i`,
       [w.id],
@@ -79,7 +79,8 @@ async function handle(body: Record<string, unknown>) {
               days: bill.days,
               amount: Number(bill.amount),
               processing: !!bill.attempt,
-              url: matches ? bill.redirect_url : null,
+              url: matches && !bill.qris ? bill.redirect_url : null,
+              image: matches && bill.qris ? bill.redirect_url : null, until:bill.qr_until,
             }
           : null,
       });
@@ -123,7 +124,7 @@ async function handle(body: Record<string, unknown>) {
     if (body.action !== "snap" || !invoiceId || body.amount !== amount || !config)
       return fail("Pembayaran tidak tersedia.");
     const attempt = await client.query(
-      `INSERT INTO public.platform_snap(invoice_id,mode,merchant) VALUES($1,$2,$3) RETURNING id`,
+      `INSERT INTO public.platform_snap(invoice_id,mode,merchant,qris) VALUES($1,$2,$3,true) RETURNING id`,
       [invoiceId, config.mode, config.merchant],
     );
     return { create: String(attempt.rows[0].id), amount };
@@ -131,7 +132,7 @@ async function handle(body: Record<string, unknown>) {
   if (result instanceof Response) return result;
   if ("sync" in result && result.sync) return ok({ state: await syncSnap(result.sync) });
   if (!config || !("create" in result) || !result.create) return stale();
-  return ok({ url: await startSnap(config, result.create, result.amount) });
+  return ok(await startQris(config, result.create, result.amount));
 }
 async function run(body: Record<string, unknown>) {
   try {
