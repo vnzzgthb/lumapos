@@ -25,11 +25,27 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   const cookie = resp.headers.getSetCookie()[0].split(";")[0];
   const send = (body, n = 200) => request(path, cookie, body, null, n);
   const otp = JSON.parse(readFileSync(cfg.TEST_MAIL_FILE, "utf8").trim()).text.match(/\d{6}/)[0];
+  const pending = await request(path, cookie);
+  assert.equal(pending.pending.email, email);
+  assert(pending.pending.retryAfter > 0 && pending.pending.retryAfter <= 60);
+  assert.deepEqual(Object.keys(pending.pending).sort(), ["email", "retryAfter"]);
+  assert.equal(pending.email, undefined);
+  assert.equal((await request(path)).pending, undefined);
+  await send({ action: "quote", days: 17, revision: pending.revision }, 410);
+  await send({ action: "deliver", email }, 410);
+  const changePending = (sql) =>
+    db.query("UPDATE platform_challenges SET " + sql + " WHERE email=$1", [email]);
+  await changePending("failures=5");
+  assert.equal((await request(path, cookie)).pending, undefined);
+  await changePending("failures=0,created_at=now()-interval '11 minutes'");
+  assert.equal((await request(path, cookie)).pending, undefined);
+  await changePending("created_at=now()");
   await send(challenge, 429);
   await send({ action: "verify", otp: "000000" }, 400);
   await request(path, "", { action: "verify", otp }, null, 410);
   const v = await send({ action: "verify", otp });
   assert.equal(v.email, email);
+  assert.equal((await request(path, cookie)).pending, undefined);
   await send({ action: "verify", otp }, 400);
   const plan = { days: 17, code: "HEMAT", revision: v.revision };
   const quote = await send({ ...plan, action: "quote" });

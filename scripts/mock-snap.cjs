@@ -16,6 +16,9 @@ global.fetch = async (input, opts = {}) => {
     require("node:fs").appendFileSync(process.env.TEST_MAIL_FILE, JSON.stringify(msg) + "\n", {
       mode: 0o600,
     });
+    // Message delivered, but the provider acknowledgement never reached the server.
+    if (msg.to[0] === "mobile@example.invalid" && msg.subject === "Kode verifikasi LumaPOS")
+      throw new Error("Lost acknowledgement");
     return Response.json({ id: "local" });
   }
   const auth = new Headers(opts.headers).get("authorization");

@@ -39,6 +39,12 @@ Gunakan [prosedur pembaruan VPS](UPDATE.md#konfigurasi-sejak-tahap-2321) untuk m
 6. Setelah pembayaran terverifikasi, pastikan satu pemilik, satu toko, satu cabang dan satu tagihan lunas muncul. Login melalui **Admin Utama** memakai email serta kata sandi yang dibuat saat pendaftaran. Toko awal memakai mode hybrid, usaha perorangan, HPP rata-rata bergerak, pajak dan saldo awal nol. Kuota awal satu cabang dan tiga staf dapat diubah Super Admin.
 7. Di **Perpanjang langganan** atau **/renew**, pilih hari dan buat tagihan. Uji QRIS ulang. Masa aktif bertambah dari akhir masa aktif atau saat pembayaran diverifikasi jika sudah kedaluwarsa. Akun kedaluwarsa perlu login ulang setelah pembayaran. Setiap tagihan baru dibayar dengan QRIS, tanpa autodebet. Transaksi Snap lama masih bisa diselesaikan.
 
+### 23.2.2 — Pemulihan verifikasi email
+
+Setelah menekan **Kirim kode verifikasi**, kolom enam digit muncul sebelum layanan email selesai merespons. Jika email sudah masuk meski pengiriman belum terkonfirmasi, gunakan kode itu. Saat kembali dari aplikasi email, buka **/signup** di browser, profil dan domain yang sama. Memuat ulang halaman memulihkan langkah verifikasi dan sisa waktu kirim ulang selama sesi masih berlaku.
+
+Jika berganti domain atau menghapus cookie, minta kode baru di domain yang akan dipakai. Gunakan **Ganti email** untuk memperbaiki alamat. Perubahan ini tidak memerlukan variabel lingkungan atau migrasi tambahan dari 23.2.1.
+
 ## Operasional
 
 - [Notifikasi Midtrans](https://docs.midtrans.com/docs/handle-after-payment) diperiksa tanda tangannya dan dikonfirmasi kembali ke API status. Server mencocokkan merchant, order, jenis pembayaran, mata uang, nominal, status dan ID transaksi. Akun dan data toko dibuat bersama tagihan lunas dalam satu transaksi. Dana lisensi tidak menambah omzet atau kas toko.
