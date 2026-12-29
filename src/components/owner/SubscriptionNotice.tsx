@@ -35,6 +35,9 @@ export function SubscriptionNotice({ businessId, owner, overview, adminWa, expir
           Perpanjang via WA Admin
         </a>}
       </section>}
+    {owner && (overview || bill || (left!==null&&left<=7)) && <div className="px-5 py-2 text-xs">
+      <a href="/renew" className="inline-flex min-h-10 items-center rounded-control bg-pastel-lilac px-4 font-bold text-accent-violet">Perpanjang langganan</a>
+    </div>}
     {overview && history.length > 0 &&
       <details className="bg-pastel-lilac/50 px-5 py-3 text-xs tabular-nums text-ink-primary">
         <summary className="cursor-pointer font-bold">Riwayat langganan LumaPOS{data?.expires_at && " · Aktif hingga " + dateWIB(data.expires_at)}</summary>

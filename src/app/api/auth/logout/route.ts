@@ -10,7 +10,7 @@ import { markSessionRevoked } from "@/lib/api/routeHelpers";
 
 export async function POST() {
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
-  const session = await getServerSession();
+  const session = await getServerSession(true);
 
   if (!demoMode && session?.sessionId && process.env.DATABASE_URL) {
     try {

@@ -85,6 +85,14 @@ BEGIN
    GRANT EXECUTE ON FUNCTION public.post_stock_receipt(uuid,bigint,text,boolean) TO lumapos_app;
    GRANT SELECT ON public.inventory_valued TO lumapos_app;
  END IF;
+ IF to_regclass('public.platform_snap') IS NOT NULL THEN
+   DROP POLICY IF EXISTS pricing_admin ON public.platform_pricing;
+   CREATE POLICY pricing_admin ON public.platform_pricing TO lumapos_platform USING(true) WITH CHECK(true);
+   DROP POLICY IF EXISTS snap_admin ON public.platform_snap;
+   CREATE POLICY snap_admin ON public.platform_snap TO lumapos_platform USING(true) WITH CHECK(true);
+   GRANT SELECT, UPDATE(settings,revision,changed_at,changed_by) ON public.platform_pricing TO lumapos_platform;
+   GRANT SELECT,INSERT,UPDATE(state,redirect_url,provider_ref,checked_at,review_note,reviewed_by,reviewed_at) ON public.platform_snap TO lumapos_platform;
+ END IF;
  IF to_regclass('public.platform_invoices') IS NOT NULL THEN
     -- Backups omit ACLs. Restore the function boundaries before granting runtime access.
     REVOKE ALL ON FUNCTION public.owner_subscription(uuid),public.issue_platform_invoices(text,uuid) FROM PUBLIC;

@@ -4,79 +4,286 @@ import { ReceiptText, X } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
 import { formatIDR } from "@/lib/utils";
 import { dateWIB, invoiceNumber, type Statement } from "@/lib/platform/billing";
+import type { Rates } from "@/lib/platform/pricing";
 import type { Tenant } from "@/lib/platform/licenses";
 
 const endpoint = "/api/superadmin/billing";
-const button = "min-h-10 rounded-control bg-pastel-lilac px-3 text-xs font-bold text-accent-violet disabled:opacity-50";
-const primary = "min-h-11 rounded-control bg-accent-violet px-4 text-xs font-bold text-white disabled:opacity-50";
-const input = "mt-1 h-11 w-full rounded-control border border-pastel-lavender bg-white px-3 text-sm tabular-nums";
+const button =
+  "min-h-10 rounded-control bg-pastel-lilac px-3 text-xs font-bold text-accent-violet disabled:opacity-50";
+const primary =
+  "min-h-11 rounded-control bg-accent-violet px-4 text-xs font-bold text-white disabled:opacity-50";
+const input =
+  "mt-1 h-11 w-full rounded-control border border-pastel-lavender bg-white px-3 text-sm tabular-nums";
 type Summary = {
-  pending: number; overdue: number; unpaid: string; month_paid: string; worker: boolean;
-  open: {license_id: string; number: string; amount: string; due_at: string}[];
-  runs: {source: string; completed_at: string; created_count: number}[];
+  pricing: { revision: number; settings: Rates };
+  mode: string | null;
+  revenue: { month: string; invoices: number; total: string; snap: string; sandbox: string }[];
+  reviews: { id: string; amount: string; number: string; provider_ref: string }[];
+  pending: number;
+  overdue: number;
+  unpaid: string;
+  month_paid: string;
+  worker: boolean;
+  open: { license_id: string; number: string; amount: string; due_at: string }[];
+  runs: { source: string; completed_at: string; created_count: number }[];
 };
-type Invoice = Statement & {id: string; payment_ref: string | null; void_reason: string | null};
+type Invoice = Statement & {
+  snap_id: string | null;
+  pricing_snapshot: { daily: number; percent: number; code: string } | null;
+  id: string;
+  payment_ref: string | null;
+  void_reason: string | null;
+};
 type Details = Pick<Tenant, "version" | "status" | "expires_at" | "plan_name"> & {
-  billing_enabled: boolean; billing_days: number | null; billing_amount: string | null; invoices: Invoice[];
+  daily_override: number | null;
+  billing_enabled: boolean;
+  billing_days: number | null;
+  billing_amount: string | null;
+  invoices: Invoice[];
 };
 
 function useBillingAction() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: Record<string, unknown>) => apiFetch<{created?: number}>(endpoint, {
-      method: "POST", body: JSON.stringify(body),
-    }),
+    mutationFn: (body: Record<string, unknown>) =>
+      apiFetch<{ created?: number }>(endpoint, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
     onSettled: async () => {
-      await Promise.all(["superadmin-billing", "superadmin-tenants", "license-history"].map(key =>
-        client.invalidateQueries({queryKey: [key]})));
+      await Promise.all(
+        ["superadmin-billing", "superadmin-tenants", "license-history"].map((key) =>
+          client.invalidateQueries({ queryKey: [key] }),
+        ),
+      );
     },
   });
 }
 
-export function BillingSummary({tenants, onOpen}: {tenants: Tenant[]; onOpen: (t: Tenant) => void}) {
-  const {data, error} = useQuery({queryKey: ["superadmin-billing"],
-    queryFn: () => apiFetch<Summary>(endpoint), refetchInterval: 60000});
+export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen: (t: Tenant) => void }) {
+  const { data, error } = useQuery({
+    queryKey: ["superadmin-billing"],
+    queryFn: () => apiFetch<Summary>(endpoint),
+    refetchInterval: 60000,
+  });
   const run = useBillingAction();
-  const worker = data?.runs.find(item => item.source === "worker");
+  const worker = data?.runs.find((item) => item.source === "worker");
   const late = !worker || Date.now() - Date.parse(worker.completed_at) > 90 * 60000;
-  const byId = new Map(tenants.map(t => [t.id, t]));
-  return <section className="bento-card space-y-3 p-4 text-xs text-ink-primary">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="flex items-center gap-2 text-sm font-bold"><ReceiptText size={18} strokeWidth={1.75}/>Langganan LumaPOS</h2>
-      <button type="button" className={button} disabled={!data || run.isPending} onClick={() => run.mutate({action:"run"})}>
-        {run.isPending ? "Memproses…" : "Proses tagihan mendatang"}
-      </button>
-    </div>
-    {data && <>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {[["Belum lunas", data.pending], ["Lewat tempo", data.overdue], ["Sisa tagihan", formatIDR(Number(data.unpaid))],
-          ["Lunas bulan ini", formatIDR(Number(data.month_paid))]].map(([title, value]) =>
-          <div key={title} className="min-w-0"><span className="text-ink-secondary">{title}</span>
-            <strong className="block break-words text-base tabular-nums">{value}</strong></div>)}
+  const byId = new Map(tenants.map((t) => [t.id, t]));
+  return (
+    <section className="bento-card space-y-3 p-4 text-xs text-ink-primary">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-bold">
+          <ReceiptText size={18} strokeWidth={1.75} />
+          Langganan LumaPOS
+        </h2>
+        <button
+          type="button"
+          className={button}
+          disabled={!data || run.isPending}
+          onClick={() => run.mutate({ action: "run" })}
+        >
+          {run.isPending ? "Memproses…" : "Proses tagihan mendatang"}
+        </button>
       </div>
-      <p className={data.worker && late ? "font-semibold text-semantic-down" : "text-ink-secondary"}>
-        {!data.worker ? "Penjadwal nonaktif" : late ? "Periksa penjadwal" : "Penjadwal aktif"}
-        {data.worker && worker && " · Terakhir " + dateWIB(worker.completed_at) + " · " + worker.created_count + " terbit"}
-        {" · "}Untuk akun dengan penagihan aktif, mulai 7 hari sebelum habis (6 hari untuk periode mingguan). Tanpa debit otomatis.
-      </p>
-      {!!data.pending && <details>
-        <summary className="cursor-pointer font-bold text-accent-violet">Lihat tagihan terbuka ({data.pending})</summary>
-        <div className="mt-2 max-h-60 overflow-auto">{data.open.map(i => {
-          const tenant = byId.get(i.license_id);
-          return <button key={i.number} type="button" disabled={!tenant} onClick={() => tenant && onOpen(tenant)}
-            className="flex min-h-11 w-full flex-wrap items-center justify-between gap-1 border-t border-pastel-lilac py-2 text-left tabular-nums">
-            <strong>{invoiceNumber(i.number)} · {tenant?.username} · {formatIDR(Number(i.amount))}</strong>
-            <span className={Date.parse(i.due_at) <= Date.now() ? "text-semantic-down" : ""}>{dateWIB(i.due_at)}</span>
-          </button>;
-        })}</div>
-      </details>}
-    </>}
-    {run.isSuccess && <p role="status">{run.data.created} tagihan baru diterbitkan.</p>}
-    {(error || run.error) && <p role="alert" className="text-semantic-down">{(error || run.error)?.message}</p>}
-  </section>;
+      {data && (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[
+              ["Belum lunas", data.pending],
+              ["Lewat tempo", data.overdue],
+              ["Sisa tagihan", formatIDR(Number(data.unpaid))],
+              ["Lunas bulan ini", formatIDR(Number(data.month_paid))],
+            ].map(([title, value]) => (
+              <div key={title} className="min-w-0">
+                <span className="text-ink-secondary">{title}</span>
+                <strong className="block break-words text-base tabular-nums">{value}</strong>
+              </div>
+            ))}
+          </div>
+          <p className={data.worker && late ? "font-semibold text-semantic-down" : "text-ink-secondary"}>
+            {!data.worker ? "Penjadwal nonaktif" : late ? "Periksa penjadwal" : "Penjadwal aktif"}
+            {data.worker &&
+              worker &&
+              " · Terakhir " + dateWIB(worker.completed_at) + " · " + worker.created_count + " terbit"}
+            {" · "}Untuk akun dengan penagihan aktif, mulai 7 hari sebelum habis (6 hari untuk periode
+            mingguan). Tanpa debit otomatis.
+          </p>
+          {data.reviews.map((r) => (
+            <form
+              key={r.id}
+              className="space-y-2 rounded-control bg-semantic-warnBg p-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                run.mutate({ action: "review", snapId: r.id, note: new FormData(e.currentTarget).get("note") });
+              }}
+            >
+              <p className="break-all">
+                Pembayaran di luar siklus · {invoiceNumber(r.number)} · {formatIDR(Number(r.amount))} ·{" "}
+                {r.provider_ref}
+              </p>
+              <p>
+                Periksa dana dan selesaikan secara manual. Pencatatan ini tidak mengubah masa aktif atau
+                mengembalikan dana.
+              </p>
+              <input
+                aria-label="Catatan penyelesaian"
+                name="note"
+                required
+                minLength={5}
+                maxLength={240}
+                placeholder="Catatan penyelesaian"
+                className={input}
+              />
+              <button disabled={run.isPending} className={button}>
+                Catat penyelesaian
+              </button>
+            </form>
+          ))}
+          {data.revenue.length > 0 && (
+            <details>
+              <summary className="cursor-pointer font-bold text-accent-violet">
+                Pendapatan langganan per bulan
+              </summary>
+              {data.revenue.map((r) => (
+                <div key={r.month} className="mt-2 tabular-nums">
+                  <strong>
+                    {r.month} · {r.invoices} tagihan lunas · {formatIDR(Number(r.total))}
+                  </strong>
+                  <p>
+                    Midtrans {formatIDR(Number(r.snap))} · Manual{" "}
+                    {formatIDR(Number(r.total) - Number(r.snap) - Number(r.sandbox))} · Simulasi{" "}
+                    {formatIDR(Number(r.sandbox))}
+                  </p>
+                </div>
+              ))}
+            </details>
+          )}
+          <details>
+            <summary className="cursor-pointer font-bold text-accent-violet">
+              Harga harian & voucher ·{" "}
+              {data.pricing.settings.daily ? formatIDR(data.pricing.settings.daily) + "/hari" : "Nonaktif"} ·{" "}
+              {data.mode ? "Snap " + data.mode : "Manual"}
+            </summary>
+            <form
+              key={data.pricing.revision}
+              className="mt-3 space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const f = new FormData(e.currentTarget);
+                const vouchers = String(f.get("codes"))
+                  .trim()
+                  .split(/\n/)
+                  .filter(Boolean)
+                  .map((line) => {
+                    const [code, ...rest] = line.trim().toUpperCase().split(/\s+/);
+                    return { code, percent: Number(rest.join(" ")) };
+                  });
+                run.mutate({
+                  action: "pricing",
+                  revision: data.pricing.revision,
+                  settings: {
+                    daily: Number(f.get("daily")),
+                    min: Number(f.get("min")),
+                    max: Number(f.get("max")),
+                    monthly: Number(f.get("monthly")),
+                    quarterly: Number(f.get("quarterly")),
+                    annual: Number(f.get("annual")),
+                    vouchers,
+                  },
+                });
+              }}
+            >
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {(
+                  [
+                    ["daily", "Harga per hari (Rp)", 0, 2000000],
+                    ["min", "Minimal hari", 1, 365],
+                    ["max", "Maksimal hari", 1, 365],
+                    ["monthly", "Diskon 30 hari (%)", 0, 99],
+                    ["quarterly", "Diskon 90 hari (%)", 0, 99],
+                    ["annual", "Diskon 365 hari (%)", 0, 99],
+                  ] as const
+                ).map(([name, title, min, max]) => (
+                  <label key={name}>
+                    {title}
+                    <input
+                      type="number"
+                      name={name}
+                      min={min}
+                      max={max}
+                      required
+                      className={input}
+                      defaultValue={data.pricing.settings[name]}
+                    />
+                  </label>
+                ))}
+              </div>
+              <label className="block">
+                Voucher (satu kode dan persen per baris)
+                <textarea
+                  className={input + " min-h-20 py-2"}
+                  name="codes"
+                  placeholder="HEMAT 15"
+                  defaultValue={data.pricing.settings.vouchers.map((v) => v.code + " " + v.percent).join("\n")}
+                />
+              </label>
+              <p>
+                Harga 0 menonaktifkan tarif umum. Voucher berlaku berulang sampai dihapus. Diskon terbesar
+                dipakai. Tagihan terbit tetap memakai harga lama.
+              </p>
+              <button disabled={run.isPending} className={primary}>
+                Simpan tarif harian
+              </button>
+            </form>
+          </details>
+          {!!data.pending && (
+            <details>
+              <summary className="cursor-pointer font-bold text-accent-violet">
+                Lihat tagihan terbuka ({data.pending})
+              </summary>
+              <div className="mt-2 max-h-60 overflow-auto">
+                {data.open.map((i) => {
+                  const tenant = byId.get(i.license_id);
+                  return (
+                    <button
+                      key={i.number}
+                      type="button"
+                      disabled={!tenant}
+                      onClick={() => tenant && onOpen(tenant)}
+                      className="flex min-h-11 w-full flex-wrap items-center justify-between gap-1 border-t border-pastel-lilac py-2 text-left tabular-nums"
+                    >
+                      <strong>
+                        {invoiceNumber(i.number)} · {tenant?.username} · {formatIDR(Number(i.amount))}
+                      </strong>
+                      <span className={Date.parse(i.due_at) <= Date.now() ? "text-semantic-down" : ""}>
+                        {dateWIB(i.due_at)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </details>
+          )}
+        </>
+      )}
+      {run.isSuccess && (
+        <p role="status">
+          {run.data.created === undefined
+            ? "Perubahan tersimpan."
+            : run.data.created + " tagihan baru diterbitkan."}
+        </p>
+      )}
+      {(error || run.error) && (
+        <p role="alert" className="text-semantic-down">
+          {(error || run.error)?.message}
+        </p>
+      )}
+    </section>
+  );
 }
 
-export function BillingDialog({row, close}: {row: Tenant; close: () => void}) {
+export function BillingDialog({ row, close }: { row: Tenant; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [copy, setCopy] = useState("");
   useEffect(() => {
@@ -84,86 +291,272 @@ export function BillingDialog({row, close}: {row: Tenant; close: () => void}) {
     el.showModal();
     return () => el.close();
   }, []);
-  const {data, error, isLoading} = useQuery({queryKey: ["superadmin-billing", row.id],
-    queryFn: () => apiFetch<Details>(endpoint + "?id=" + row.id), refetchOnWindowFocus: false, gcTime: 0});
+  const { data, error, isLoading } = useQuery({
+    queryKey: ["superadmin-billing", row.id],
+    queryFn: () => apiFetch<Details>(endpoint + "?id=" + row.id),
+    refetchOnWindowFocus: false,
+    gcTime: 0,
+  });
   const mutation = useBillingAction();
-  const bill = data?.invoices.find(i => i.status === "open");
+  const bill = data?.invoices.find((i) => i.status === "open");
   const submit = (action: string, extra = {}) => {
     setCopy("");
-    mutation.mutate({id: row.id, version: data?.version, invoiceId: bill?.id, action, ...extra});
+    mutation.mutate({ id: row.id, version: data?.version, invoiceId: bill?.id, action, ...extra });
   };
   const busy = mutation.isPending;
-  return <dialog ref={dialog} aria-labelledby="bill-title" onCancel={e => { e.preventDefault(); if (!busy) close(); }}
-    className="m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto overscroll-contain rounded-card bg-white text-xs text-ink-primary shadow-bento backdrop:bg-ink-primary/40">
-    <div className="sticky top-0 z-10 border-b border-pastel-lilac bg-white px-5 py-3">
-      <div className="flex items-center justify-between gap-2">
-        <h2 id="bill-title" className="break-all text-sm font-bold">Tagihan · {row.username}</h2>
-        <button type="button" disabled={busy} aria-label="Tutup tagihan" onClick={close} className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-pastel-lilac">
-          <X size={18} strokeWidth={1.75}/>
-        </button>
-      </div>
-      {isLoading && <p>Memuat…</p>}
-      {(error || mutation.error) && <p role="alert" className="font-bold text-semantic-down">{(error || mutation.error)?.message}</p>}
-      {mutation.isSuccess && <p role="status">Perubahan tersimpan.</p>}
-    </div>
-    {data && <fieldset disabled={busy} className="min-w-0 space-y-4 p-5 tabular-nums" key={data.version + bill?.id}>
-      <p>{data.plan_name || "Langganan"} · {data.expires_at ? "Akhir lisensi " + dateWIB(data.expires_at) : "Lifetime"}</p>
-      {bill ? <>
-        <div className="space-y-1 rounded-control bg-pastel-lilac/60 p-3">
-          <strong>{invoiceNumber(bill.number)} · {bill.plan_name || "Langganan"} · {bill.days} hari</strong>
-          <p className="text-xl font-bold">{formatIDR(bill.amount)}</p>
-          <p>Jatuh tempo {dateWIB(bill.due_at)}</p>
-          <button className={button} type="button" onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(`Halo ${row.username}, tagihan LumaPOS ${invoiceNumber(bill.number)} senilai ${formatIDR(bill.amount)} untuk ${bill.days} hari jatuh tempo ${dateWIB(bill.due_at)}. Silakan hubungi kami untuk perpanjangan.`);
-              setCopy("Tersalin.");
-            } catch { setCopy("Gagal menyalin."); }
-          }}>Salin pengingat</button> <span role="status">{copy}</span>
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby="bill-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) close();
+      }}
+      className="m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto overscroll-contain rounded-card bg-white text-xs text-ink-primary shadow-bento backdrop:bg-ink-primary/40"
+    >
+      <div className="sticky top-0 z-10 border-b border-pastel-lilac bg-white px-5 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 id="bill-title" className="break-all text-sm font-bold">
+            Tagihan · {row.username}
+          </h2>
+          <button
+            type="button"
+            disabled={busy}
+            aria-label="Tutup tagihan"
+            onClick={close}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-pastel-lilac"
+          >
+            <X size={18} strokeWidth={1.75} />
+          </button>
         </div>
-        <form className="space-y-3" onSubmit={e => {
-          e.preventDefault();
-          const f = new FormData(e.currentTarget);
-          submit("pay", {amount: Number(f.get("amount")), reference: f.get("reference"), verified: f.has("verified")});
-        }}>
-          <label className="block">Nominal diterima (Rp)<input required name="amount" className={input} type="number" min="1" step="1"/></label>
-          <label className="block">Referensi transaksi unik<input required name="reference" className={input} minLength={3} maxLength={80} autoComplete="off"/></label>
-          <label className="flex items-center gap-2"><input required type="checkbox" name="verified"/>Saya sudah memeriksa bukti dan dana masuk.</label>
-          <button className={primary}>Konfirmasi lunas & perpanjang {bill.days} hari</button>
-        </form>
-        <details>
-          <summary className="cursor-pointer font-bold text-semantic-down">Batalkan tagihan</summary>
-          <form className="mt-3 space-y-3" onSubmit={e => {
-            e.preventDefault();
-            submit("void", {reason: new FormData(e.currentTarget).get("reason")});
-          }}>
-            <label>Alasan pembatalan<input required name="reason" minLength={3} maxLength={240} className={input}/></label>
-            <button className={button}>Batalkan dan jeda penagihan</button>
-          </form>
-        </details>
-      </> : data.status !== "active" || !data.expires_at ? <p>Penagihan tersedia untuk lisensi berjangka yang tidak ditangguhkan.</p> :
-        <form className="space-y-3" onSubmit={e => {
-          e.preventDefault();
-          const f = new FormData(e.currentTarget);
-          submit("configure", {amount: Number(f.get("amount")), days: Number(f.get("days")), enabled: f.has("enabled")});
-        }}>
-          <label className="block">Harga per periode (Rp)<input required name="amount" type="number" min="1" max="999999999999" step="1" className={input} defaultValue={data.billing_amount ?? ""}/></label>
-          <label className="block">Periode (hari)<input required name="days" type="number" min="7" max="3650" step="1" className={input} defaultValue={data.billing_days ?? 30}/></label>
-          <label className="flex items-center gap-2"><input type="checkbox" name="enabled" defaultChecked={data.billing_enabled}/>Aktifkan tagihan berulang</label>
-          <p>Lisensi diperpanjang setelah dana dikonfirmasi. Sisa masa aktif tetap dihitung.</p>
-          <div className="flex flex-wrap gap-2"><button className={primary}>Simpan pengaturan</button>
-            {data.billing_enabled && <button type="button" className={button} onClick={() => {
-              if (confirm(`Terbitkan ${formatIDR(Number(data.billing_amount))} untuk ${data.billing_days} hari sesuai pengaturan tersimpan?`)) submit("issue");
-            }}>Terbitkan sekarang</button>}
-          </div>
-        </form>}
-      {data.invoices.some(i => i.status !== "open") && <div className="space-y-2">
-        <h3 className="font-bold">Riwayat terbaru</h3>
-        {data.invoices.filter(i => i.status !== "open").map(i => <div key={i.id} className="break-words border-t border-pastel-lilac pt-2">
-          <strong>{invoiceNumber(i.number)} · {formatIDR(i.amount)} · {i.status === "paid" ? "Lunas" : "Batal"}</strong>
-          <p>{dateWIB(i.closed_at!)} · {i.payment_ref || i.void_reason}</p>
-          {i.renewed_until && <p>Perpanjangan hingga {dateWIB(i.renewed_until)}</p>}
-        </div>)}
-      </div>}
-    </fieldset>}
-  </dialog>;
+        {isLoading && <p>Memuat…</p>}
+        {(error || mutation.error) && (
+          <p role="alert" className="font-bold text-semantic-down">
+            {(error || mutation.error)?.message}
+          </p>
+        )}
+        {mutation.isSuccess && <p role="status">Perubahan tersimpan.</p>}
+      </div>
+      {data && (
+        <fieldset disabled={busy} className="min-w-0 space-y-4 p-5 tabular-nums" key={data.version + bill?.id}>
+          <p>
+            {data.plan_name || "Langganan"} ·{" "}
+            {data.expires_at ? "Akhir lisensi " + dateWIB(data.expires_at) : "Lifetime"}
+          </p>
+          <details>
+            <summary className="cursor-pointer font-bold text-accent-violet">
+              Harga harian khusus ·{" "}
+              {data.daily_override === null
+                ? "Ikut tarif umum"
+                : data.daily_override === 0
+                  ? "Nonaktif"
+                  : formatIDR(data.daily_override)}
+            </summary>
+            <form
+              className="mt-2 space-y-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const daily = new FormData(e.currentTarget).get("daily");
+                submit("override", { daily: daily === "" ? null : Number(daily) });
+              }}
+            >
+              <label>
+                Harga khusus per hari (Rp)
+                <input
+                  type="number"
+                  className={input}
+                  name="daily"
+                  min="0"
+                  max="2000000"
+                  defaultValue={data.daily_override ?? ""}
+                />
+              </label>
+              <p>Kosongkan untuk tarif umum. Isi 0 untuk menonaktifkan pilihan harian.</p>
+              <button className={button}>Simpan harga khusus</button>
+            </form>
+          </details>
+          {bill ? (
+            <>
+              <div className="space-y-1 rounded-control bg-pastel-lilac/60 p-3">
+                <strong>
+                  {invoiceNumber(bill.number)} · {bill.plan_name || "Langganan"} · {bill.days} hari
+                </strong>
+                <p className="text-xl font-bold">{formatIDR(bill.amount)}</p>
+                <p>Jatuh tempo {dateWIB(bill.due_at)}</p>
+                <button
+                  className={button}
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(
+                        `Halo ${row.username}, tagihan LumaPOS ${invoiceNumber(bill.number)} senilai ${formatIDR(bill.amount)} untuk ${bill.days} hari jatuh tempo ${dateWIB(bill.due_at)}. Silakan hubungi kami untuk perpanjangan.`,
+                      );
+                      setCopy("Tersalin.");
+                    } catch {
+                      setCopy("Gagal menyalin.");
+                    }
+                  }}
+                >
+                  Salin pengingat
+                </button>{" "}
+                <span role="status">{copy}</span>
+              </div>
+              {bill.pricing_snapshot && (
+                <p>
+                  {formatIDR(bill.pricing_snapshot.daily)}/hari · Diskon {bill.pricing_snapshot.percent}%{" "}
+                  {bill.pricing_snapshot.code}
+                </p>
+              )}
+              {bill.snap_id ? (
+                <button
+                  type="button"
+                  className={button}
+                  onClick={() => submit("sync", { snapId: bill.snap_id })}
+                >
+                  Periksa pembayaran Midtrans
+                </button>
+              ) : (
+                <>
+                  <form
+                    className="space-y-3"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const f = new FormData(e.currentTarget);
+                      submit("pay", {
+                        amount: Number(f.get("amount")),
+                        reference: f.get("reference"),
+                        verified: f.has("verified"),
+                      });
+                    }}
+                  >
+                    <label className="block">
+                      Nominal diterima (Rp)
+                      <input required name="amount" className={input} type="number" min="1" step="1" />
+                    </label>
+                    <label className="block">
+                      Referensi transaksi unik
+                      <input
+                        required
+                        name="reference"
+                        className={input}
+                        minLength={3}
+                        maxLength={80}
+                        autoComplete="off"
+                      />
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input required type="checkbox" name="verified" />
+                      Saya sudah memeriksa bukti dan dana masuk.
+                    </label>
+                    <button className={primary}>Konfirmasi lunas & perpanjang {bill.days} hari</button>
+                  </form>
+                  <details>
+                    <summary className="cursor-pointer font-bold text-semantic-down">Batalkan tagihan</summary>
+                    <form
+                      className="mt-3 space-y-3"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        submit("void", { reason: new FormData(e.currentTarget).get("reason") });
+                      }}
+                    >
+                      <label>
+                        Alasan pembatalan
+                        <input required name="reason" minLength={3} maxLength={240} className={input} />
+                      </label>
+                      <button className={button}>Batalkan dan jeda penagihan</button>
+                    </form>
+                  </details>
+                </>
+              )}
+            </>
+          ) : data.status !== "active" || !data.expires_at ? (
+            <p>Penagihan tersedia untuk lisensi berjangka yang tidak ditangguhkan.</p>
+          ) : (
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const f = new FormData(e.currentTarget);
+                submit("configure", {
+                  amount: Number(f.get("amount")),
+                  days: Number(f.get("days")),
+                  enabled: f.has("enabled"),
+                });
+              }}
+            >
+              <label className="block">
+                Harga per periode (Rp)
+                <input
+                  required
+                  name="amount"
+                  type="number"
+                  min="1"
+                  max="999999999999"
+                  step="1"
+                  className={input}
+                  defaultValue={data.billing_amount ?? ""}
+                />
+              </label>
+              <label className="block">
+                Periode (hari)
+                <input
+                  required
+                  name="days"
+                  type="number"
+                  min="7"
+                  max="3650"
+                  step="1"
+                  className={input}
+                  defaultValue={data.billing_days ?? 30}
+                />
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" name="enabled" defaultChecked={data.billing_enabled} />
+                Aktifkan tagihan berulang
+              </label>
+              <p>Lisensi diperpanjang setelah dana dikonfirmasi. Sisa masa aktif tetap dihitung.</p>
+              <div className="flex flex-wrap gap-2">
+                <button className={primary}>Simpan pengaturan</button>
+                {data.billing_enabled && (
+                  <button
+                    type="button"
+                    className={button}
+                    onClick={() => {
+                      if (
+                        confirm(
+                          `Terbitkan ${formatIDR(Number(data.billing_amount))} untuk ${data.billing_days} hari sesuai pengaturan tersimpan?`,
+                        )
+                      )
+                        submit("issue");
+                    }}
+                  >
+                    Terbitkan sekarang
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+          {data.invoices.some((i) => i.status !== "open") && (
+            <div className="space-y-2">
+              <h3 className="font-bold">Riwayat terbaru</h3>
+              {data.invoices
+                .filter((i) => i.status !== "open")
+                .map((i) => (
+                  <div key={i.id} className="break-words border-t border-pastel-lilac pt-2">
+                    <strong>
+                      {invoiceNumber(i.number)} · {formatIDR(i.amount)} ·{" "}
+                      {i.status === "paid" ? "Lunas" : "Batal"}
+                    </strong>
+                    <p>
+                      {dateWIB(i.closed_at!)} · {i.payment_ref || i.void_reason}
+                    </p>
+                    {i.renewed_until && <p>Perpanjangan hingga {dateWIB(i.renewed_until)}</p>}
+                  </div>
+                ))}
+            </div>
+          )}
+        </fieldset>
+      )}
+    </dialog>
+  );
 }

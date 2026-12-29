@@ -1,3 +1,4 @@
+import {snapConfig,syncSnap} from "@/lib/platform/snap";
 import { NextResponse } from "next/server";
 import { dbQuery } from "@/lib/db/pool";
 import { checkTenantAccessByBusinessId } from "@/lib/auth/platformAdmin";
@@ -7,6 +8,13 @@ import { readJson, isUuid } from "@/lib/api/routeHelpers";
 export async function POST(request: Request) {
   const body = await readJson(request);
   const invalid = () => NextResponse.json({ ok: false }, { status: 403 });
+  if(body && typeof body.order_id==="string" && body.order_id.startsWith("LP-")){
+    const id=body.order_id.slice(3);
+    const cfg=snapConfig();
+    if(!cfg||!isUuid(id)||!signed(body,cfg))return invalid();
+    try{ await syncSnap(id);return NextResponse.json({ok:true}); }
+    catch{return NextResponse.json({ok:false},{status:503});}
+  }
   if (!body || !isUuid(body.order_id)) return invalid();
   const config = gateway({
     businessId: process.env.MIDTRANS_BUSINESS_ID ?? "",

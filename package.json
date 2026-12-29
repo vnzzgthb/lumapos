@@ -11,6 +11,7 @@
     "test:register": "node scripts/test-load.mjs --register",
     "test:qris": "node scripts/test-load.mjs --qris",
     "test:commerce": "node scripts/test-load.mjs --commerce",
+    "test:renewal": "node scripts/test-load.mjs --renewal",
     "test:billing": "node scripts/test-load.mjs --billing",
     "test:release": "bash scripts/test-release.sh",
     "test:security": "node scripts/test-load.mjs --security",
