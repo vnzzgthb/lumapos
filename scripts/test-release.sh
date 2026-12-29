@@ -19,7 +19,7 @@ npm test
 for suite in update backup restore readiness; do
   python3 "scripts/test-$suite.py"
 done
-for suite in integration security stress register qris commerce billing load; do
+for suite in integration security stress register qris commerce billing renewal load; do
   npm run "test:$suite"
 done
 echo "Seluruh pemeriksaan lokal lulus. Verifikasi lingkungan produksi tetap diperlukan."

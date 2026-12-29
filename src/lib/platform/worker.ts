@@ -1,3 +1,4 @@
+import { refreshPending } from "./snap";
 import { platformQuery } from "@/lib/db/pool";
 
 const runtime = globalThis as typeof globalThis & { billingTimer?: NodeJS.Timeout };
@@ -11,8 +12,11 @@ export function startBillingWorker() {
     try {
       if (!process.env.PLATFORM_DATABASE_URL) throw new Error();
       await platformQuery("SELECT public.issue_platform_invoices('worker')");
+      await refreshPending();
     } catch {
-      console.error("Penagihan otomatis gagal. Periksa koneksi platform dan migrasi 27. Dicoba lagi dalam satu jam.");
+      console.error(
+        "Penagihan otomatis gagal. Periksa koneksi platform dan migrasi 28. Dicoba lagi dalam satu jam.",
+      );
     } finally {
       running = false;
     }

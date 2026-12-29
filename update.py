@@ -37,6 +37,7 @@ MIGRATIONS = (
     ("25-qris-mdr.sql", "9d7dd0bdc0132539452fce348b5bf917fb3c80c9472df0c6cf7ae7ce0ef76583"),
     ("26-register-controls.sql", "bdffc440effeb61132421ef15bed1f47670bc2bf6f2319a7f3021a055199c87c"),
     ("27-saas-billing.sql", "72c94756a7d83c0fc523437452464805be275a5e499774fb3bb6e30721921d6c"),
+    ("28-flexible-billing.sql", "72c4e30f7dcf428e9de200adf5288f27c7d05708b4059bcce5c724f6f3c63224"),
 )
 LOCAL = 'http://127.0.0.1:3200'
 

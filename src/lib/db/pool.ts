@@ -104,7 +104,7 @@ export async function authQuery<T extends QueryResultRow = QueryResultRow>(
     : pool.query<T>(text, params);
 }
 
-// For verified platform administrators and the internal billing worker only.
+// For verified platform administrators, scoped owner renewals and internal billing reconciliation.
 function platformPool(): Pool {
   const connectionString = runtimeUrl("PLATFORM_DATABASE_URL", "lumapos_platform");
   if (!connectionString) {

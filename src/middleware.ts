@@ -105,6 +105,12 @@ export async function middleware(request: NextRequest) {
     }
   }
 
+  if(session?.renewalOnly && !["/renew","/api/renew","/api/auth/logout","/api/health","/api/notifications/midtrans"].includes(pathname)){
+    if(isApiRoute)return NextResponse.json({error:"Silakan perpanjang langganan."},{status:403});
+    if(isProtected||isLoginRoute||isOnboarding||pathname==="/")return NextResponse.redirect(new URL("/renew",request.url));
+  }
+  if(pathname==="/renew"&&!session)return clearAuthCookies(NextResponse.redirect(new URL("/login",request.url)));
+
   // Root localhost:3200 selalu ke /login bila belum login atau sesi idle/lama
   if (pathname === "/") {
     const dest = request.nextUrl.clone();

@@ -21,16 +21,13 @@ export interface SessionPayload {
   isPlatformAdmin?: boolean;
   mustChangePassword?: boolean;
   expiresAtMs?: number;
+  renewalOnly?: boolean;
 }
 
 function getSecretKey(): Uint8Array {
   const secret = process.env.AUTH_SECRET?.trim();
-  const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
   if (!secret || secret.length < 32) {
-    if (process.env.NODE_ENV === "production" && !demoMode) {
-      throw new Error("AUTH_SECRET wajib diisi minimal 32 karakter pada mode produksi.");
-    }
-    return new TextEncoder().encode("dev_fallback_secret_change_in_production_32chars");
+    throw new Error("AUTH_SECRET wajib diisi minimal 32 karakter, termasuk saat pratinjau.");
   }
   return new TextEncoder().encode(secret);
 }
@@ -70,6 +67,7 @@ export async function verifySessionToken(token: string): Promise<SessionPayload 
       return null;
     }
     return {
+      renewalOnly: payload.renewalOnly === true,
       expiresAtMs: payload.exp * 1000,
       userId: String(payload.userId),
       email: String(payload.email),
@@ -86,7 +84,7 @@ export async function verifySessionToken(token: string): Promise<SessionPayload 
   }
 }
 
-export async function getServerSession(): Promise<SessionPayload | null> {
+export async function getServerSession(allowRenewal = false): Promise<SessionPayload | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!token) return null;
@@ -98,5 +96,6 @@ export async function getServerSession(): Promise<SessionPayload | null> {
     return null;
   }
 
-  return verifySessionToken(token);
+  const session=await verifySessionToken(token);
+  return session?.renewalOnly && !allowRenewal ? null : session;
 }

@@ -57,7 +57,7 @@ def check(root, backups, live, web, db):
     controls = sql(DB, (root/'db/admin/release-review.sql').read_text())
     need(re.fullmatch(r'[tf](?:\|[tf]){3}', controls), 'Hasil pemeriksaan akses dan tagihan tidak lengkap.')
     rls, grants, recent, billing = controls.split('|')
-    report(rls == 't', 'Periksa RLS pada 18 tabel inti dan platform.')
+    report(rls == 't', 'Periksa RLS pada 20 tabel inti dan platform.')
     report(grants == 't', 'Periksa hak akses identitas, transaksi, audit dan penagihan.')
     report(billing == 't', 'Cocokkan tagihan terbuka dengan paket, harga dan masa lisensi.')
     worker = live.get('LUMAPOS_BILLING_WORKER', 'false')

@@ -117,13 +117,14 @@ export async function POST(request: Request) {
       const adminUser = String(ds.identifier ?? "").trim().toLowerCase();
       const adminPassword = String(ds.secret ?? "");
       const customValidated = ds.passwordVerified === true;
-      const defaultPass = process.env.DEMO_ADMIN_PASSWORD || "Admin123!";
+      const demoPassword = process.env.DEMO_ADMIN_PASSWORD;
+      const demoVerified = demoPassword ? adminPassword === demoPassword : customValidated && !!adminPassword;
       const validAdminId =
         adminUser === "admin" ||
         adminUser === "owner" ||
         adminUser === "admin@lumapos.id" ||
         adminUser === "owner@lumapos.id";
-      if (!validAdminId || (!customValidated && adminPassword !== defaultPass)) {
+      if (!validAdminId || !demoVerified) {
         return NextResponse.json(
           { error: "Username atau Password Admin Utama salah." },
           { status: 401 }
@@ -293,17 +294,15 @@ export async function POST(request: Request) {
         );
       }
 
-      if (acc.wl_expires_at && new Date(acc.wl_expires_at).getTime() < Date.now()) {
-        return NextResponse.json(
-          { error: "Masa aktif akun Anda telah berakhir. Hubungi Admin untuk perpanjangan." },
-          { status: 403 }
-        );
+      const renewalOnly = !!(acc.wl_expires_at && new Date(acc.wl_expires_at).getTime() <= Date.now());
+      if(renewalOnly && (!acc.business_id || acc.role!=="owner" || acc.must_change_password || !acc.has_password)){
+        return NextResponse.json({error:"Langganan berakhir. Hubungi pemilik usaha atau admin."},{status:403});
       }
 
       // Cek lisensi & status suspend/expired usaha (penting untuk co_owner_finance yang tidak ada di whitelist)
       if (acc.business_id && !isPlatformAdminEmail(acc.email)) {
         const tenantAccess = await checkTenantAccessByBusinessId(acc.business_id);
-        if (!tenantAccess.ok) {
+        if (!tenantAccess.ok && !(renewalOnly && tenantAccess.reason==="expired")) {
           return NextResponse.json(
             {
               error:
@@ -387,10 +386,11 @@ export async function POST(request: Request) {
         outletId: acc.outlet_id ?? null,
         sessionId,
         isPlatformAdmin: isPlatformAdminEmail(acc.email),
+        renewalOnly,
         mustChangePassword: acc.must_change_password,
       });
 
-      const destination = acc.must_change_password
+      const destination = renewalOnly ? "/renew" : acc.must_change_password
         ? "/change-password"
         : !acc.business_id
         ? "/onboarding"

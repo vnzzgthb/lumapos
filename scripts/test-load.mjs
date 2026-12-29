@@ -21,11 +21,12 @@ const integration=process.argv[2]==="--integration";
 const security=process.argv[2]==="--security";
 const stress=process.argv[2]==="--stress";
 const clerkCount=stress ? 20 : 16;
+const renewal=process.argv[2]==="--renewal";
 const billing=process.argv[2]==="--billing";
 const qris=process.argv[2]==="--qris";
 const commerce=process.argv[2]==="--commerce";
 const register=process.argv[2]==="--register";
-assert.equal(process.argv.length,integration || security || stress || register || commerce || billing || qris ? 3 : 2,"Uji lokal tidak menerima alamat target.");
+assert.equal(process.argv.length,integration || security || stress || register || commerce || billing || renewal || qris ? 3 : 2,"Uji lokal tidak menerima alamat target.");
 assert.notEqual(process.getuid?.(),0,"Jalankan sebagai pengguna biasa pada mesin uji.");
 assert.match(cli("initdb",["--version"]),/PostgreSQL\) 16\./);
 if(stress) for(const tool of ["pg_dump","pg_restore"]) assert.match(cli(tool,["--version"]),/PostgreSQL\) 16\./);
@@ -94,6 +95,15 @@ async function start() {
     cfg.TEST_STATUS_FILE=join(dir,"test-status");
     writeFileSync(cfg.TEST_STATUS_FILE,"pending");
     cfg.NODE_OPTIONS+=" --require ./scripts/mock-qris.cjs";
+  }
+  if(renewal){
+    cfg.BILLING_MIDTRANS_MODE="sandbox";
+    cfg.BILLING_MIDTRANS_MERCHANT_ID=secret();
+    cfg.BILLING_MIDTRANS_SERVER_KEY="SB-"+secret();
+    cfg.BILLING_PUBLIC_URL="https://example.invalid";
+    cfg.TEST_STATUS_FILE=join(dir,"test-snap");
+    writeFileSync(cfg.TEST_STATUS_FILE,"pending");
+    cfg.NODE_OPTIONS+=" --require ./scripts/mock-snap.cjs";
   }
   if(billing) {
     cfg.LUMAPOS_BILLING_WORKER="true";
@@ -380,7 +390,11 @@ async function registerTest() {
 
 try {
   await start();
-  if(security) {
+  if(renewal){
+    await seed();
+    const {testRenewal}=await import("./test-renewal.mjs");
+    await testRenewal({base,db,cfg,request,owners,clerks});
+  } else if(security) {
     await seed();
     const {testSecurity}=await import("./test-security.mjs");
     await testSecurity({base,db,request,branches,clerks,until});
