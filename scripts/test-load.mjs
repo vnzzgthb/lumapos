@@ -92,6 +92,7 @@ async function start() {
     cfg.MIDTRANS_OUTLET_ID=randomUUID();
     cfg.MIDTRANS_MERCHANT_ID=secret();
     cfg.MIDTRANS_SERVER_KEY="SB-"+secret();
+    if(!process.env.LUMAPOS_TEST_LEGACY_KEYS) cfg.MIDTRANS_SIGNATURE_SECRET_KEY=secret();
     cfg.TEST_STATUS_FILE=join(dir,"test-status");
     writeFileSync(cfg.TEST_STATUS_FILE,"pending");
     cfg.NODE_OPTIONS+=" --require ./scripts/mock-qris.cjs";
@@ -100,6 +101,7 @@ async function start() {
     cfg.BILLING_MIDTRANS_MODE="sandbox";
     cfg.BILLING_MIDTRANS_MERCHANT_ID=secret();
     cfg.BILLING_MIDTRANS_SERVER_KEY="SB-"+secret();
+    if(!process.env.LUMAPOS_TEST_LEGACY_KEYS) cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY=secret();
     cfg.BILLING_PUBLIC_URL="https://example.invalid";
     cfg.LUMAPOS_BILLING_WORKER="true";
     cfg.BILLING_RESEND_KEY=secret();

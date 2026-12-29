@@ -16,9 +16,18 @@ Pemilik usaha mendaftar di **/signup** melalui **Daftar usaha baru** di halaman 
 | BILLING_MIDTRANS_MODE | sandbox untuk uji, production untuk produksi |
 | BILLING_MIDTRANS_MERCHANT_ID | Merchant ID untuk lingkungan terkait |
 | BILLING_MIDTRANS_SERVER_KEY | Server Key untuk lingkungan terkait |
+| BILLING_MIDTRANS_SIGNATURE_SECRET_KEY | Signature Secret Key untuk verifikasi callback langganan |
 | BILLING_RESEND_KEY | Kunci pengiriman Resend |
 | BILLING_EMAIL_FROM | Alamat pengirim terverifikasi |
 | LUMAPOS_BILLING_WORKER | true |
+
+## Kunci Midtrans sejak Tahap 23.2.1
+
+Di **Settings → Access Keys → General Credentials → Payment**, salin Merchant ID, Server Key dengan izin Core API Write dan Signature Secret Key dari lingkungan yang sama. Lihat [panduan Access Keys](https://docs.midtrans.com/docs/access-keys). Simpan semuanya di server. Aplikasi memakai Server Key saat membuat QRIS dan memeriksa status. Callback diverifikasi dengan Signature Secret Key. Jika nilai itu sudah diatur, tanda tangan dengan kunci lain akan ditolak. Untuk merchant lama yang kedua nilainya masih sama, variabel tanda tangan yang belum diisi tetap memakai Server Key. Gunakan kunci tanda tangan tersendiri saat membuat Server Key baru.
+
+Untuk langganan saja, lengkapi bagian 07 dan 08 di [template](../.env.example). Bagian 09 berlaku terpisah untuk pembayaran di kasir. Jika memakai integrasi kasir, isi `MIDTRANS_SIGNATURE_SECRET_KEY` sesuai merchant kasir. Jangan kirim kunci atau tangkapan layar berisi kunci ke pihak lain.
+
+Gunakan [prosedur pembaruan VPS](UPDATE.md#konfigurasi-sejak-tahap-2321) untuk menerapkan perubahan. Jika callback mengembalikan HTTP 403, periksa lingkungan, pasangan merchant dan Signature Secret Key. Jangan membayar ulang. Periksa hasil notifikasi di Midtrans dan status transaksi di Super Admin.
 
 ## Membuka pendaftaran
 

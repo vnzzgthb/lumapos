@@ -62,7 +62,7 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.notEqual(second.order, first.order);
   const event = { order_id: second.order, status_code: "200", gross_amount: "27200.00" };
   event.signature_key = createHash("sha512")
-    .update(second.order + "20027200.00" + cfg.BILLING_MIDTRANS_SERVER_KEY)
+    .update(second.order + "20027200.00" + (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY))
     .digest("hex");
   const notify = (n = 200) => request("/api/notifications/midtrans", "", event, null, n);
   for (const invalid of ["wrong", "nonqr", "other"]) {

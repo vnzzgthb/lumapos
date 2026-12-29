@@ -11,7 +11,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-from scripts import lumapos_10b as ops
+from scripts import env_config, lumapos_10b as ops
 from scripts.lumapos_10b import DB, WEB, SITE, Halt, need, run, inspect, identity, volume, status, sql, TOTALS
 
 ROOT = Path(__file__).resolve().parent
@@ -124,6 +124,7 @@ def check_config(info, image):
         names = [v['source'] for v in cfg['services'][service]['volumes']
                  if v['target']==dest and v['type']=='volume']
         need(len(names)==1 and cfg['volumes'][names[0]]['name']==volume(old,dest), 'Volume berubah.')
+    return env
 
 
 def plan(container):
@@ -187,10 +188,12 @@ def verify(info, expected):
 
 
 def activate(info, tag, expected):
-    check_config(info,tag)
+    expected_env=check_config(info,tag)
     need(image_id(tag)==expected, 'Tag image berubah.')
     compose(info,tag,'up','-d','--no-deps','--no-build','--pull','never','--force-recreate',WEB,timeout=240)
     verify(info,expected)
+    need(not env_config.changed_payments(expected_env,identity(inspect(WEB))),
+         'Pengaturan pembayaran web tidak sesuai .env.local.')
 
 
 def clean_legacy(downloads=Path('/home')):
@@ -319,29 +322,43 @@ def deploy(mode):
     need(current[0]==14,'Diperlukan skema 14 yang sudah diverifikasi.')
     pending=plan(DB)
     tag='lumapos-main:'+rev
+    target=live
     adopting=active.resolve()!=ROOT
     if adopting:
         need(active.parent.parent.resolve()==LEGACY.resolve() and active.name=='app',
              'Lokasi web lama tidak dikenali.')
         ops.verify()
     elif mode!='rollback':
-        check_config(info,web['Config']['Image'])
+        target=check_config(info,web['Config']['Image'])
         verify(info,web['Image'])
+    changed=env_config.changed_payments(target,live)
+    if changed:
+        print('Pengaturan belum aktif:', ', '.join(changed))
+    missing=[]
+    if mode in ('check','update'):
+        _,missing=env_config.supplement(CONFIG.read_bytes())
+        if missing:
+            print('Opsi template yang belum tercantum:', ', '.join(missing))
+        for issue in env_config.payment_report(target):
+            print('PERIKSA.',issue)
     print('Git main',rev[:10], '· migrasi baru',len(pending))
     if mode=='check':
         print('Pemeriksaan selesai. Belum pindah ke main.' if adopting else 'Pemeriksaan selesai.')
         return
     synced=not adopting and web['Config']['Image']==tag and image_id(tag)==web['Image'] and not pending
-    if mode in ('verify','ready','cleanup') or (synced and mode=='update'):
+    template_only=synced and mode=='update' and not changed and bool(missing)
+    if mode in ('verify','ready','cleanup') or (synced and mode=='update' and not changed and not missing):
         need(synced,'Web belum sesuai main. Jalankan bash update.sh.')
         print('Web aktif sesuai GitHub main',rev[:10])
         if mode=='ready':
+            need(not changed, 'Konfigurasi pembayaran belum diterapkan. Jalankan bash update.sh.')
             from scripts import readiness
             readiness.check(ROOT, BACKUPS, live, web, db)
         if mode=='cleanup':
             clean_legacy()
         return
-    need(current==(14,0,0),'Selesaikan shift dan pengajuan terlebih dahulu.')
+    if not template_only:
+        need(current==(14,0,0),'Selesaikan shift dan pengajuan terlebih dahulu.')
     need(sys.stdin.isatty(),'Gunakan terminal interaktif.')
     need(not BACKUPS.is_symlink(), 'Periksa lokasi cadangan.')
     BACKUPS.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -355,24 +372,38 @@ def deploy(mode):
         tag=previous['tag']
         need(image_id(tag)==previous['old'],'Image rollback berbeda.')
     need(shutil.disk_usage(BACKUPS).free>1024**3,'Ruang cadangan kurang dari 1 GiB.')
-    print('Pastikan sinkronisasi offline selesai, kasir dan penulis lain berhenti, auto-heal dijeda.')
-    print('Web berhenti sementara untuk backup dan penggantian. Database tidak dibuat ulang.')
+    if template_only:
+        print('Hanya mencadangkan .env.local dan menambah komentar. Web tetap berjalan.')
+    else:
+        print('Pastikan sinkronisasi offline selesai, kasir dan penulis lain berhenti, auto-heal dijeda.')
+        print('Web berhenti sementara untuk backup dan penggantian. Database tidak dibuat ulang.')
     phrase='KEMBALI' if mode=='rollback' else 'UPDATE'
     need(input('Ketik '+phrase+' untuk lanjut: ').strip()==phrase,'Dibatalkan. Web tetap aktif.')
     folder=Path(tempfile.mkdtemp(prefix=time.strftime('main-%Y%m%d-%H%M%S-'),dir=BACKUPS))
     print('Cadangan privat:',folder,flush=True)
     original=CONFIG.read_bytes()
-    (folder/'.env.local').write_bytes(original)
-    if adopting:
-        write_atomic(CONFIG,private_config(original.decode(),live).encode())
+    write_atomic(folder/'.env.local',original)
+    prepared=private_config(original.decode(),live).encode() if adopting else original
+    if mode=='update':
+        prepared,added=env_config.supplement(prepared)
+        if added:
+            print('Menambahkan',len(added),'baris opsi nonaktif. Nilai baru tidak diisi otomatis.')
+    need(CONFIG.read_bytes()==original,'Konfigurasi berubah. Ulangi pemeriksaan.')
+    if prepared!=original:
+        write_atomic(CONFIG,prepared)
     try:
-        check_config(info,tag)
+        effective=check_config(info,tag)
+        if not adopting and mode=='update':
+            need(effective==target, 'Konfigurasi web berubah saat update. Periksa .env.local.')
     except BaseException:
-        if adopting:
+        if prepared!=original and CONFIG.read_bytes()==prepared:
             write_atomic(CONFIG,original)
         raise
+    if template_only:
+        print('Template dilengkapi. Tidak ada perubahan pada layanan.')
+        return
     before=CONFIG.read_bytes()
-    if mode=='update':
+    if mode=='update' and not synced:
         # A management-only transition can reuse the verified live application image.
         safe_paths=('docs/','scripts/','README.md','update.py','update.sh','.gitignore','.dockerignore','docker-compose.yml')
         if adopting and all(p.startswith(safe_paths[:2]) or p in safe_paths[2:]
@@ -414,7 +445,8 @@ def deploy(mode):
             elif inspect(WEB)['Id']==web['Id'] and not inspect(WEB)['State']['Running']:
                 run('docker','start',web['Id'])
         raise
-    write_atomic(fallback,json.dumps(state).encode())
+    if not synced or mode=='rollback':
+        write_atomic(fallback,json.dumps(state).encode())
     print('Web sebelumnya dipulihkan.' if mode=='rollback' else 'Selesai. Web dari main '+rev[:10])
     if adopting:
         print('Kredensial aktif tersimpan di .env.local privat. Uji aplikasi sebelum membuka kasir.')

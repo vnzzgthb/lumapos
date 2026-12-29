@@ -6,7 +6,7 @@ import { isUuid } from "@/lib/api/routeHelpers";
 import { writeOutlet } from "@/lib/api/outletScope";
 import type { AuthedSession } from "@/lib/api/routeHelpers";
 
-type Config = { key: string; merchant: string; base: string };
+type Config = { key: string; signatureKey: string; merchant: string; base: string };
 type Scope = { businessId: string; outletId: string; userId: string };
 type RequestRow = {
   id: string;
@@ -46,14 +46,16 @@ export function gateway(scope: Scope): Config | null {
   return {
     merchant: env.MIDTRANS_MERCHANT_ID,
     key: env.MIDTRANS_SERVER_KEY,
+    signatureKey: env.MIDTRANS_SIGNATURE_SECRET_KEY?.trim() || env.MIDTRANS_SERVER_KEY,
     base: production ? "https://api.midtrans.com" : "https://api.sandbox.midtrans.com",
   };
 }
 
-export function signed(body: Record<string, unknown>, config: Config) {
+// Only legacy merchants without a configured signature secret use the original server key.
+export function signed(body: Record<string, unknown>, config: Pick<Config, "signatureKey">) {
   if (typeof body.signature_key !== "string" || !/^[0-9a-f]{128}$/i.test(body.signature_key)) return false;
   const calculated = createHash("sha512")
-    .update(`${body.order_id}${body.status_code}${body.gross_amount}${config.key}`)
+    .update(`${body.order_id}${body.status_code}${body.gross_amount}${config.signatureKey}`)
     .digest();
   return timingSafeEqual(calculated, Buffer.from(body.signature_key, "hex"));
 }

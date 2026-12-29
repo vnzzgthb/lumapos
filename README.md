@@ -115,6 +115,8 @@ Bila clone gagal, berhenti sebelum menjalankan perintah selanjutnya. Di Windows,
 
 ## 3. Isi konfigurasi privat
 
+**Sudah memakai LumaPOS di VPS?** Pertahankan `.env.local` lama. Sejak Tahap 23.2.1, [skrip update](docs/UPDATE.md#konfigurasi-sejak-tahap-2321) mencadangkan konfigurasi dan menambah opsi yang hilang sebagai komentar. Untuk langganan QRIS dan OTP lihat bagian 07 dan 08 pada [template](.env.example). Bagian 09 khusus Midtrans kasir.
+
 Edit `.env.local`, ganti nilai pada baris yang sudah ada dan hindari duplikat. Contoh berikut untuk **A, B dan D**. Gunakan pengelola sandi untuk membuat enam nilai acak yang berbeda (lima untuk C/E, karena sandi administrator database tetap terpisah). Untuk URI database, gunakan sandi heksadesimal agar aman ditulis langsung di URL. `openssl rand -hex 32` dapat menghasilkan satu nilai per pemanggilan. Gunakan sandi `GANTI_APP` yang sama di dua URL aplikasi.
 
 ```dotenv

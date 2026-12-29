@@ -23,6 +23,7 @@ export function snapConfig() {
   return {
     mode,
     key,
+    signatureKey: process.env.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY?.trim() || key,
     merchant,
     site: site.replace(/\/$/, ""),
     base: "https://api." + domain,

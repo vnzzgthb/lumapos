@@ -7,7 +7,7 @@ import tarfile
 import time
 import zlib
 
-from scripts import daily_backup as daily
+from scripts import daily_backup as daily, env_config
 from scripts.lumapos_10b import DB, Halt, need, sql
 
 
@@ -35,6 +35,8 @@ def check(root, backups, live, web, db):
             failed.append(message)
             print('PERIKSA.', message)
 
+    for issue in env_config.payment_report(live):
+        report(False, issue)
     key = live.get('AUTH_SECRET', '').strip()
     password = live.get('PLATFORM_ADMIN_PASSWORD', '')
     report(len(key) >= 32 and not key.lower().startswith(('ganti', 'dev_fallback')) and
@@ -57,7 +59,7 @@ def check(root, backups, live, web, db):
     controls = sql(DB, (root/'db/admin/release-review.sql').read_text())
     need(re.fullmatch(r'[tf](?:\|[tf]){3}', controls), 'Hasil pemeriksaan akses dan tagihan tidak lengkap.')
     rls, grants, recent, billing = controls.split('|')
-    report(rls == 't', 'Periksa RLS pada 20 tabel inti dan platform.')
+    report(rls == 't', 'Periksa RLS pada 23 tabel inti dan platform.')
     report(grants == 't', 'Periksa hak akses identitas, transaksi, audit dan penagihan.')
     report(billing == 't', 'Cocokkan tagihan terbuka dengan paket, harga dan masa lisensi.')
     worker = live.get('LUMAPOS_BILLING_WORKER', 'false')

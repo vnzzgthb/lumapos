@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -73,6 +74,7 @@ class MainUpdate(unittest.TestCase):
     def check(self,*args):
         if self.fault=='config':
             raise u.Halt('Simulated mismatch')
+        return self.live
 
     def activate(self,info,tag,expected):
         self.calls.append('restore' if 'fallback' in tag else 'activate')
@@ -118,6 +120,61 @@ class MainUpdate(unittest.TestCase):
         self.assertEqual(self.calls,[])
         self.assertEqual(self.env.read_bytes(),self.old)
 
+    def current_release(self):
+        self.info = ('lumapos', self.repo, ['docker-compose.yml'], self.web, self.pg)
+        tag = 'lumapos-main:' + 'a'*40
+        self.web['Config'] = {'Image':tag}
+        self.tags[tag] = self.web['Image']
+
+    def test_template_only_no_service_restart(self):
+        self.current_release()
+        with patch.object(u,'verify'), patch.object(u,'status',return_value=(14,1,0)):
+            u.deploy('check')
+            self.assertEqual(self.env.read_bytes(),self.old)
+            u.deploy('update')
+            self.assertTrue(self.env.read_bytes().startswith(self.old))
+            self.assertIn('# BILLING_MIDTRANS_SIGNATURE_SECRET_KEY=',self.env.read_text())
+            first=self.env.read_bytes()
+            u.deploy('update')
+            self.assertEqual(first,self.env.read_bytes())
+        self.assertFalse(self.calls)
+        self.assertEqual(len(list(u.BACKUPS.glob('main-*/.env.local'))),1)
+
+    def test_settings_only_keep_restore_and_rollback(self):
+        self.current_release()
+        original = self.old + (b"LUMAPOS_RESTORE_SUFFIX=_restore_fake\nLUMAPOS_RESTORE_EXTERNAL=true\n"
+                               b"BILLING_MIDTRANS_SIGNATURE_SECRET_KEY='test-callback-only'\n")
+        self.env.write_bytes(original)
+        fallback=u.BACKUPS/'rollback-main.json'
+        fallback.parent.mkdir()
+        fallback.write_bytes(b'prior release')
+        target={**self.live,'BILLING_MIDTRANS_SIGNATURE_SECRET_KEY':'test-callback-only'}
+        with patch.object(u,'verify'), patch.object(u,'check_config',return_value=target):
+            u.deploy('check')
+            self.assertEqual(self.env.read_bytes(),original)
+            self.assertFalse(self.calls)
+            u.deploy('update')
+            self.assertEqual(self.calls,['stop','backup','activate'])
+            self.assertEqual(fallback.read_bytes(),b'prior release')
+            self.assertEqual(next(u.BACKUPS.glob('main-*/.env.local')).read_bytes(),original)
+            self.assertTrue(self.env.read_bytes().startswith(original))
+            self.assertEqual(self.env.read_text().count('BILLING_MIDTRANS_SIGNATURE_SECRET_KEY='),1)
+            self.assertIn('# BILLING_RESEND_KEY=',self.env.read_text())
+            self.assertNotIn('test-callback-only',self.output.getvalue())
+            self.live.update(target)
+            self.calls.clear()
+            u.deploy('update')
+            self.assertFalse(self.calls)
+
+    def test_failed_preflight_restores_bytes(self):
+        self.current_release()
+        target={**self.live,'LUMAPOS_BILLING_WORKER':'true'}
+        with patch.object(u,'verify'), patch.object(u,'check_config',side_effect=[target,u.Halt('hold')]):
+            with self.assertRaises(u.Halt):
+                u.deploy('update')
+        self.assertEqual(self.env.read_bytes(),self.old)
+        self.assertFalse(self.calls)
+
     def test_rls_guard(self):
         u.validate_web(self.live,self.db)
         for key,value in [('LUMAPOS_REQUIRE_RLS','false'),('PLATFORM_ADMIN_PASSWORD','test-db-only'),
@@ -134,6 +191,56 @@ class MainUpdate(unittest.TestCase):
         self.assertEqual(self.calls,[])
         self.assertEqual(self.env.read_bytes(),self.old)
 
+
+
+class Environment(unittest.TestCase):
+    def test_template_covers_application_and_compose(self):
+        keys = [key for _,key in u.env_config.template_keys()]
+        self.assertEqual(len(keys),len(set(keys)))
+        built_in={'NODE_ENV','NEXT_PHASE','NEXT_RUNTIME','NEXT_OUTPUT_STANDALONE','COMPOSE_PROJECT_NAME'}
+        sources=[u.ROOT/'next.config.ts',*list((u.ROOT/'src').rglob('*.ts')), *list((u.ROOT/'src').rglob('*.tsx'))]
+        required=set(u.CONNECTIONS)
+        for path in sources:
+            code=path.read_text()
+            required.update(re.findall(r"""\benv(?:\.|\[['"])([A-Z][A-Z0-9_]*)""",code))
+        for path in u.ROOT.glob('docker-compose*.yml'):
+            required.update(re.findall(r'\$\{([A-Z_][A-Z0-9_]*)',path.read_text()))
+        self.assertEqual(required - built_in - set(keys),set())
+        template=u.env_config.TEMPLATE.read_bytes()
+        self.assertEqual(u.env_config.supplement(template),(template,[]))
+        self.assertIn(b'LUMAPOS_REQUIRE_RLS=true',template)
+        self.assertNotRegex(template,rb'(?m)^(?:BILLING_|MIDTRANS_|LUMAPOS_RESTORE_|LUMAPOS_BILLING_)')
+
+    def test_append_only_idempotent_and_no_values(self):
+        original=(b"export DATABASE_URL='a=b#c'\r\n  # GEMINI_API_KEY=\r\n"
+                  b"AUTH_SECRET='private'\r\nEXTRA=user-value\r\nLUMAPOS_RESTORE_EXTERNAL=true")
+        new,added=u.env_config.supplement(original)
+        self.assertTrue(new.startswith(original))
+        for name in ('DATABASE_URL','GEMINI_API_KEY','AUTH_SECRET','LUMAPOS_RESTORE_EXTERNAL'):
+            self.assertNotIn(name,added)
+        self.assertTrue(all(not line or line.startswith(b'#') for line in new[len(original):].splitlines()))
+        self.assertNotIn(b'GANTI_',new)
+        self.assertEqual(u.env_config.supplement(new),(new,[]))
+
+    def test_payment_validation_no_leaks(self):
+        env={'BILLING_MIDTRANS_MODE':'sandbox','BILLING_MIDTRANS_MERCHANT_ID':'fixture',
+             'BILLING_MIDTRANS_SERVER_KEY':'SB-fake-key','BILLING_MIDTRANS_SIGNATURE_SECRET_KEY':'test-signature',
+             'NEXT_PUBLIC_SITE_URL':'https://test.invalid','BILLING_PUBLIC_URL':'https://test.invalid',
+             'BILLING_EMAIL_FROM':'Uji <mail@test.invalid>','BILLING_RESEND_KEY':'test-mail-key',
+             'LUMAPOS_BILLING_WORKER':'true'}
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            report=u.env_config.payment_report
+            self.assertEqual(report({}),[])
+            self.assertEqual(report(env),[])
+            self.assertTrue(report({**env,'BILLING_MIDTRANS_MODE':'production'}))
+            self.assertTrue(report({**env,'BILLING_PUBLIC_URL':'http://test.invalid'}))
+            self.assertTrue(report({**env,'BILLING_RESEND_KEY':''}))
+            self.assertTrue(report({**env,'BILLING_EMAIL_FROM':'bad-address'}))
+            self.assertTrue(report({'MIDTRANS_MODE':'production'}))
+            self.assertEqual(report({**env,'BILLING_MIDTRANS_SIGNATURE_SECRET_KEY':''}),[])
+        self.assertIn('Mode lama',output.getvalue())
+        for secret in env.values():
+            self.assertNotIn(secret,output.getvalue())
 
 
 class ArchiveCheck(unittest.TestCase):
