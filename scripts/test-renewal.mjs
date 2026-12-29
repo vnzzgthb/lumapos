@@ -92,8 +92,12 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   const payment = { order_id: snap.order, status_code: "200", gross_amount: "3000.00" };
   const webhook = "/api/notifications/midtrans";
   await request(webhook, "", payment, null, 403);
+  if (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY) {
+    payment.signature_key = createHash("sha512").update(payment.order_id + "2003000.00" + cfg.BILLING_MIDTRANS_SERVER_KEY).digest("hex");
+    await request(webhook, "", payment, null, 403);
+  }
   payment.signature_key = createHash("sha512")
-    .update(payment.order_id + "2003000.00" + cfg.BILLING_MIDTRANS_SERVER_KEY)
+    .update(payment.order_id + "2003000.00" + (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY))
     .digest("hex");
   for (const invalid of ["wrong", "other"]) {
     status(invalid);
@@ -160,7 +164,7 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   const changed = await mine();
   const event = { order_id: late.order, status_code: "200", gross_amount: "21000.00" };
   event.signature_key = createHash("sha512")
-    .update(event.order_id + "20021000.00" + cfg.BILLING_MIDTRANS_SERVER_KEY)
+    .update(event.order_id + "20021000.00" + (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY))
     .digest("hex");
   status("settlement");
   await request(webhook, "", event);

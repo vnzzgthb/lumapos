@@ -158,8 +158,12 @@ export async function testCommerce({ base, db, cfg, request, id, clerks, branche
   const notification = "/api/notifications/midtrans";
   const body = { order_id: first.id, status_code: "200", gross_amount: price.toFixed(2) };
   await request(notification, "", body, null, 403);
+  if (cfg.MIDTRANS_SIGNATURE_SECRET_KEY) {
+    body.signature_key = createHash("sha512").update(first.id + "200" + body.gross_amount + cfg.MIDTRANS_SERVER_KEY).digest("hex");
+    await request(notification, "", body, null, 403);
+  }
   body.signature_key = createHash("sha512")
-    .update(first.id + "200" + body.gross_amount + cfg.MIDTRANS_SERVER_KEY)
+    .update(first.id + "200" + body.gross_amount + (cfg.MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.MIDTRANS_SERVER_KEY))
     .digest("hex");
   writeFileSync(cfg.TEST_STATUS_FILE, "mismatch");
   assert.equal((await gateway({})).payment.state, "review");
