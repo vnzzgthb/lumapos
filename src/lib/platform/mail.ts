@@ -13,7 +13,85 @@ export function registrationReady() {
   );
 }
 
-export async function sendMail(to: string, subject: string, text: string, key: string) {
+type Message = {
+  subject: string;
+  preview: string;
+  title: string;
+  intro: string;
+  label: string;
+  value: string;
+  note: string;
+  action?: { text: string; path: "/login?owner=1" | "/renew" };
+};
+
+function escapeHtml(s: string) {
+  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+function renderMail(message: Message) {
+  const config = snapConfig();
+  if (!config) throw Error("Email unavailable");
+  const { preview, title, intro, label, value, note, action } = message;
+  const sandbox = config.mode === "sandbox";
+  const url = action ? config.site + action.path : "";
+  const text = [
+    sandbox ? "LumaPOS · Simulasi Sandbox" : "LumaPOS",
+    title,
+    intro,
+    label + "\n" + value,
+    action && action.text + "\n" + url,
+    note,
+    "Email ini dikirim otomatis oleh LumaPOS.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const html = `<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;background:#F4E7F8;font:16px/1.55 Arial,sans-serif;color:#1F1D36">
+<div style="display:none;max-height:0;overflow:hidden">${escapeHtml(preview)}</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;background:#FFFFFF;border-top:5px solid #7C5CBF;border-radius:16px">
+<tr><td align="left" style="padding:28px 24px">
+<div style="font-size:22px;font-weight:bold"><img src="${config.site}/icon-192.png" width="38" height="38" style="vertical-align:middle;margin-right:9px" alt="">LumaPOS</div>
+${sandbox ? '<p style="color:#7C5CBF;font-size:13px">Simulasi Sandbox · Tanpa pembayaran riil</p>' : ""}
+<h1 style="margin:24px 0 10px;font-size:24px;line-height:1.25">${escapeHtml(title)}</h1>
+<p style="margin:0 0 20px">${escapeHtml(intro)}</p>
+<div style="padding:18px 8px;background:#F4E7F8;text-align:center;border-radius:12px">
+<div style="color:#1F1D36;font-size:14px;font-weight:bold">${escapeHtml(label)}</div>
+<div style="margin-top:6px;font-weight:bold;${action ? "font-size:18px" : "font-size:32px;letter-spacing:5px;font-variant-numeric:tabular-nums"}">${escapeHtml(value)}</div>
+</div>
+${
+  action
+    ? `<p style="margin:22px 0;text-align:center"><a href="${url}" style="display:inline-block;background:#7C5CBF;color:#FFFFFF;text-decoration:none;padding:13px 22px;border-radius:10px;font-weight:bold">${escapeHtml(action.text)}</a></p>
+<p style="font-size:13px">Jika tombol tidak berfungsi, buka tautan berikut di browser Anda.<br><a href="${url}" style="color:#7C5CBF;word-break:break-all">${url}</a></p>`
+    : ""
+}
+<p style="margin:20px 0 0;font-size:14px">${escapeHtml(note)}</p>
+</td></tr></table>
+<p style="font-size:12px;color:#1F1D36">Email ini dikirim otomatis oleh LumaPOS.</p>
+</td></tr></table></body></html>`;
+  return { subject: message.subject, text, html };
+}
+
+export function sendOtp(to: string, otp: string, key: string) {
+  return sendMail(
+    to,
+    {
+      subject: "Kode verifikasi LumaPOS",
+      preview: "Verifikasi alamat email untuk melanjutkan pendaftaran usaha Anda.",
+      title: "Verifikasi email Anda",
+      intro:
+        "Masukkan kode berikut di halaman pendaftaran LumaPOS. Kode berlaku selama 10 menit dan hanya dapat digunakan satu kali.",
+      label: "Kode verifikasi",
+      value: otp,
+      note: "Tim LumaPOS tidak pernah meminta kode ini. Jangan bagikan kepada siapa pun. Jika Anda tidak mendaftar, abaikan email ini.",
+    },
+    key,
+  );
+}
+
+async function sendMail(to: string, message: Message, key: string) {
+  const content = renderMail(message);
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     redirect: "error",
@@ -24,7 +102,7 @@ export async function sendMail(to: string, subject: string, text: string, key: s
       "Content-Type": "application/json",
       "Idempotency-Key": key,
     },
-    body: JSON.stringify({ from: process.env.BILLING_EMAIL_FROM?.trim(), to: [to], subject, text }),
+    body: JSON.stringify({ from: process.env.BILLING_EMAIL_FROM?.trim(), to: [to], ...content }),
   });
   if (!response.ok || !(await response.json()).id) throw Error("Email unavailable");
 }
@@ -60,10 +138,24 @@ export async function sendQueued() {
     try {
       await sendMail(
         job.email,
-        active ? "Akun LumaPOS sudah aktif" : "Pengingat langganan LumaPOS",
-        active
-          ? `Pembayaran Anda berhasil. Masuk dengan email ini dan kata sandi Anda melalui Admin Utama di ${config.site}/login?owner=1`
-          : `Masa aktif Anda berakhir pada ${dateWIB(job.due_at)}. Masuk sebagai Admin Utama dan pilih Perpanjang langganan di ${config.site}/renew`,
+        {
+          subject: active ? "Akun LumaPOS sudah aktif" : "Pengingat langganan LumaPOS",
+          preview: active
+            ? "Pembayaran terverifikasi. Anda sudah bisa mengelola toko."
+            : "Periksa masa aktif dan pilih paket berikutnya.",
+          title: active ? "Selamat datang di LumaPOS" : "Masa aktif segera berakhir",
+          intro: active
+            ? "Pembayaran Anda berhasil dan akun sudah aktif. Masuk sebagai Admin Utama dengan alamat email ini dan kata sandi yang Anda buat saat mendaftar."
+            : "Agar akses ke toko tetap aktif, masuk sebagai Admin Utama dan pilih paket perpanjangan. Sisa masa aktif Anda tetap dihitung.",
+          label: "Aktif hingga",
+          value: dateWIB(job.due_at),
+          action: active
+            ? { text: "Masuk ke LumaPOS", path: "/login?owner=1" }
+            : { text: "Perpanjang langganan", path: "/renew" },
+          note: active
+            ? "Setelah masuk, lengkapi profil toko dan tambahkan produk pertama Anda. Jaga kerahasiaan kata sandi dan kode verifikasi."
+            : "Jika Anda baru saja membayar, periksa status pembayaran sebelum membuat tagihan baru.",
+        },
         job.id,
       );
       await platformQuery("UPDATE public.platform_mail SET sent_at=now() WHERE id=$1", [job.id]);

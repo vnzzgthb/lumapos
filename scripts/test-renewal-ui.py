@@ -28,13 +28,16 @@ with sync_playwright() as pw:
         assert admin.get_by_label("Harga per hari").input_value() == "2000"
         assert admin.get_by_label("Voucher (satu").input_value() == "HEMAT 20"
         owner = page_for("owner", "/renew", 360)
-        owner.get_by_role("button", name="Bayar via Midtrans").wait_for()
-        owner.get_by_role("button", name="Ubah durasi").click()
+        owner.get_by_role("button", name="Bayar dengan QRIS").wait_for()
+        owner.get_by_role("button", name="Ubah paket").click()
+        assert owner.get_by_role("spinbutton").count() == 0
+        assert "Midtrans" not in owner.content() and "/hari" not in owner.content()
         owner.get_by_role("button", name="30 hari", exact=True).click()
         owner.get_by_text("Total Rp 81.000", exact=False).wait_for()
         owner.get_by_label("Voucher (opsional)").fill("hemat")
         owner.get_by_role("button", name="Terapkan").click()
         owner.get_by_text("Total Rp 72.000", exact=False).wait_for()
+        owner.get_by_text("Hemat Rp 9.000", exact=False).wait_for()
         assert owner.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors, errors
         print("OK Tarif admin dan kalkulator voucher pada lebar 360 px")

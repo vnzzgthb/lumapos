@@ -321,7 +321,6 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
                   revision: data.pricing.revision,
                   settings: {
                     daily: Number(f.get("daily")),
-                    custom: f.has("custom"),
                     packages: Object.fromEntries(
                       durations.flatMap((n) => {
                         const value = f.get("package" + n);
@@ -400,14 +399,7 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
                 >
                   Isi contoh paket dan tarif Rp2.000/hari
                 </button>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    name="custom"
-                    defaultChecked={data.pricing.settings.custom !== false}
-                  />{" "}
-                  Izinkan durasi bebas
-                </label>
+                <p>Pelanggan hanya dapat memilih paket aktif. Untuk durasi khusus, buat tagihan dari akun Superadmin.</p>
                 <p>
                   Tarif khusus pelanggan menggantikan harga paket. Tagihan lama tetap sama. Simpan untuk
                   menerapkan ke tagihan baru.
@@ -571,7 +563,7 @@ export function BillingDialog({ row, close }: { row: Tenant; close: () => void }
                   defaultValue={data.daily_override ?? ""}
                 />
               </label>
-              <p>Kosongkan untuk tarif umum. Isi 0 untuk menonaktifkan pilihan harian.</p>
+              <p>Kosongkan untuk tarif umum. Isi 0 untuk menonaktifkan pilihan paket.</p>
               <button className={button}>Simpan harga khusus</button>
             </form>
           </details>

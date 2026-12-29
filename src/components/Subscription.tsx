@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, MailCheck, QrCode, ReceiptText } from "lucide-react";
-import { durations, price, type Rates } from "@/lib/platform/pricing";
+import Decimal from "decimal.js";
+import type { Plan } from "@/lib/platform/pricing";
 import { formatIDR } from "@/lib/utils";
 import { dateWIB, invoiceNumber } from "@/lib/platform/billing";
 import Image from "next/image";
@@ -68,23 +69,29 @@ export function InstallApp() {
   );
 }
 
-type Tariff = Omit<Rates, "vouchers">;
+export function PlanSummary({ plan, amount }: { plan: Plan; amount: number }) {
+  return (
+    <p>
+      Paket {plan.days} hari
+      {amount < plan.amount && ` · Hemat ${formatIDR(new Decimal(plan.amount).minus(amount).toNumber())}`}
+    </p>
+  );
+}
+
 export function Plans({
-  rates,
+  plans,
   days,
   onChange,
 }: {
-  rates: Tariff;
+  plans: Plan[];
   days: number;
   onChange: (days: number) => void;
 }) {
   return (
     <fieldset className="min-w-0 space-y-3 tabular-nums">
-      <legend className="mb-1 font-bold">Pilih masa aktif</legend>
+      <legend className="mb-1 font-bold">Pilih paket</legend>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {durations.map((n) => {
-          const quote = price(rates, n);
-          if (!quote) return null;
+        {plans.map(({ days: n, amount }) => {
           const active = n === days;
           return (
             <button
@@ -106,28 +113,13 @@ export function Plans({
                 {active && <Check size={16} strokeWidth={1.75} aria-hidden />}
               </span>
               <strong className="mt-1 block text-base tracking-tight" id={"cost-" + n}>
-                {formatIDR(quote.amount)}
+                {formatIDR(amount)}
               </strong>
             </button>
           );
         })}
       </div>
-      {rates.custom !== false && (
-        <label className="flex flex-wrap items-center justify-between gap-2 font-medium">
-          Durasi bebas ({rates.min}–{rates.max} hari)
-          <input
-            type="number"
-            required
-            inputMode="numeric"
-            className="h-11 w-24 rounded-xl border border-pastel-lavender bg-white px-3 text-base"
-            min={rates.min}
-            max={rates.max}
-            value={days || ""}
-            onChange={(e) => onChange(Number(e.target.value))}
-          />
-        </label>
-      )}
-      {!price(rates, days) && <p role="alert">Durasi ini tidak tersedia. Pilih masa aktif lain.</p>}
+      {!plans.some((plan) => plan.days === days) && <p role="alert">Pilih paket yang tersedia.</p>}
     </fieldset>
   );
 }
@@ -157,7 +149,7 @@ export function SignupInfo() {
         <p className="flex gap-3">
           <QrCode className="shrink-0" strokeWidth={1.75} />
           <span>
-            <b>Bayar sekali via QRIS Midtrans</b>
+            <b>Bayar dengan QRIS</b>
             <br />
             Tanpa debit otomatis. Akses aktif setelah pembayaran terverifikasi.
           </span>
@@ -175,7 +167,7 @@ export function SignupInfo() {
           ],
           [
             "Privasi data",
-            "LumaPOS memakai nama, email, nomor WhatsApp dan data usaha untuk akun serta dukungan. Email dikirim melalui Resend dan pembayaran diproses melalui Midtrans. Hubungi pengelola untuk koreksi data.",
+            "LumaPOS memakai nama, email, nomor WhatsApp dan data usaha untuk akun serta dukungan. Penyedia email mengirim kode verifikasi dan pemberitahuan akun. Penyedia pembayaran memproses transaksi QRIS. Hubungi pengelola untuk koreksi data.",
           ],
           [
             "Ketentuan langganan",

@@ -4,7 +4,7 @@ export const durations = [7, 15, 30, 60, 90, 365] as const;
 export const suggested = [14000, 28000, 50000, 95000, 135000, 480000] as const;
 
 export type Rates = {
-  // Missing = legacy daily tariff. Zero disables the duration, including custom entry.
+  // Missing = legacy daily tariff. Zero disables a package.
   packages?: Record<string, number>;
   custom?: boolean;
   daily: number;
@@ -23,7 +23,7 @@ export function validRates(r: Rates) {
   return (
     !!r &&
     validMoney(r.daily) &&
-    (r.custom === undefined || typeof r.custom === "boolean") &&
+    (r.custom === undefined || r.custom === false) &&
     (r.packages === undefined ||
       (!!r.packages &&
         typeof r.packages === "object" &&
@@ -32,7 +32,7 @@ export function validRates(r: Rates) {
           ([k, v]) =>
             durations.some((n) => String(n) === k) && Number.isSafeInteger(v) && v >= 0 && v <= 730000000,
         ))) &&
-    (!r.daily || availableDays(r).length > 0) &&
+    (!r.daily || durations.some((days) => enabled(r, days))) &&
     Number.isInteger(r.min) &&
     Number.isInteger(r.max) &&
     r.min >= 1 &&
@@ -54,26 +54,28 @@ export function validRates(r: Rates) {
     new Set(r.vouchers.map((v) => v.code)).size === r.vouchers.length
   );
 }
-type PublicRates = Omit<Rates, "vouchers">;
-export function availableDays(r: PublicRates) {
-  return Array.from({ length: 365 }, (_, i) => i + 1).filter(
-    (n) =>
-      n >= r.min &&
-      n <= r.max &&
-      r.packages?.[n] !== 0 &&
-      (r.custom !== false || durations.some((d) => d === n)),
-  );
-}
-export function defaultDays(r?: PublicRates) {
-  if (!r) return 30;
-  const options = availableDays(r);
-  return options.includes(30) ? 30 : (options[0] ?? r.min);
+type Tariff = Omit<Rates, "vouchers">;
+export type Plan = { days: number; amount: number };
+
+// An older stored custom flag must never open arbitrary durations to customers.
+function enabled(r: Tariff, days: number) {
+  return days >= r.min && days <= r.max && r.packages?.[days] !== 0;
 }
 
-export function price(r: Omit<Rates, "vouchers">, days: number, promo = 0) {
-  if (!r.daily || !Number.isInteger(days) || days < r.min || days > r.max) return null;
+export function catalog(r: Tariff): Plan[] {
+  return durations.flatMap((days) => {
+    const quote = price(r, days);
+    return quote ? [{ days, amount: quote.amount }] : [];
+  });
+}
+
+export function defaultDays(plans?: Plan[]) {
+  return plans?.some((p) => p.days === 30) ? 30 : (plans?.[0]?.days ?? 30);
+}
+
+export function price(r: Tariff, days: number, promo = 0) {
+  if (!r.daily || !durations.some((n) => n === days) || !enabled(r, days)) return null;
   const fixed = r.packages?.[days];
-  if (fixed === 0 || (r.custom === false && !durations.some((d) => d === days))) return null;
   const tier = days >= 365 ? r.annual : days >= 90 ? r.quarterly : days >= 30 ? r.monthly : 0;
   const percent = fixed ? promo : Math.max(tier, promo);
   const gross = fixed ? new Decimal(fixed) : new Decimal(r.daily).times(days);

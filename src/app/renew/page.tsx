@@ -4,8 +4,8 @@ import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { CalendarDays, ReceiptText } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
-import { Plans, Brand, Receipt, type PaidBill } from "@/components/Subscription";
-import { price, defaultDays, type Rates } from "@/lib/platform/pricing";
+import { Plans, PlanSummary, Brand, Receipt, type PaidBill } from "@/components/Subscription";
+import { defaultDays, type Plan } from "@/lib/platform/pricing";
 import { dateWIB, invoiceNumber } from "@/lib/platform/billing";
 import { DAY } from "@/lib/platform/licenses";
 import { formatIDR } from "@/lib/utils";
@@ -22,7 +22,7 @@ type Bill = {
 };
 type Details = {
   version: string;
-  rates: Omit<Rates, "vouchers">;
+  plans: Plan[];
   expires: string | null;
   plan: string | null;
   bill: Bill | null;
@@ -38,7 +38,7 @@ const primary =
 const field = "mt-1 block h-12 w-full rounded-control border border-pastel-lavender bg-white px-3 text-base";
 const contact = (process.env.NEXT_PUBLIC_ADMIN_WHATSAPP ?? "").replace(/\D/g, "");
 const post = (body: object) =>
-  apiFetch<{ url?: string; state?: string; percent?: number }>(path, {
+  apiFetch<{ url?: string; state?: string; amount?: number }>(path, {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -66,14 +66,15 @@ export default function Renew() {
   }, [processing, refetch]);
   const [selected, choose] = useState<number | null>(null);
   const [code, setCode] = useState("");
-  const [promo, setPromo] = useState<{ percent: number; key: string } | null>(null);
+  const [promo, setPromo] = useState<{ amount: number; key: string } | null>(null);
   const [editing, edit] = useState(false);
   const [notice, setNotice] = useState("");
   const bill = data?.bill;
-  const rates = data?.rates;
-  const days = selected ?? defaultDays(rates);
+  const plans = data?.plans;
+  const days = selected ?? defaultDays(plans);
   const key = JSON.stringify([days, code, data?.version]);
-  const quote = rates ? price(rates, days, promo?.key === key ? promo.percent : 0) : null;
+  const plan = plans?.find((p) => p.days === days);
+  const quote = plan && promo?.key === key ? promo : plan;
   const active = data?.expires && Date.parse(data.expires) > Date.now();
   const action = useMutation({
     mutationFn: post,
@@ -83,7 +84,11 @@ export default function Renew() {
         return;
       }
       if (body.action === "quote") {
-        setPromo({ key, percent: result.percent ?? 0 });
+        if (result.amount === undefined) {
+          setNotice("Harga belum tersedia. Silakan coba kembali.");
+          return;
+        }
+        setPromo({ key, amount: result.amount });
         setNotice("Voucher berlaku. Diskon terbesar digunakan.");
         return;
       }
@@ -135,7 +140,7 @@ export default function Renew() {
       <h1 className="text-2xl font-bold">Perpanjang langganan</h1>
       {error && <p role="alert">{error.message}</p>}
       {!data && !error && <p>Memuat langganan…</p>}
-      {data && rates && (
+      {data && plans && (
         <>
           <div className="rounded-card bg-pastel-lilac p-4">
             <p className="font-bold">{data.plan || "Lisensi LumaPOS"}</p>
@@ -189,27 +194,27 @@ export default function Renew() {
                       className={primary}
                       onClick={() => send("snap", { amount: bill.amount })}
                     >
-                      Bayar via Midtrans QRIS
+                      Bayar dengan QRIS
                     </button>
                   )}
                   {!data.mode && <p>Pembayaran QRIS belum tersedia. Hubungi Admin LumaPOS.</p>}
-                  {rates.daily > 0 && (
+                  {plans.length > 0 && (
                     <button className={btn} disabled={busy} onClick={() => edit(!editing)}>
-                      {editing ? "Pertahankan tagihan" : "Ubah durasi"}
+                      {editing ? "Pertahankan tagihan" : "Ubah paket"}
                     </button>
                   )}
                 </>
               )}
             </section>
           )}
-          {data.expires && rates.daily > 0 && (!bill || (editing && !bill.processing)) && (
+          {data.expires && plans.length > 0 && (!bill || (editing && !bill.processing)) && (
             <fieldset className="bento-card min-w-0 space-y-4 p-5" disabled={busy}>
               <h2 className="flex items-center gap-2 font-bold">
                 <CalendarDays size={18} strokeWidth={1.75} />
                 Paket langganan
               </h2>
               <Plans
-                rates={rates}
+                plans={plans}
                 days={days}
                 onChange={(n) => {
                   choose(n);
@@ -241,9 +246,7 @@ export default function Renew() {
               </div>
               {quote ? (
                 <div className="space-y-1 border-t border-pastel-lilac pt-3">
-                  <p>
-                    Subtotal {formatIDR(quote.gross)} · Diskon {quote.percent}%
-                  </p>
+                  {plan && <PlanSummary plan={plan} amount={quote.amount} />}
                   <p className="text-2xl font-bold">Total {formatIDR(quote.amount)}</p>
                   <p>
                     Estimasi aktif hingga{" "}
@@ -251,7 +254,7 @@ export default function Renew() {
                   </p>
                 </div>
               ) : (
-                <p>Masukkan jumlah hari sesuai batas.</p>
+                <p>Pilih paket yang tersedia.</p>
               )}
               {bill && <p>Tagihan sebelumnya akan dibatalkan. Jangan ganti jika sudah transfer.</p>}
               <button
@@ -263,7 +266,7 @@ export default function Renew() {
               </button>
             </fieldset>
           )}
-          {data.expires && !bill && !rates.daily && <p>Hubungi admin untuk penerbitan tagihan.</p>}
+          {data.expires && !bill && !plans.length && <p>Hubungi admin untuk penerbitan tagihan.</p>}
           {action.error && (
             <p role="alert" className="text-semantic-down">
               {action.error.message}

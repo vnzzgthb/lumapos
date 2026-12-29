@@ -4,8 +4,8 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleCheck } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
-import { Brand, Plans, SignupInfo, Receipt, type PaidBill } from "@/components/Subscription";
-import { price, defaultDays, type Rates } from "@/lib/platform/pricing";
+import { Brand, Plans, PlanSummary, SignupInfo, Receipt, type PaidBill } from "@/components/Subscription";
+import { defaultDays, type Plan } from "@/lib/platform/pricing";
 import { formatIDR } from "@/lib/utils";
 import QrPayment from "@/components/QrPayment";
 
@@ -16,7 +16,7 @@ type View = {
   pending?: { email: string; retryAfter: number };
   closed?: boolean;
   mode: string;
-  rates?: Omit<Rates, "vouchers">;
+  plans?: Plan[];
   revision: number;
   order?: {
     receipt?: PaidBill;
@@ -34,7 +34,7 @@ const button =
 const minor = "min-h-11 px-2 font-bold text-accent-violet disabled:opacity-50";
 const path = "/api/signup";
 const post = (action: string, fields: object = {}) =>
-  apiFetch<{ percent: number }>(path, { method: "POST", body: JSON.stringify({ action, ...fields }) });
+  apiFetch<{ amount: number }>(path, { method: "POST", body: JSON.stringify({ action, ...fields }) });
 
 export default function Signup() {
   const client = useQueryClient();
@@ -56,7 +56,7 @@ export default function Signup() {
   const requested = v?.pending;
   const [days, setDays] = useState<number | null>(null);
   const [code, setCode] = useState("");
-  const [promo, setPromo] = useState<{ key: string; percent: number } | null>(null);
+  const [promo, setPromo] = useState<{ key: string; amount: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [retry, setRetry] = useState(0);
@@ -84,8 +84,8 @@ export default function Signup() {
     tick();
     return () => clearInterval(id);
   }, [requested, dataUpdatedAt]);
-  const rates = v?.rates;
-  const duration = days ?? defaultDays(rates);
+  const plans = v?.plans;
+  const duration = days ?? defaultDays(plans);
   function selectDays(n: number) {
     setDays(n);
     setPromo(null);
@@ -94,14 +94,15 @@ export default function Signup() {
   useEffect(() => {
     try {
       const saved = Number(sessionStorage.getItem("signup-duration"));
-      if (rates && saved && price(rates, saved)) setDays((old) => old ?? saved);
+      if (plans?.some((p) => p.days === saved)) setDays((old) => old ?? saved);
     } catch {
       /* storage unavailable */
     }
-  }, [rates]);
+  }, [plans]);
   const details = { days: duration, code, revision: v?.revision };
   const key = JSON.stringify(details);
-  const quote = rates ? price(rates, duration, promo?.key === key ? promo.percent : 0) : null;
+  const plan = plans?.find((p) => p.days === duration);
+  const quote = plan && promo?.key === key ? promo : plan;
   const done = order?.state === "paid" || v?.registered;
   const stage = done ? 3 : order ? 2 : v?.email ? 1 : 0;
   useEffect(() => {
@@ -138,7 +139,7 @@ export default function Signup() {
       }
       const res = await post(action, fields);
       if (action === "quote") {
-        setPromo({ key, percent: res.percent });
+        setPromo({ key, amount: res.amount });
       } else {
         if (action === "reset") {
           setAddress("");
@@ -189,7 +190,7 @@ export default function Signup() {
           </ol>
           {v?.mode === "sandbox" && (
             <p className="rounded-control bg-pastel-lilac p-3 font-semibold">
-              Mode uji Sandbox. Gunakan simulator Midtrans saja.
+              Mode uji Sandbox. Gunakan simulator QRIS tanpa uang asli.
             </p>
           )}
           {error && !v ? (
@@ -223,7 +224,7 @@ export default function Signup() {
                   {order.image ? (
                     <QrPayment image={order.image} until={order.until} />
                   ) : (
-                    <p>Menunggu kode dari Midtrans…</p>
+                    <p>Menyiapkan QRIS…</p>
                   )}
                   <p>Status diperbarui otomatis. Jika sudah membayar, jangan bayar lagi.</p>
                   <button className={button} disabled={busy} onClick={() => run("sync")}>
@@ -252,7 +253,7 @@ export default function Signup() {
               {requested ? (
                 <>
                   <p className="break-words">
-                    Masukkan 6 digit kode dari email {requested.email}. Kode berlaku 10 menit.
+                    Masukkan kode 6 digit yang dikirim ke <strong>{requested.email}</strong>.
                   </p>
                   <label className="block font-semibold">
                     Kode verifikasi
@@ -262,17 +263,21 @@ export default function Signup() {
                       autoComplete="one-time-code"
                       pattern="[0-9]{6}"
                       maxLength={6}
-                      className={input}
+                      className={input + " text-center text-xl font-semibold tracking-[0.35em] tabular-nums"}
+                      aria-describedby="otp-hint"
                       name="otp"
                     />
                   </label>
+                  <p id="otp-hint" className="text-sm text-ink-secondary">
+                    Kode berlaku 10 menit. Gunakan kode terbaru dan jangan bagikan kepada siapa pun.
+                  </p>
                 </>
               ) : (
                 <>
                   <p className="text-ink-secondary">
-                    Pilih durasi langganan. Semua paket mencakup kasir, stok, dan laporan.
+                    Semua paket mencakup kasir, stok, dan laporan.
                   </p>
-                  <Plans rates={rates!} days={duration} onChange={selectDays} />
+                  <Plans plans={plans!} days={duration} onChange={selectDays} />
                   {quote && (
                     <p
                       aria-live="polite"
@@ -318,7 +323,7 @@ export default function Signup() {
               {login}
             </form>
           ) : (
-            rates && (
+            plans && (
               <form
                 className="space-y-4"
                 onSubmit={(e) => {
@@ -371,7 +376,7 @@ export default function Signup() {
                     </label>
                   ))}
                   <div className="rounded-control bg-pastel-lilac/50 p-3 space-y-3">
-                    <Plans rates={rates} days={duration} onChange={selectDays} />
+                    <Plans plans={plans} days={duration} onChange={selectDays} />
                     <div className="flex gap-2 items-end">
                       <label className="min-w-0 flex-1 font-semibold">
                         Voucher (opsional)
@@ -393,12 +398,7 @@ export default function Signup() {
                     </div>
                     {quote && (
                       <>
-                        <p>
-                          {quote.fixed
-                            ? "Paket " + duration + " hari · " + formatIDR(quote.gross)
-                            : formatIDR(quote.daily) + " × " + duration + " hari"}{" "}
-                          · Diskon {quote.percent}%
-                        </p>
+                        {plan && <PlanSummary plan={plan} amount={quote.amount} />}
                         <p className="flex flex-wrap justify-between gap-1 text-lg font-bold">
                           Total <span>{formatIDR(quote.amount)}</span>
                         </p>
@@ -420,7 +420,7 @@ export default function Signup() {
                     . Pastikan nominal benar sebelum membayar.
                   </p>
                   <button disabled={!quote || Boolean(code.trim() && promo?.key !== key)} className={button}>
-                    {busy ? "Memproses…" : "Buat QRIS pembayaran"}
+                    {busy ? "Memproses…" : "Bayar dengan QRIS"}
                   </button>
                 </fieldset>
               </form>

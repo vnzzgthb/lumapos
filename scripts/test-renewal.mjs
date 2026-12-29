@@ -27,7 +27,7 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   const before = await ledger();
   await request(api, clerks[0].cookie, null, null, 403);
   await request(api, admin, null, null, 401);
-  assert.equal((await mine()).rates.daily, 0);
+  assert.deepEqual((await mine()).plans, []);
   const settings = {
     daily: 2000,
     min: 1,
@@ -43,6 +43,12 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   const plans = { ...settings, packages, custom: false };
   await save({ ...pricing, settings: { ...plans, packages: { 13: 4500 } } }, 400);
   await save({ ...pricing, settings: { ...plans, packages: { 7: -10 } } }, 400);
+  await save({ ...pricing, settings: { ...plans, custom: true } }, 400);
+  await save({ ...pricing, settings: { ...plans, packages: { ...packages, 7: 0 } } });
+  const limited = await mine();
+  assert(!limited.plans.some((p) => p.days === 7));
+  await send({ ...ctx(limited), action: "create", days: 7, amount: 14000 }, 400);
+  pricing.revision = (await summary()).pricing.revision;
   await save({ ...pricing, settings: plans });
   const packaged = await mine();
   for (const [n, amount] of Object.entries(packages)) {
@@ -53,12 +59,12 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   assert.equal((await send({ ...ctx(packaged), action: "quote", days: 30, code: "HEMAT" })).amount, 40000);
   pricing.revision = (await summary()).pricing.revision;
   await save(pricing);
-  console.log("OK Enam paket, tarif tetap, voucher, durasi bebas dan validasi nominal");
+  console.log("OK Enam paket, tarif tetap, voucher, pembatasan durasi dan validasi nominal");
   await save(pricing, 409);
   const initial = await mine();
   assert(!JSON.stringify(initial).includes("HEMAT"));
   for (const [days, amount] of [
-    [1, 2000],
+    [15, 30000],
     [7, 14000],
     [30, 54000],
     [90, 153000],
@@ -66,20 +72,22 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   ]) {
     assert.equal((await send({ ...ctx(initial), action: "quote", days })).amount, amount);
   }
-  for (const days of [0, 1.5, 366]) await send({ ...ctx(initial), action: "quote", days }, 400);
-  await send({ ...ctx(initial), action: "quote", days: 2, code: "missing" }, 400);
+  for (const days of [0, 1, 1.5, 17, 366]) await send({ ...ctx(initial), action: "quote", days }, 400);
+  await send({ ...ctx(initial), action: "quote", days: 7, code: "missing" }, 400);
   assert.equal((await send({ ...ctx(initial), action: "quote", days: 30, code: "hemat" })).amount, 48000);
   await save({ id: a.id, action: "override", version: (await details()).version, daily: 3000 });
   const view = await mine();
-  assert.equal(view.rates.daily, 3000);
-  assert.equal((await mine(owners[1].cookie)).rates.daily, 2000);
-  await send({ ...ctx(initial), action: "create", days: 1, amount: 2000 }, 409);
-  const order = { ...ctx(view), action: "create", days: 1, amount: 3000 };
+  assert.equal(view.rates, undefined);
+  assert.deepEqual(view.plans[0], { days: 7, amount: 21000 });
+  await send({ ...ctx(view), action: "create", days: 17, amount: 51000 }, 400);
+  assert.deepEqual((await mine(owners[1].cookie)).plans[0], { days: 7, amount: 14000 });
+  await send({ ...ctx(initial), action: "create", days: 7, amount: 14000 }, 409);
+  const order = { ...ctx(view), action: "create", days: 7, amount: 21000 };
   await send({ ...order, amount: 1 }, 409);
   await send(order);
   await send(order, 409);
   const invoice = await mine();
-  assert.equal(invoice.bill.amount, 3000);
+  assert.equal(invoice.bill.amount, 21000);
   assert.equal((await mine(owners[1].cookie)).bill, null);
   console.log("OK Harga khusus, batas hari, diskon, voucher, harga lama dan isolasi usaha");
   if (process.env.LUMAPOS_CHROMIUM)
@@ -88,7 +96,7 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
       stdio: ["pipe", "inherit", "inherit"],
       timeout: 60000,
     });
-  const attempt = { ...ctx(invoice), action: "snap", amount: 3000 };
+  const attempt = { ...ctx(invoice), action: "snap", amount: 21000 };
   const snap = await send(attempt);
   assert.equal(
     (await mine()).bill.image,
@@ -100,25 +108,25 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
     action: "pay",
     invoiceId: invoice.bill.id,
     version: (await details()).version,
-    amount: 3000,
+    amount: 21000,
     reference: "PAY-001",
     verified: true,
   };
   await save(manual, 409);
   assert.equal((await send({ action: "sync" })).state, "waiting");
-  const payment = { order_id: snap.order, status_code: "200", gross_amount: "3000.00" };
+  const payment = { order_id: snap.order, status_code: "200", gross_amount: "21000.00" };
   const webhook = "/api/notifications/midtrans";
   await request(webhook, "", payment, null, 403);
   if (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY) {
     payment.signature_key = createHash("sha512")
-      .update(payment.order_id + "2003000.00" + cfg.BILLING_MIDTRANS_SERVER_KEY)
+      .update(payment.order_id + "20021000.00" + cfg.BILLING_MIDTRANS_SERVER_KEY)
       .digest("hex");
     await request(webhook, "", payment, null, 403);
   }
   payment.signature_key = createHash("sha512")
     .update(
       payment.order_id +
-        "2003000.00" +
+        "20021000.00" +
         (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY),
     )
     .digest("hex");
@@ -130,11 +138,11 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   status("settlement");
   await Promise.all([request(webhook, "", payment), request(webhook, "", payment), send({ action: "sync" })]);
   const renewed = await mine();
-  assert.equal(Date.parse(renewed.expires) - Date.parse(initial.expires), 86400000);
+  assert.equal(Date.parse(renewed.expires) - Date.parse(initial.expires), 7 * 86400000);
   assert.equal(renewed.bill, null);
   assert.equal(renewed.history.length, 1);
   await save(manual, 409);
-  assert.equal(Number((await summary()).month_paid), 3000);
+  assert.equal(Number((await summary()).month_paid), 21000);
   console.log(
     "OK QRIS Core API simulasi, notifikasi ditolak bila tidak valid, pembayaran bersamaan memperpanjang sekali",
   );
@@ -175,8 +183,8 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   await request("/api/owner/overview", expired, null, null, 403);
   await request("/api/owner/overview", await login());
   const report = await summary();
-  assert.equal(Number(report.revenue[0].total), 51000);
-  assert.equal(Number(report.revenue[0].sandbox), 3000);
+  assert.equal(Number(report.revenue[0].total), 69000);
+  assert.equal(Number(report.revenue[0].sandbox), 21000);
   await send({ ...ctx(renewed), action: "create", days: 7, amount: 21000 });
   const later = await mine();
   const late = await send({ ...ctx(later), action: "snap", amount: 21000 });

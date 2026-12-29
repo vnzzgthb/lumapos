@@ -22,6 +22,8 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
       packages: { 7: 14000, 15: 28000, 30: 50000, 60: 95000, 90: 135000, 365: 480000 },
     },
   });
+  // Simulate an installation upgraded with the legacy free-duration option enabled.
+  await db.query(`UPDATE platform_pricing SET settings=settings || '{"custom":true}'::jsonb`);
   await toggle(true);
   const info = await request(path);
   assert(info.open && !JSON.stringify(info).includes("HEMAT"));
@@ -57,10 +59,11 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.equal((await request(path, cookie)).pending, undefined);
   await send({ action: "verify", otp }, 400);
   // All six prices are checked in the browser without six redundant quote requests.
-  assert.deepEqual(info.rates.packages,{7:14000,15:28000,30:50000,60:95000,90:135000,365:480000});
-  const plan = { days: 17, code: "HEMAT", revision: v.revision };
+  assert.equal(info.rates, undefined);
+  assert.deepEqual(Object.fromEntries(info.plans.map(({ days, amount }) => [days, amount])),{7:14000,15:28000,30:50000,60:95000,90:135000,365:480000});
+  const plan = { days: 15, code: "HEMAT", revision: v.revision };
   const quote = await send({ ...plan, action: "quote" });
-  assert.equal(quote.amount, 27200);
+  assert.deepEqual(quote, { days: 15, amount: 22400 });
   const form = {
     ...plan,
     action: "create",
@@ -70,6 +73,7 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
     phone: "08123456789",
     password,
   };
+  await send({ ...form, days: 17, amount: 27200 }, 409);
   await send({ ...form, amount: 1 }, 400);
   status("pending");
   const first = await send(form);
@@ -87,11 +91,11 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   status("pending");
   const second = await send(form);
   assert.notEqual(second.order, first.order);
-  const event = { order_id: second.order, status_code: "200", gross_amount: "27200.00" };
+  const event = { order_id: second.order, status_code: "200", gross_amount: "22400.00" };
   event.signature_key = createHash("sha512")
     .update(
       second.order +
-        "20027200.00" +
+        "20022400.00" +
         (cfg.BILLING_MIDTRANS_SIGNATURE_SECRET_KEY ?? cfg.BILLING_MIDTRANS_SERVER_KEY),
     )
     .digest("hex");
@@ -111,7 +115,7 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   await Promise.all([notify(), notify(), send({ action: "sync" })]);
   assert.equal(await count(), 1);
   assert.equal((await view()).order.state, "paid");
-  assert.equal(Number((await view()).order.receipt.amount), 27200);
+  assert.equal(Number((await view()).order.receipt.amount), 22400);
   assert.equal((await view()).order.receipt.sandbox, true);
   const report = await summary();
   assert.equal(report.signups.length, 0);
@@ -127,9 +131,9 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   await request("/api/owner/overview", login);
   const renewal = await request("/api/renew", login);
   assert.equal(renewal.history.length, 1);
-  assert.equal(renewal.history[0].days, 17);
-  assert.equal(Number(renewal.history[0].amount), 27200);
-  assert(Math.abs(Date.parse(renewal.expires) - Date.now() - 17 * 86400000) < 60000);
+  assert.equal(renewal.history[0].days, 15);
+  assert.equal(Number(renewal.history[0].amount), 22400);
+  assert(Math.abs(Date.parse(renewal.expires) - Date.now() - 15 * 86400000) < 60000);
   assert.equal(
     (
       await db.query("SELECT count(*) FROM financial_accounts WHERE business_id=$1 AND current_balance=0", [
@@ -170,7 +174,7 @@ async function testMail(cfg, db, license) {
     const deps = {
       "@/lib/db/pool": { platformQuery: (...args) => role.query(...args) },
       "./billing": { dateWIB: (t) => String(t) },
-      "./snap": { snapConfig: () => ({ site: cfg.BILLING_PUBLIC_URL }) },
+      "./snap": { snapConfig: () => ({ site: cfg.BILLING_PUBLIC_URL, mode: "sandbox" }) },
     };
     const stub = async (url, options) => {
       assert.equal(url, "https://api.resend.com/emails");
@@ -178,6 +182,12 @@ async function testMail(cfg, db, license) {
       keys.add(options.headers["Idempotency-Key"]);
       const message = JSON.parse(options.body);
       assert.deepEqual(message.to, ["uji@example.invalid"]);
+      const link = cfg.BILLING_PUBLIC_URL + (message.subject.startsWith("Akun") ? "/login?owner=1" : "/renew");
+      assert(message.html.includes(`href="${link}"`) && message.text.includes(link));
+      for (const content of [message.text, message.html]) {
+        assert(content.includes("Aktif hingga") && content.includes("Sandbox"));
+        assert(!/midtrans|resend/i.test(content));
+      }
       delivered.push(message.subject);
       return Response.json({ id: "test" });
     };

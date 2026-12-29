@@ -180,12 +180,20 @@ with sync_playwright() as w:
         assert '120.000' in body()
         print('OK Kamera Code 128, ganti kamera, scanner HID dan batas stok 6', flush=True)
         p.goto(v['base'] + '/owner')
+        def check_mode():
+            group = p.get_by_role('group', name='Mode tampilan').bounding_box()
+            help_box = btn('Pusat bantuan').bounding_box()
+            assert group['height'] < 52 and help_box['y'] >= group['y'] + group['height']
         btn('Pemula').click()
+        check_mode()
+        btn('Pusat bantuan').click()
+        btn('Tutup bantuan').click()
         search = p.get_by_label('Cari menu atau fitur')
         search.fill('akuntansi')
         p.get_by_role('button', name=re.compile('Akuntansi.*Buka di mode Lanjutan')).click()
         p.wait_for_url('**/owner/accounting')
         assert btn('Lanjutan').get_attribute('aria-pressed') == 'true'
+        check_mode()
         result = c.request.post(v['base'] + '/api/pos/shift', headers={'Origin': v['base']},
             data={'action': 'close_blind', 'shiftId': requests[0]['shift_id'], 'actualCash': 181000})
         assert result.ok and result.json()['data']['cash_variance'] == 1000

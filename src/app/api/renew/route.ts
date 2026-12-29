@@ -5,7 +5,7 @@ import { checkSessionRevokedStatus, readJson } from "@/lib/api/routeHelpers";
 import { hasCurrentAssignment } from "@/lib/api/outletScope";
 import { withUserDbContext, withPlatformTransaction } from "@/lib/db/pool";
 import { recordChange } from "@/lib/platform/admin";
-import { price, type Rates } from "@/lib/platform/pricing";
+import { catalog, price, type Rates } from "@/lib/platform/pricing";
 import { snapConfig, startQris, syncSnap } from "@/lib/platform/snap";
 
 const fail = (error: string, status = 400) => NextResponse.json({ error }, { status });
@@ -71,7 +71,7 @@ async function handle(body: Record<string, unknown>) {
       return ok({
         expires: w.expires_at,
         plan: w.plan_name,
-        rates,
+        plans: catalog(rates),
         version,
         history,
         restricted: !!session.renewalOnly,
@@ -104,15 +104,15 @@ async function handle(body: Record<string, unknown>) {
       const promo = vouchers.find((v) => v.code === code);
       if (code && !promo) return fail("Kode voucher tidak berlaku.");
       const quote = price(rates, Number.isInteger(body.days) ? Number(body.days) : 0, promo?.percent);
-      if (!quote) return fail("Durasi atau harga harian tidak tersedia.");
-      if (body.action === "quote") return ok({ ...quote, code });
+      if (!quote) return fail("Paket ini tidak tersedia.");
+      if (body.action === "quote") return ok({ days: quote.days, amount: quote.amount });
       amount = quote.amount;
       if (body.amount !== amount) return stale();
       if (bill) {
         if (body.replace !== true) return stale();
         await client.query(
           `UPDATE public.platform_invoices SET status='void',closed_at=now(),closed_by=$2,
-       void_reason='Diganti oleh pemilik dengan durasi harian' WHERE id=$1`,
+       void_reason='Diganti oleh pemilik dengan paket baru' WHERE id=$1`,
           [bill.id, session.email],
         );
       }

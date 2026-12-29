@@ -6,8 +6,8 @@ import { checkLoginRateLimit, extractClientIp } from "@/lib/auth/rateLimit";
 import { getSessionCookieOptions } from "@/lib/auth/session";
 import { isPlatformAdminEmail } from "@/lib/auth/platformAdmin";
 import { platformQuery, withPlatformTransaction } from "@/lib/db/pool";
-import { registrationReady, sendMail } from "@/lib/platform/mail";
-import { price, type Rates } from "@/lib/platform/pricing";
+import { registrationReady, sendOtp } from "@/lib/platform/mail";
+import { catalog, price, type Rates } from "@/lib/platform/pricing";
 import { snapConfig, startQris, syncSnap } from "@/lib/platform/snap";
 
 const cookie = "lumapos_signup";
@@ -75,12 +75,7 @@ async function deliver(nonce: string, email: string) {
   );
   if (!result.rowCount) return expired();
   try {
-    await sendMail(
-      email,
-      "Kode verifikasi LumaPOS",
-      `Kode pendaftaran Anda ${otp}. Berlaku 10 menit. Jangan bagikan kode ini. Abaikan bila Anda tidak mendaftar.`,
-      token,
-    );
+    await sendOtp(email, otp, token);
     return ok({ sent: true });
   } catch {
     // The provider may already have accepted the message before the connection failed.
@@ -101,8 +96,9 @@ async function handle(request: Request, body: Record<string, unknown>) {
     rows: [p],
   } = await platformQuery("SELECT signup_open,settings,revision FROM public.platform_pricing");
   const { vouchers, ...rates } = p.settings as Rates;
-  const open = Boolean(p.signup_open && rates.daily && registrationReady());
-  const info = { open, mode: config.mode, rates: open ? rates : undefined, revision: p.revision };
+  const plans = catalog(rates);
+  const open = Boolean(p.signup_open && plans.length && registrationReady());
+  const info = { open, mode: config.mode, plans: open ? plans : undefined, revision: p.revision };
   if (action === "send" || action === "prepare") {
     if (!open) return fail("Pendaftaran ditutup.", 403);
     try {
@@ -185,8 +181,8 @@ async function handle(request: Request, body: Record<string, unknown>) {
   if (code && !promo) return fail("Voucher tidak berlaku.");
   const quote = price(rates, Number.isInteger(body.days) ? Number(body.days) : 0, promo?.percent);
   if (!quote || body.revision !== p.revision)
-    return fail("Tarif atau durasi berubah. Muat ulang halaman.", 409);
-  if (action === "quote") return ok(quote);
+    return fail("Paket tidak tersedia atau harga berubah. Muat ulang halaman.", 409);
+  if (action === "quote") return ok({ days: quote.days, amount: quote.amount });
   const name = clean(body.name),
     shop = clean(body.shop),
     phone = clean(body.phone);

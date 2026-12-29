@@ -383,15 +383,15 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
               })}
             </nav>
             {modeKey && !isWarehouseStaff && (
-              <div className="flex flex-wrap items-center gap-x-2 md:block">
-                <div className="px-1"><HelpCenter /></div>
-                <div role="group" aria-label="Mode tampilan" className="mb-2 flex flex-1 rounded-xl bg-pastel-lilac/80 p-1">
+              <div className="mx-auto w-full max-w-48 space-y-1.5">
+                <div role="group" aria-label="Mode tampilan" className="grid grid-cols-2 rounded-full border border-pastel-lavender/50 bg-pastel-lilac/80 p-0.5">
                   {[true, false].map(value => (
                     <button key={String(value)} type="button" aria-pressed={value === beginner}
-                      className={`min-h-11 flex-1 rounded-lg px-1 text-xs font-semibold text-ink-primary ${value === beginner ? "bg-white shadow-sm" : ""}`}
+                      className={`min-h-10 rounded-full px-1 text-xs font-semibold text-ink-primary transition-colors focus-visible:outline-offset-2 md:min-h-9 ${value === beginner ? "bg-white shadow-sm" : "hover:bg-white/40"}`}
                       onClick={() => setSimple(value)}>{value ? "Pemula" : "Lanjutan"}</button>
                   ))}
                 </div>
+                <HelpCenter />
               </div>
             )}
               {canOpenPos && (
