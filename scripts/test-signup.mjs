@@ -68,7 +68,7 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.equal(v.email, email);
   assert.equal((await request(path, cookie)).pending, undefined);
   await send({ action: "verify", otp }, 400);
-  // All six prices are checked in the browser without six redundant quote requests.
+  // The API retains legacy tariffs. Customer selectors only show 30, 90 and 365 days.
   assert.equal(info.rates, undefined);
   assert.deepEqual(Object.fromEntries(info.plans.map(({ days, amount }) => [days, amount])),{7:14000,15:28000,30:50000,60:95000,90:135000,365:480000});
   const plan = { days: 15, code: "HEMAT", revision: v.revision };

@@ -69,6 +69,17 @@ export function catalog(r: Tariff): Plan[] {
   });
 }
 
+// Keep existing tariffs for special arrangements and invoices. Only these plans
+// appear in the public storefront, signup and renewal selectors.
+export const storefrontNames: Readonly<Partial<Record<number, string>>> = {
+  30: "Bulanan",
+  90: "Tiga bulan",
+  365: "Tahunan",
+};
+export function storefrontPlans(plans: Plan[]) {
+  return plans.filter(({ days }) => storefrontNames[days] !== undefined);
+}
+
 export function defaultDays(plans?: Plan[]) {
   return plans?.some((p) => p.days === 30) ? 30 : (plans?.[0]?.days ?? 30);
 }

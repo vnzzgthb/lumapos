@@ -1,11 +1,11 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleCheck } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
 import { Brand, Plans, PlanSummary, SignupInfo, Receipt, type PaidBill } from "@/components/Subscription";
-import { defaultDays, type Plan } from "@/lib/platform/pricing";
+import { defaultDays, storefrontPlans, type Plan } from "@/lib/platform/pricing";
 import { formatIDR } from "@/lib/utils";
 import QrPayment from "@/components/QrPayment";
 
@@ -84,7 +84,7 @@ export default function Signup() {
     tick();
     return () => clearInterval(id);
   }, [requested, dataUpdatedAt]);
-  const plans = v?.plans;
+  const plans = useMemo(() => v?.plans && storefrontPlans(v.plans), [v?.plans]);
   const duration = days ?? defaultDays(plans);
   function selectDays(n: number) {
     setDays(n);
@@ -244,7 +244,7 @@ export default function Signup() {
                 </>
               )}
             </div>
-          ) : !v.open ? (
+          ) : !v.open || !plans?.length ? (
             <>
               <h1 className="text-xl font-bold">Pendaftaran belum dibuka</h1>
               {login}
@@ -288,7 +288,7 @@ export default function Signup() {
                   <p className="text-ink-secondary">
                     Semua paket mencakup kasir, stok, dan laporan.
                   </p>
-                  <Plans plans={plans!} days={duration} onChange={selectDays} />
+                  <Plans plans={plans} days={duration} onChange={selectDays} />
                   {quote && (
                     <p
                       aria-live="polite"

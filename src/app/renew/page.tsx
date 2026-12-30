@@ -5,7 +5,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { CalendarDays, ReceiptText } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
 import { Plans, PlanSummary, Brand, PaymentHistory, type PaidBill } from "@/components/Subscription";
-import { defaultDays, type Plan } from "@/lib/platform/pricing";
+import { defaultDays, storefrontPlans, type Plan } from "@/lib/platform/pricing";
 import { dateWIB, invoiceNumber } from "@/lib/platform/billing";
 import { DAY } from "@/lib/platform/licenses";
 import { formatIDR } from "@/lib/utils";
@@ -70,7 +70,7 @@ export default function Renew() {
   const [editing, edit] = useState(false);
   const [notice, setNotice] = useState("");
   const bill = data?.bill;
-  const plans = data?.plans;
+  const plans = data && storefrontPlans(data.plans);
   const days = selected ?? defaultDays(plans);
   const key = JSON.stringify([days, code, data?.version]);
   const plan = plans?.find((p) => p.days === days);

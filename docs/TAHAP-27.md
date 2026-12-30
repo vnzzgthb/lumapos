@@ -3,7 +3,7 @@
 ## Penggunaan
 
 - Buka `/` tanpa sesi untuk melihat fitur dan mencoba kasir Kedai Pagi. Pengguna yang sudah masuk diarahkan sesuai peran. Tautan langsung `/login` tetap tersedia.
-- Katalog publik mengikuti pendaftaran mandiri dan harga Superadmin. Paket nonaktif tidak ditawarkan. Tautan `/signup?paket=60` hanya memilih durasi yang masih tersedia. Periksa total akhir sebelum membayar. Jika pendaftaran ditutup, pengunjung tetap bisa mencoba demo dan masuk.
+- Katalog publik mengikuti pendaftaran mandiri dan harga Superadmin. Paket nonaktif tidak ditawarkan. Tautan `/signup?paket=90` hanya memilih durasi yang masih tersedia. Periksa total akhir sebelum membayar. Jika pendaftaran ditutup, pengunjung tetap bisa mencoba demo dan masuk.
 - Di dasbor pemilik, ikuti Panduan awal per cabang sampai nota pertama. Buka **Pusat bantuan → Latihan kasir** untuk mencoba memasukkan pesanan, menerima uang dan menghitung kembalian. Latihan memakai data contoh di halaman. Transaksi kasir toko tetap tercatat seperti biasa.
 - Pemilik dapat membuka **Riwayat langganan LumaPOS** atau `/renew` untuk melihat hingga 12 pembayaran terakhir, mengunduh teks atau mencetak bukti ke PDF. Izinkan jendela cetak bila diperlukan. Bukti simulasi diberi penanda khusus.
 - Superadmin dapat memeriksa koneksi database dan status penjadwal. Penerimaan bulanan mengikuti WIB, mencakup tagihan manual yang dikonfirmasi serta pembayaran produksi. Pembayar dihitung per lisensi unik. Simulasi ditampilkan terpisah. Angka ini perlu dicocokkan dengan mutasi bank dan biaya penyedia pembayaran.

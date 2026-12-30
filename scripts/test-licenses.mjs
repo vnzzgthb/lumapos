@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { createRequire } from "node:module";
 
 const source = readFileSync(new URL("../src/lib/platform/licenses.ts", import.meta.url), "utf8");
 const api = {};
@@ -9,6 +10,32 @@ new Function("exports", ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText)(api);
 const { licenseState, matchesTenant, validQuota, validProfile } = api;
+
+const pricing = {};
+const ratesSource = readFileSync(new URL("../src/lib/platform/pricing.ts", import.meta.url), "utf8");
+new Function("exports", "require", ts.transpileModule(ratesSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText)(pricing, createRequire(import.meta.url));
+const { catalog, defaultDays, storefrontPlans } = pricing;
+const rates = { min: 1, max: 365, daily: 2000, monthly: 10, quarterly: 15, annual: 25 };
+
+test("Beranda, daftar dan perpanjangan mengikuti harga paket dari Superadmin", () => {
+  const all = catalog({ ...rates, packages: { 30: 49900, 90: 125000, 365: 425000 } });
+  assert.deepEqual(storefrontPlans(all), [
+    { days: 30, amount: 49900 },
+    { days: 90, amount: 125000 },
+    { days: 365, amount: 425000 },
+  ]);
+  assert.deepEqual(all.map(p => p.days), [7, 15, 30, 60, 90, 365]);
+});
+
+test("Paket nonaktif disembunyikan dan tarif harian mengikuti batas durasi", () => {
+  const plans = storefrontPlans(catalog({ ...rates, max: 180, packages: { 30: 0 } }));
+  assert.deepEqual(plans, [{ days: 90, amount: 153000 }]);
+  assert.equal(defaultDays(plans), 90);
+  assert.deepEqual(storefrontPlans(catalog({ ...rates, daily: 0 })), []);
+  assert.deepEqual(storefrontPlans(catalog({ ...rates, max: 15 })), []);
+});
 
 test("Batas lisensi 7 hari, masa habis, Lifetime dan penangguhan", () => {
   const now = Date.parse("2026-12-27T09:00:00+07:00");

@@ -26,7 +26,7 @@ with sync_playwright() as pw:
             p.set_viewport_size({"width": width, "height": 800})
             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.set_viewport_size({"width":360,"height":800})
-        assert p.locator('#paket a[href^="/signup?paket="]').count() == 6
+        assert p.locator('#paket a[href^="/signup?paket="]').count() == 3
         p.get_by_role("link", name="Coba kasir", exact=True).click()
         assert p.url.endswith("#demo")
         assert p.locator("#fitur article").count() == 6
@@ -44,8 +44,8 @@ with sync_playwright() as pw:
             p.get_by_role("link", name=link, exact=True).click()
             p.get_by_role("heading", name=link, exact=True).wait_for()
             p.goto(base + "/")
-        p.locator('a[href="/signup?paket=60"]').click()
-        p.locator('button[aria-label="60 hari"][aria-pressed="true"]').wait_for()
+        p.locator('a[href="/signup?paket=90"]').click()
+        p.locator('button[aria-label="90 hari"][aria-pressed="true"]').wait_for()
         p.goto(base + "/signup?paket=777")
         p.get_by_label("Email pemilik").wait_for()
         assert not p.locator('[aria-label="777 hari"]').count()
@@ -59,7 +59,9 @@ with sync_playwright() as pw:
         p.set_viewport_size({"width":1280,"height":920})
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.set_viewport_size({"width":360,"height":800})
-        for days, cost in [(7,"14.000"),(15,"28.000"),(30,"50.000"),(60,"95.000"),(90,"135.000"),(365,"480.000")]:
+        for hidden in (7, 15, 60):
+            assert not p.get_by_role("button", name=f"{hidden} hari", exact=True).count()
+        for days, cost in [(30,"50.000"),(90,"135.000"),(365,"480.000")]:
             p.get_by_role("button", name=f"{days} hari", exact=True).click()
             assert p.get_by_role("spinbutton").count() == 0
             assert p.get_by_role("button", name=f"{days} hari", exact=True).get_attribute("aria-pressed") == "true"
@@ -98,11 +100,11 @@ with sync_playwright() as pw:
                              ("password","TestOnly232"),("repeat","TestOnly232")]:
             p.locator(f'input[name="{field}"]').fill(value)
         assert p.get_by_role("spinbutton").count() == 0
-        p.get_by_role("button", name="15 hari", exact=True).click()
+        p.get_by_role("button", name="30 hari", exact=True).click()
         p.get_by_label("Voucher").fill("hemat")
         p.get_by_role("button", name="Terapkan").click()
-        p.get_by_text("22.400", exact=False).wait_for()
-        p.get_by_text("Hemat Rp 5.600", exact=False).wait_for()
+        p.get_by_text("40.000", exact=False).wait_for()
+        p.get_by_text("Hemat Rp 10.000", exact=False).wait_for()
         assert not re.search(r"Midtrans|/hari|per hari|durasi bebas|2\.000\s*×", p.locator("main").text_content(), re.I)
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.get_by_role("button", name="Bayar dengan QRIS").click()

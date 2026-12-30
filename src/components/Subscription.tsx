@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, MailCheck, QrCode, ReceiptText } from "lucide-react";
 import Decimal from "decimal.js";
-import type { Plan } from "@/lib/platform/pricing";
+import { storefrontNames, type Plan } from "@/lib/platform/pricing";
 import { formatIDR } from "@/lib/utils";
 import { dateWIB, invoiceNumber } from "@/lib/platform/billing";
 import Image from "next/image";
@@ -90,7 +90,7 @@ export function Plans({
   return (
     <fieldset className="min-w-0 space-y-3 tabular-nums">
       <legend className="mb-1 font-bold">Pilih paket</legend>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(7rem,1fr))]">
         {plans.map(({ days: n, amount }) => {
           const active = n === days;
           return (
@@ -101,7 +101,7 @@ export function Plans({
               aria-label={n + " hari"}
               aria-describedby={"cost-" + n}
               className={
-                "rounded-2xl border p-3 text-left transition-colors focus-visible:outline-offset-2 " +
+                "flex min-w-0 flex-wrap items-center justify-between gap-1 rounded-2xl border p-3 text-left transition-colors focus-visible:outline-offset-2 sm:block " +
                 (active
                   ? "border-accent-violet bg-pastel-lilac/60 ring-1 ring-accent-violet"
                   : "border-pastel-lavender/70 bg-white hover:border-accent-violet")
@@ -109,10 +109,10 @@ export function Plans({
               onClick={() => onChange(n)}
             >
               <span className="flex items-center justify-between gap-1 text-xs font-semibold">
-                {n} hari
+                <span>{storefrontNames[n]} · {n} hari</span>
                 {active && <Check size={16} strokeWidth={1.75} aria-hidden />}
               </span>
-              <strong className="mt-1 block text-base tracking-tight" id={"cost-" + n}>
+              <strong className="block text-base tracking-tight [overflow-wrap:anywhere] sm:mt-1" id={"cost-" + n}>
                 {formatIDR(amount)}
               </strong>
             </button>

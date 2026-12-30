@@ -1,22 +1,24 @@
 import Image from "next/image";
-import styles from "./landing.module.css";
-import { StorefrontPreview } from "@/components/StorefrontPreview";
 import {
+  ArrowDown,
   ArrowRight,
   Boxes,
+  Check,
+  ChevronDown,
   ChartNoAxesCombined,
-  Store,
-  QrCode,
-  WifiOff,
-  Users,
   Play,
+  QrCode,
   ScanBarcode,
+  Users,
+  WifiOff,
 } from "lucide-react";
+import styles from "./landing.module.css";
+import { StorefrontPreview } from "@/components/StorefrontPreview";
 import RegisterPractice from "@/components/RegisterPractice";
 import { formatIDR } from "@/lib/utils";
 import { platformQuery } from "@/lib/db/pool";
 import { registrationReady } from "@/lib/platform/mail";
-import { catalog, type Rates } from "@/lib/platform/pricing";
+import { catalog, storefrontPlans, storefrontNames, type Rates } from "@/lib/platform/pricing";
 import { snapConfig } from "@/lib/platform/snap";
 
 export const dynamic = "force-dynamic";
@@ -25,10 +27,69 @@ async function availablePlans() {
   if (!registrationReady()) return [];
   try {
     const { rows } = await platformQuery("SELECT settings FROM public.platform_pricing WHERE signup_open");
-    return rows.length ? catalog(rows[0].settings as Rates) : [];
+    return rows.length ? storefrontPlans(catalog(rows[0].settings as Rates)) : [];
   } catch {
     return [];
   }
+}
+
+const features = [
+  [
+    ScanBarcode,
+    "Kasir & barcode",
+    "Pindai barang lewat kamera atau pemindai, hitung kembalian, lalu cetak struk.",
+  ],
+  [
+    Boxes,
+    "Stok per cabang",
+    "Lihat bahan yang hampir habis, rencanakan pembelian, dan pindahkan stok antarcabang.",
+  ],
+  [
+    ChartNoAxesCombined,
+    "Laporan usaha",
+    "Bandingkan omzet setiap cabang, cek laba rugi, dan cocokkan isi laci saat tutup shift.",
+  ],
+  [
+    QrCode,
+    "Pembayaran QRIS",
+    "Tampilkan QRIS statis atau isi nominal otomatis. Kasir tetap mengecek pembayaran di aplikasi merchant.",
+  ],
+  [
+    Users,
+    "Pelanggan & promo",
+    "Temukan pelanggan yang lama tidak berbelanja dan ajak mereka kembali dengan voucher.",
+  ],
+  [
+    WifiOff,
+    "Kasir offline",
+    "Saat koneksi putus, simpan nota tunai dan kasbon dari shift yang sudah dibuka. Sinkronkan saat kembali online.",
+  ],
+] as const;
+const questions = [
+  [
+    "Apakah saya bisa mencoba kasir sebelum berlangganan?",
+    "Ya. Gunakan demo Kedai Pagi di halaman ini tanpa membuat akun. Demo memakai data contoh dan tidak memproses pembayaran.",
+  ],
+  [
+    "Apakah fitur setiap paket berbeda?",
+    "Semua paket di halaman ini mencakup fitur yang sama. Pilihan bulanan, tiga bulan, dan tahunan menentukan masa aktif akun, yaitu 30, 90, dan 365 hari.",
+  ],
+  [
+    "Bagaimana cara membayar dan memperpanjang langganan?",
+    "Pilih paket, verifikasi email, lalu lengkapi data usaha. Bayar dengan QRIS sesuai tagihan. Untuk memperpanjang, buka menu langganan di akun pemilik dan pilih durasi berikutnya. Tidak ada debit otomatis.",
+  ],
+  [
+    "Di mana saya bisa mengatur QRIS toko?",
+    "Masuk sebagai pemilik dan cari QRIS di dasbor. Buka Pengaturan QRIS toko, pilih cabang, lalu siapkan gambar dan rekening penerima. QRIS toko terpisah dari pembayaran langganan.",
+  ],
+];
+
+function Brand() {
+  return (
+    <a href="#beranda" className={styles.brand}>
+      <Image src="/icon.svg" alt="" width={35} height={35} /> LumaPOS
+    </a>
+  );
 }
 
 export default async function HomePage() {
@@ -38,136 +99,108 @@ export default async function HomePage() {
     <main id="beranda" className={styles.home}>
       <div className={styles.hero}>
         <header className={styles.nav}>
-          <a
-            href="#beranda"
-            className="flex items-center gap-2 text-lg font-extrabold tracking-tight sm:text-xl"
-          >
-            <Image src="/icon.svg" alt="" width={34} height={34} />
-            LumaPOS
-          </a>
-          <nav aria-label="Navigasi utama" className="hidden items-center gap-7 md:flex">
+          <Brand />
+          <nav aria-label="Navigasi utama">
             <a href="#fitur">Fitur</a>
             <a href="#demo">Demo kasir</a>
-            <a href="#paket">Paket</a>
+            <a href="#paket">Harga</a>
+            <a href="#faq">FAQ</a>
           </nav>
-          <div className="flex items-center gap-2">
-            <a className={styles.login} href="/login">
+          <div>
+            <a href="/login" className={styles.login}>
               Masuk
             </a>
             {plans.length > 0 && (
-              <a className={styles.signup} href="#paket">
+              <a href="#paket" className={styles.signup}>
                 Daftar <ArrowRight size={16} strokeWidth={1.75} />
               </a>
             )}
           </div>
         </header>
-        <div className={styles.intro}>
-          <p className={styles.badge}>
-            <Store size={17} strokeWidth={1.75} /> Kasir untuk toko dan kedai
-          </p>
-          <h1>
-            Catat penjualan. <span>Pantau laba.</span>
-          </h1>
-          <p className={styles.lead}>
-            Terima pembayaran QRIS, pantau stok, dan lihat hasil penjualan setiap cabang dalam satu dasbor.
-          </p>
-          <div className={styles.actions}>
-            <a href="#demo" className={styles.primary}>
-              <Play size={17} fill="currentColor" strokeWidth={1.75} /> Coba kasir
-            </a>
-            <a href={plans.length ? "#paket" : "#fitur"} className={styles.secondary}>
-              {plans.length ? "Lihat paket" : "Lihat fitur"} <ArrowRight size={18} strokeWidth={1.75} />
-            </a>
+        <div className={styles.split}>
+          <div className={styles.intro}>
+            <h1>
+              Kasir praktis.
+              <br />
+              <span>Usaha tertata.</span>
+            </h1>
+            <p>
+              Catat penjualan, pantau stok, dan lihat laba setiap cabang dari satu dasbor. Untuk toko, kedai,
+              dan usaha jasa.
+            </p>
+            <div className={styles.actions}>
+              <a href="#demo" className={styles.primary}>
+                <Play size={17} strokeWidth={1.75} fill="currentColor" /> Coba kasir
+              </a>
+              <a href={plans.length ? "#paket" : "#fitur"} className={styles.secondary}>
+                {plans.length ? "Lihat paket" : "Lihat fitur"} <ArrowDown size={17} strokeWidth={1.75} />
+              </a>
+            </div>
+            <small>Demo interaktif tanpa perlu daftar.</small>
           </div>
+          <StorefrontPreview />
         </div>
-        <StorefrontPreview />
       </div>
-      <div className="mx-auto max-w-6xl px-5 sm:px-8">
-        <section id="fitur" className="pb-12 pt-8 sm:pb-20 sm:pt-14">
-          <h2 className={styles.title}>Dari buka toko sampai tutup kas</h2>
-          <div className="mt-9 grid gap-x-8 gap-y-7 sm:grid-cols-2 lg:grid-cols-3 lg:gap-y-11">
-            {(
-              [
-                [
-                  ScanBarcode,
-                  "Kasir & barcode",
-                  "Pindai barang dengan kamera atau pemindai, hitung kembalian, lalu cetak struk.",
-                ],
-                [
-                  QrCode,
-                  "Pembayaran QRIS",
-                  "Tampilkan QRIS statis atau isi nominal otomatis dari kasir. Cek pembayaran di aplikasi merchant.",
-                ],
-                [
-                  Boxes,
-                  "Stok per cabang",
-                  "Lihat barang yang hampir habis, rencanakan pembelian dan pindahkan stok antarcabang.",
-                ],
-                [
-                  WifiOff,
-                  "Kasir saat internet putus",
-                  "Simpan nota tunai dan kasbon pada shift yang sudah dibuka. Sinkronkan saat kembali terhubung.",
-                ],
-                [
-                  Users,
-                  "Pelanggan & promo",
-                  "Kenali pelanggan yang lama tidak berbelanja dan ajak mereka kembali dengan voucher.",
-                ],
-                [
-                  ChartNoAxesCombined,
-                  "Laporan usaha",
-                  "Bandingkan penjualan cabang, pantau laba rugi dan cocokkan saldo laci dengan laporan shift.",
-                ],
-              ] as const
-            ).map(([Icon, title, description]) => (
-              <article key={title} className={styles.feature}>
-                <span>
-                  <Icon size={24} strokeWidth={1.75} />
-                </span>
-                <div>
-                  <h3 className="font-extrabold tracking-tight">{title}</h3>
-                  <p className="mt-2 text-sm leading-relaxed text-ink-primary/80">{description}</p>
-                </div>
-              </article>
-            ))}
-          </div>
+      <div className={styles.wrap}>
+        <section id="fitur" aria-label="Fitur LumaPOS" className={styles.features}>
+          {features.map(([Icon, title, description]) => (
+            <article key={title}>
+              <Icon size={32} strokeWidth={1.75} />
+              <h2>{title}</h2>
+              <p>{description}</p>
+            </article>
+          ))}
         </section>
         <div className={styles.practice}>
           <div>
             <h2 className={styles.title}>
-              Coba jadi kasir
-              <br /> di Kedai Pagi
+              Coba satu transaksi
+              <br /> di Kedai Pagi.
             </h2>
-            <p className="mt-4 max-w-sm leading-relaxed">
-              Tambahkan kopi dan roti, terima uang tunai, lalu lihat kembaliannya. Latihan ini bisa dicoba
-              tanpa akun dan tanpa uang asli.
+            <p>
+              Tambahkan kopi dan roti ke pesanan. Pilih bayar tunai, periksa kembalian, lalu konfirmasi untuk
+              melihat nota contoh.
             </p>
+            <p>Anda bisa mengulang latihan ini sesering yang Anda mau tanpa uang asli.</p>
           </div>
           <RegisterPractice />
         </div>
-        <section id="paket" className="py-12 text-center sm:py-20">
+        <section id="paket" className={styles.pricing}>
           <h2 className={styles.title}>Pilih masa langganan</h2>
           {plans.length ? (
             <>
-              <p className="my-4 text-sm">
-                {snapConfig()?.mode === "sandbox"
-                  ? "Mode simulasi. Jangan gunakan uang asli."
-                  : "Harga total per paket. Verifikasi email, pilih nama usaha, lalu bayar dengan QRIS. Tanpa debit otomatis."}
-              </p>
-              <div className="mt-7 grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3">
+              <p>Fitur sama untuk semua paket. Bayar sekali untuk durasi yang Anda pilih.</p>
+              {snapConfig()?.mode === "sandbox" && (
+                <strong role="note">Mode simulasi. Jangan gunakan uang asli.</strong>
+              )}
+              <div className={styles.plans}>
                 {plans.map(({ days, amount }) => (
-                  <a key={days} href={`/signup?paket=${days}`} className={styles.plan}>
-                    <span className="text-sm font-semibold">{days} hari</span>
-                    <strong className="my-2 block text-base sm:text-lg">{formatIDR(amount)}</strong>
-                    <span className="flex items-center justify-center gap-1 text-sm font-bold">
-                      Pilih <ArrowRight size={15} strokeWidth={1.75} />
+                  <a
+                    className={styles.plan}
+                    key={days}
+                    data-featured={days === 90 && plans.length > 1}
+                    href={`/signup?paket=${days}`}
+                  >
+                    <span>{storefrontNames[days]}</span>
+                    <strong className="tabular-nums">{formatIDR(amount)}</strong>
+                    <p className="tabular-nums">Total untuk {days} hari</p>
+                    <span>
+                      Pilih paket <ArrowRight size={17} strokeWidth={1.75} />
                     </span>
                   </a>
                 ))}
               </div>
+              <div className={styles.terms}>
+                {["Semua fitur tersedia", "Bayar dengan QRIS", "Tanpa debit otomatis"].map((t) => (
+                  <span key={t}>
+                    <Check size={17} strokeWidth={1.75} />
+                    {t}
+                  </span>
+                ))}
+              </div>
             </>
           ) : (
-            <p className="mt-4">
+            <p>
               Paket pendaftaran belum tersedia. Jika sudah memiliki akun,{" "}
               <a className="font-bold underline" href="/login">
                 masuk di sini
@@ -176,12 +209,33 @@ export default async function HomePage() {
             </p>
           )}
         </section>
-        <footer className="flex flex-wrap gap-5 border-t border-ink-primary/15 py-7 text-sm font-semibold">
-          <a href="/privasi">Kebijakan privasi</a>
-          <a href="/ketentuan">Ketentuan layanan</a>
-          {support && <a href={`https://wa.me/${support}`}>Hubungi pengelola</a>}
-        </footer>
+        <section id="faq" className={styles.faq}>
+          <h2 className={styles.title}>Pertanyaan umum</h2>
+          <div>
+            {questions.map(([question, answer]) => (
+              <details key={question}>
+                <summary>
+                  {question}
+                  <ChevronDown size={20} strokeWidth={1.75} />
+                </summary>
+                <p>{answer}</p>
+              </details>
+            ))}
+          </div>
+        </section>
       </div>
+      <section className={styles.closing}>
+        <h2 className={styles.title}>Siap membuka kasir?</h2>
+        <a href={plans.length ? "#paket" : "#demo"} className={styles.primary}>
+          {plans.length ? "Pilih paket" : "Mulai demo"} <ArrowRight size={18} strokeWidth={1.75} />
+        </a>
+      </section>
+      <footer className={styles.footer}>
+        <Brand />
+        <a href="/privasi">Kebijakan privasi</a>
+        <a href="/ketentuan">Ketentuan layanan</a>
+        {support && <a href={`https://wa.me/${support}`}>Hubungi pengelola</a>}
+      </footer>
     </main>
   );
 }

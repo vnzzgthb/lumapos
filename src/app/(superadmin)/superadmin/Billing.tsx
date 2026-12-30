@@ -388,7 +388,7 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
               <fieldset className="space-y-3 rounded-xl bg-pastel-lilac/50 p-4">
                 <legend className="font-bold">Paket daftar &amp; perpanjang (Rp)</legend>
                 <p>
-                  Kosong mengikuti tarif harian dan diskon durasi. Isi 0 untuk menutup durasi. Harga tetap
+                  Beranda, pendaftaran dan perpanjangan menampilkan paket 30, 90 dan 365 hari yang aktif. Durasi lain tetap tersimpan untuk kebutuhan khusus. Kosong mengikuti tarif harian dan diskon durasi. Isi 0 untuk menutup durasi. Harga tetap
                   hanya mendapat diskon voucher. Batas hari tetap berlaku.
                 </p>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
