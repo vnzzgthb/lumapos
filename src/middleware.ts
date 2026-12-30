@@ -100,8 +100,8 @@ export async function middleware(request: NextRequest) {
   }
   if(pathname==="/renew"&&!session)return clearAuthCookies(NextResponse.redirect(new URL("/login",request.url)));
 
-  // Root localhost:3200 selalu ke /login bila belum login atau sesi idle/lama
-  if (pathname === "/") {
+  // Anonymous visitors see the public site. Keep existing session and idle redirects.
+  if (pathname === "/" && token) {
     const dest = request.nextUrl.clone();
     dest.search = "";
     if (!session) {

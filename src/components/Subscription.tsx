@@ -207,17 +207,26 @@ export type PaidBill = {
 };
 export function Receipt({ bill }: { bill: PaidBill }) {
   const number = invoiceNumber(bill.number);
+  const [blocked, setBlocked] = useState(false);
   function printBill() {
     const win = window.open("", "_blank");
     if (!win) {
-      window.print();
+      setBlocked(true);
       return;
     }
+    setBlocked(false);
     win.opener = null;
     const doc = win.document;
     doc.title = number;
     doc.body.style.cssText =
       "font:16px/1.75 system-ui;color:#1F1D36;max-width:580px;margin:10vh auto;padding:20px";
+    const head = doc.createElement("header");
+    head.style.cssText = "border-bottom:3px solid #7C5CBF;display:flex;align-items:center;gap:12px";
+    const logo = doc.createElement("img");
+    logo.src = new URL("/icon.svg", window.location.origin).href;
+    logo.width = logo.height = 40;
+    head.append(logo);
+    doc.body.append(head);
     text.split("\r\n").forEach((line, index) => {
       const element = doc.createElement(index === 0 ? "h1" : index === 1 ? "h2" : "p");
       if (index === 0) element.style.color = "#7C5CBF";
@@ -225,10 +234,12 @@ export function Receipt({ bill }: { bill: PaidBill }) {
         element.style.cssText =
           "border-block:1px solid #C8A8E9;padding:12px 0;font-size:20px;font-weight:bold";
       element.textContent = line;
-      doc.body.append(element);
+      if (index === 2) element.style.cssText = "font:600 18px monospace;letter-spacing:1px";
+      if (index === 1 && bill.sandbox) element.style.color = "#5B6AD0";
+      (index === 0 ? head : doc.body).append(element);
     });
     win.focus();
-    win.print();
+    void logo.decode().catch(() => {}).then(() => { if (!win.closed) win.print(); });
   }
   const text = [
     "LumaPOS",
@@ -238,9 +249,11 @@ export function Receipt({ bill }: { bill: PaidBill }) {
     "Durasi " + bill.days + " hari",
     "Total " + formatIDR(Number(bill.amount)),
     "Aktif hingga " + dateWIB(bill.renewed_until),
+    "Simpan nomor ini untuk bantuan terkait langganan LumaPOS.",
   ].join("\r\n");
   return (
     <div className="flex flex-wrap items-center gap-x-5">
+      {blocked && <p role="alert" className="w-full">Izinkan jendela cetak atau unduh bukti di bawah.</p>}
       <a
         className="inline-flex min-h-11 items-center gap-2 font-bold text-accent-violet underline"
         download={number + ".txt"}
@@ -254,4 +267,18 @@ export function Receipt({ bill }: { bill: PaidBill }) {
       </button>
     </div>
   );
+}
+
+export function PaymentHistory({ history }: { history: PaidBill[] }) {
+  return <ul className="divide-y divide-pastel-lilac text-sm tabular-nums">
+    {history.map(i => <li key={i.number} className="py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong>{invoiceNumber(i.number)} · {i.days} hari</strong>
+        <strong>{formatIDR(Number(i.amount))}</strong>
+      </div>
+      <p className="mt-2 text-xs font-semibold">{i.sandbox ? "Simulasi · Tanpa dana riil" : "Lunas"} · {dateWIB(i.closed_at)}</p>
+      <p className="mt-1 text-xs text-ink-secondary">Aktif hingga {dateWIB(i.renewed_until)}</p>
+      <Receipt bill={i}/>
+    </li>)}
+  </ul>;
 }

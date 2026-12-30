@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { CalendarDays, ReceiptText } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
-import { Plans, PlanSummary, Brand, Receipt, type PaidBill } from "@/components/Subscription";
+import { Plans, PlanSummary, Brand, PaymentHistory, type PaidBill } from "@/components/Subscription";
 import { defaultDays, type Plan } from "@/lib/platform/pricing";
 import { dateWIB, invoiceNumber } from "@/lib/platform/billing";
 import { DAY } from "@/lib/platform/licenses";
@@ -285,15 +285,7 @@ export default function Renew() {
           {data.history.length > 0 && (
             <section className="bento-card space-y-3 p-5">
               <h2 className="font-bold">Riwayat pembayaran</h2>
-              {data.history.map((i) => (
-                <div key={i.number}>
-                  <strong>
-                    {invoiceNumber(i.number)} · {formatIDR(Number(i.amount))} · {i.days} hari
-                  </strong>
-                  <p>Lunas {dateWIB(i.closed_at)}</p>
-                  <Receipt bill={i} />
-                </div>
-              ))}
+              <PaymentHistory history={data.history} />
             </section>
           )}
         </>

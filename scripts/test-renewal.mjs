@@ -187,6 +187,13 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   const report = await summary();
   assert.equal(Number(report.revenue[0].total), 69000);
   assert.equal(Number(report.revenue[0].sandbox), 21000);
+  assert.equal(Number(report.month_received), 48000);
+  assert.equal(Number(report.month_simulated), 21000);
+  assert.equal(report.month_payers, 1);
+  assert.equal(Number(report.revenue[0].received), 48000);
+  assert.equal(Number(report.revenue[0].manual), 48000);
+  assert.equal(report.revenue[0].receipts, 1);
+  console.log("OK Penerimaan dan jumlah pelanggan membayar mengecualikan simulasi");
   await send({ ...ctx(renewed), action: "create", days: 7, amount: 21000 });
   const later = await mine();
   const late = await send({ ...ctx(later), action: "snap", amount: 21000 });

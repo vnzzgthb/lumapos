@@ -3,6 +3,8 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { CircleHelp, X } from "lucide-react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
+const RegisterPractice = dynamic(() => import("@/components/RegisterPractice"));
 
 export const BeginnerContext = createContext(false);
 export const useBeginner = () => useContext(BeginnerContext);
@@ -58,23 +60,32 @@ const topics = [
 ];
 
 export function HelpCenter() {
+  const [practice, setPractice] = useState(false);
   const [watching, setWatching] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const matches = (s: string) => s.toLowerCase().includes(query.trim().toLowerCase());
+  const showPractice = matches("Latihan kasir penjualan pertama transaksi demo tunai kembalian");
   const articles = topics.filter(([title, body]) => matches(title + " " + body));
   const terms = (Object.keys(definitions) as (keyof typeof definitions)[]).filter(k => matches(k + " " + definitions[k]));
   return <>
     <button type="button" onClick={() => dialog.current?.showModal()} className="mb-2 flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-white/70 text-xs font-semibold text-ink-primary hover:bg-white">
       <CircleHelp size={16} strokeWidth={1.75} /> Pusat bantuan
     </button>
-    <dialog ref={dialog} aria-labelledby="help-title" onClose={() => { setQuery(""); setWatching(false); }}
+    <dialog ref={dialog} aria-labelledby="help-title" onClose={() => { setQuery(""); setWatching(false); setPractice(false); }}
       className="m-auto max-h-[85dvh] w-[92vw] max-w-lg rounded-card bg-white p-5 text-ink-primary shadow-shell backdrop:bg-ink-primary/35">
       <div className="flex items-center justify-between gap-2">
         <h2 id="help-title" className="text-lg font-bold">Pusat bantuan</h2>
         <button type="button" aria-label="Tutup bantuan" onClick={() => dialog.current?.close()} className="grid size-10 place-items-center rounded-full bg-pastel-lilac"><X size={18} strokeWidth={1.75} /></button>
       </div>
-      <input type="search" aria-label="Cari bantuan" value={query} onChange={e => { setQuery(e.target.value); setWatching(false); }} placeholder="Cari topik atau istilah…" className="my-3 h-11 w-full rounded-control border border-pastel-lavender px-3 text-sm" />
+      <input type="search" aria-label="Cari bantuan" value={query} onChange={e => { setQuery(e.target.value); setWatching(false); setPractice(false); }} placeholder="Cari topik atau istilah…" className="my-3 h-11 w-full rounded-control border border-pastel-lavender px-3 text-sm" />
+      {showPractice && <div className="mb-2">
+        <button type="button" aria-expanded={practice} onClick={() => setPractice(!practice)}
+          className="min-h-11 w-full rounded-xl bg-ink-primary px-3 text-left text-sm font-bold text-white">
+          {practice ? "Tutup latihan" : "Latihan kasir · transaksi pertama"}
+        </button>
+        {practice && <RegisterPractice/>}
+      </div>}
       {matches("Video panduan awal menyiapkan usaha cabang saldo") ? (
         <div className="mb-2 rounded-xl bg-pastel-lilac/60 px-3">
           <button type="button" aria-expanded={watching} onClick={() => setWatching(!watching)} className="min-h-11 text-left text-sm font-semibold">
@@ -85,11 +96,11 @@ export function HelpCenter() {
             <p className="mt-2 text-xs leading-relaxed">Isi nama, pilih jenis usaha, periksa kode cabang dan masukkan saldo. Pilih Buat usaha, lalu ikuti panduan di Beranda untuk menambahkan produk pertama.</p>
           </div>}
         </div>
-      ) : !articles.length && !terms.length && <p role="status" className="text-sm">Coba kata lain, misalnya stok atau kas.</p>}
+      ) : !showPractice && !articles.length && !terms.length && <p role="status" className="text-sm">Coba kata lain, misalnya stok atau kas.</p>}
       {articles.map(([title, body, href]) => <details key={title} className="border-b border-pastel-lilac py-2 text-sm">
         <summary className="cursor-pointer py-1.5 font-semibold">{title}</summary>
         <p className="my-2 leading-relaxed">{body}</p>
-        <Link href={href} onClick={() => dialog.current?.close()} className="inline-block py-2 font-bold underline">Buka halaman</Link>
+        <Link prefetch={false} href={href} onClick={() => dialog.current?.close()} className="inline-block py-2 font-bold underline">Buka halaman</Link>
       </details>)}
       <div className="my-3">{terms.map(name => <Term key={name} name={name} />)}</div>
       <p className="text-xs leading-relaxed text-ink-secondary">Untuk meninjau data usaha, tutup bantuan lalu buka Asisten Audit AI melalui ikon bintang di samping pencarian pada ponsel atau di sudut bawah pada komputer. Gunakan mode Lanjutan untuk melihat semua menu.</p>

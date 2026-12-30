@@ -93,12 +93,23 @@ export default function Signup() {
   }
   useEffect(() => {
     try {
+      const url = new URL(window.location.href);
+      const selected = Number(url.searchParams.get("paket"));
+      if (plans?.length && url.searchParams.has("paket")) {
+        url.searchParams.delete("paket");
+        window.history.replaceState(window.history.state, "", url);
+        if (!v?.pending && !v?.email && !v?.order && plans.some(p => p.days === selected)) {
+          setDays(selected);
+          sessionStorage.setItem("signup-duration", String(selected));
+          return;
+        }
+      }
       const saved = Number(sessionStorage.getItem("signup-duration"));
       if (plans?.some((p) => p.days === saved)) setDays((old) => old ?? saved);
     } catch {
       /* storage unavailable */
     }
-  }, [plans]);
+  }, [plans, v?.pending, v?.email, v?.order]);
   const details = { days: duration, code, revision: v?.revision };
   const key = JSON.stringify(details);
   const plan = plans?.find((p) => p.days === duration);
@@ -165,7 +176,7 @@ export default function Signup() {
   return (
     <main className="mx-auto min-h-screen max-w-6xl px-3 py-4 text-sm leading-relaxed tabular-nums sm:px-6 sm:py-8">
       <header className="mb-5 flex items-center justify-between gap-2 px-1 sm:mb-8">
-        <Brand />
+        <Link prefetch={false} href="/" aria-label="Beranda LumaPOS"><Brand /></Link>
         <a href="#bantuan" className="rounded-full border border-white bg-white/70 px-4 py-3 font-semibold">
           Pusat bantuan
         </a>
@@ -302,6 +313,7 @@ export default function Signup() {
                   </label>
                 </>
               )}
+              {!requested && <p className="text-xs leading-relaxed">Sebelum mendaftar, baca <a className="font-semibold underline" href="/ketentuan" target="_blank" rel="noopener noreferrer">ketentuan layanan</a> dan <a className="font-semibold underline" href="/privasi" target="_blank" rel="noopener noreferrer">kebijakan privasi</a>.</p>}
               <button disabled={busy || (!requested && !quote)} className={button}>
                 {busy ? "Memproses…" : requested ? "Verifikasi email" : "Kirim kode verifikasi"}
               </button>

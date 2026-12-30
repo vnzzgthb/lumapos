@@ -21,15 +21,22 @@ export async function GET(request: Request) {
   const id = new URL(request.url).searchParams.get("id");
   try {
     if (id === null) {
-      const totals = await platformQuery(`SELECT coalesce(jsonb_agg(jsonb_build_object(
+      const totals = await platformQuery(`WITH bills AS (
+        SELECT *, status='paid' AND closed_at >=
+          (date_trunc('month',now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta')
+          AND closed_at<=now() AS this_month
+        FROM public.platform_invoices
+      ) SELECT coalesce(jsonb_agg(jsonb_build_object(
         'license_id',license_id,'number',number::text,'amount',amount::text,'due_at',due_at)
         ORDER BY due_at,number) FILTER (WHERE status='open'),'[]'::jsonb) AS open,
         count(*) FILTER (WHERE status='open')::int AS pending,
         count(*) FILTER (WHERE status='open' AND due_at<=now())::int AS overdue,
         coalesce(sum(amount) FILTER (WHERE status='open'),0) AS unpaid,
-        coalesce(sum(amount) FILTER (WHERE status='paid' AND closed_at >=
-          (date_trunc('month',now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta')),0) AS month_paid
-        FROM public.platform_invoices`);
+        coalesce(sum(amount) FILTER (WHERE this_month),0) AS month_paid,
+        coalesce(sum(amount) FILTER (WHERE this_month AND closed_by<>'midtrans:sandbox'),0) AS month_received,
+        coalesce(sum(amount) FILTER (WHERE this_month AND closed_by='midtrans:sandbox'),0) AS month_simulated,
+        count(DISTINCT license_id) FILTER (WHERE this_month AND closed_by<>'midtrans:sandbox')::int AS month_payers
+        FROM bills`);
       const runs = await platformQuery("SELECT * FROM public.platform_billing_runs");
       const pricing = await platformQuery(
         "SELECT settings, revision,signup_open FROM public.platform_pricing",
@@ -51,6 +58,9 @@ export async function GET(request: Request) {
         await platformQuery(`SELECT to_char(closed_at AT TIME ZONE 'Asia/Jakarta','YYYY-MM') AS month,
        count(*)::int AS invoices, sum(amount) AS total,
        coalesce(sum(amount) FILTER (WHERE closed_by='midtrans:production'),0) AS snap,
+       coalesce(sum(amount) FILTER (WHERE closed_by<>'midtrans:sandbox'),0) AS received,
+       coalesce(sum(amount) FILTER (WHERE closed_by NOT IN ('midtrans:production','midtrans:sandbox')),0) AS manual,
+       count(*) FILTER (WHERE closed_by<>'midtrans:sandbox')::int AS receipts,
        coalesce(sum(amount) FILTER (WHERE closed_by='midtrans:sandbox'),0) AS sandbox
        FROM public.platform_invoices WHERE status='paid' GROUP BY 1 ORDER BY 1 DESC LIMIT 12`);
       return ok({

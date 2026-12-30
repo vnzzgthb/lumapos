@@ -10,6 +10,14 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
     password = randomUUID();
   const toggle = async (enabled) =>
     save({ action: "registration", enabled, revision: (await summary()).pricing.revision });
+  const landing = async () => {
+    const res = await fetch(base + "/", {redirect:"error"});
+    assert.equal(res.status,200);
+    const html = await res.text();
+    assert.doesNotMatch(html, /HEMAT|BILLING_MIDTRANS|midtrans:sandbox/);
+    return html;
+  };
+  assert.doesNotMatch(await landing(), /signup\?paket=/);
   const challenge = { action: "send", email };
   await request(path, "", challenge, null, 403);
   await request("/api/superadmin/billing", owner, { action: "registration", enabled: true }, null, 403);
@@ -25,6 +33,8 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   // Simulate an installation upgraded with the legacy free-duration option enabled.
   await db.query(`UPDATE platform_pricing SET settings=settings || '{"custom":true}'::jsonb`);
   await toggle(true);
+  const publicHtml = await landing();
+  assert.match(publicHtml, /signup\?paket=365/);
   const info = await request(path);
   assert(info.open && !JSON.stringify(info).includes("HEMAT"));
   const resp = await fetch(base + path, {
@@ -155,7 +165,7 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
     await toggle(true);
     status("pending");
     execFileSync("python3", ["scripts/test-signup-ui.py"], {
-      input: JSON.stringify({ base, mail: cfg.TEST_MAIL_FILE, status: cfg.TEST_STATUS_FILE }),
+      input: JSON.stringify({ base, mail: cfg.TEST_MAIL_FILE, status: cfg.TEST_STATUS_FILE, login, admin }),
       stdio: ["pipe", "inherit", "inherit"],
       timeout: 55000,
     });

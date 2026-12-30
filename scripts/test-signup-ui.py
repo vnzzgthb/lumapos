@@ -19,6 +19,34 @@ with sync_playwright() as pw:
     p.on("pageerror", lambda err: errors.append(str(err)))
     p.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/") else r.abort())
     try:
+        writes = []
+        p.on("request", lambda r: writes.append(r.url) if r.method == "POST" else None)
+        p.goto(base + "/")
+        for width in (320, 360, 1280):
+            p.set_viewport_size({"width": width, "height": 800})
+            assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        p.set_viewport_size({"width":360,"height":800})
+        assert p.locator('#paket a[href^="/signup?paket="]').count() == 6
+        demo = p.get_by_role("region", name="Latihan kasir")
+        demo.get_by_role("button", name="Tambah Kopi susu").click()
+        demo.get_by_role("button", name="Tambah Roti mentega").click()
+        demo.get_by_role("button", name="Bayar tunai").click()
+        assert "20.000" in demo.inner_text()
+        demo.get_by_role("button", name="Konfirmasi simulasi").click()
+        demo.get_by_text("Lunas · DEMO-001").wait_for()
+        demo.get_by_role("button", name="Ulangi latihan").click()
+        assert demo.get_by_role("button",name="Bayar tunai").is_disabled()
+        assert not writes
+        for link in ("Kebijakan privasi","Ketentuan layanan"):
+            p.get_by_role("link", name=link, exact=True).click()
+            p.get_by_role("heading", name=link, exact=True).wait_for()
+            p.goto(base + "/")
+        p.locator('a[href="/signup?paket=60"]').click()
+        p.locator('button[aria-label="60 hari"][aria-pressed="true"]').wait_for()
+        p.goto(base + "/signup?paket=777")
+        p.get_by_label("Email pemilik").wait_for()
+        assert not p.locator('[aria-label="777 hari"]').count()
+        print("OK Beranda 320–1280 px, demo tanpa transaksi, informasi layanan dan pilihan paket")
         p.goto(base + "/login")
         p.get_by_text("Daftar usaha baru").click()
         otp = p.get_by_label("Kode verifikasi")
@@ -85,8 +113,40 @@ with sync_playwright() as pw:
         with p.expect_download() as receipt:
             p.get_by_text("Unduh bukti simulasi").click()
         assert b"SIMULASI SANDBOX" in receipt.value.path().read_bytes()
+        with p.expect_popup() as popup:
+            p.get_by_role("button", name="Cetak / PDF").click()
+        bill = popup.value
+        bill.get_by_text("SIMULASI SANDBOX", exact=False).wait_for()
+        assert "LP-" in bill.locator("body").inner_text()
+        assert "mobile@example.invalid" not in bill.locator("body").inner_text()
+        bill.close()
         p.get_by_text("Masuk sebagai Admin Utama").click()
         p.get_by_text("Login Dashboard Admin Utama").wait_for()
+        def signed_in(cookie):
+            ctx = browser.new_context(viewport={"width":360,"height":800}, reduced_motion="reduce")
+            # Next normalizes 127.0.0.1 to localhost on redirects. Use one cookie origin.
+            origin = base.replace("127.0.0.1","localhost")
+            ctx.add_cookies([{"url":origin,"name":x.split("=",1)[0],"value":x.split("=",1)[1]} for x in cookie.split("; ")])
+            page = ctx.new_page()
+            page.set_default_timeout(9000)
+            page.on("pageerror", lambda err: errors.append(str(err)))
+            page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort())
+            page.goto(origin + "/")
+            return page
+
+        owner = signed_in(v["login"])
+        owner.wait_for_url("**/owner")
+        owner.get_by_text("Riwayat langganan LumaPOS",exact=False).click()
+        owner.get_by_text("Simulasi · Tanpa dana riil",exact=False).wait_for()
+        assert "22.400" in owner.locator("body").inner_text()
+        owner.context.close()
+        admin = signed_in(v["admin"])
+        admin.wait_for_url("**/superadmin")
+        admin.get_by_text("Database terhubung",exact=True).wait_for()
+        admin.get_by_text("Diterima bulan ini",exact=True).wait_for()
+        assert "48.000" in admin.locator("body").inner_text()
+        admin.context.close()
+        print("OK Hak pemilik, riwayat simulasi dan kesehatan Superadmin")
         assert not errors, errors
         print("OK Daftar mandiri 360 px, ganti email, respons hilang, pemulihan OTP, diskon, muat ulang QRIS, aktivasi dan tautan masuk")
     finally:

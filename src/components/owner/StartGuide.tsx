@@ -38,6 +38,8 @@ export function StartGuide({ status, scope }: { status: SetupStatus; scope: stri
       <p className="min-w-0 truncate text-xs font-semibold tabular-nums">{status.name} · {status.sale ? "Sudah berjualan" : count + " dari " + required.length + " langkah"}</p>
       <button type="button" className="min-h-9 shrink-0 rounded-lg px-2 text-xs font-semibold underline underline-offset-4" onClick={() => setExpanded(false)}>Sembunyikan</button>
     </div>
+    <progress className="block h-2 w-full accent-accent-violet" aria-label="Persiapan penjualan pertama"
+      max={required.length} value={status.sale ? required.length : count} />
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="max-w-lg">
         <h2 className="text-lg font-bold">{next?.title ?? "Penjualan pertama sudah tercatat"}</h2>
@@ -47,11 +49,12 @@ export function StartGuide({ status, scope }: { status: SetupStatus; scope: stri
         {next ? "Lanjutkan" : "Lihat laporan"} <ArrowRight size={16} strokeWidth={1.75} />
       </Link>
     </div>
+    {!status.sale && <p className="text-xs leading-relaxed">Ingin berlatih dulu? Buka <b>Pusat bantuan</b> lalu pilih <b>Latihan kasir</b>. Penjualan di kasir toko akan tercatat di laporan.</p>}
     <details>
       <summary className="cursor-pointer py-2 text-xs font-bold">Lihat semua langkah</summary>
       <ol className="mt-1 grid gap-2 sm:grid-cols-2">
         {steps.map((item, index) => <li key={item.title}>
-          <Link href={item.href} className="flex h-full items-start gap-2 rounded-xl border border-pastel-lilac bg-white/80 p-3 text-xs hover:border-accent-violet">
+          <Link prefetch={false} href={item.href} className="flex h-full items-start gap-2 rounded-xl border border-pastel-lilac bg-white/80 p-3 text-xs hover:border-accent-violet">
             {item.done ? <CheckCircle2 aria-label="Selesai" size={18} className="shrink-0 text-semantic-up" strokeWidth={1.75} /> : <span className="grid size-5 shrink-0 place-items-center rounded-full bg-pastel-lilac">{index+1}</span>}
             <span><strong>{item.title}{item.optional && " (opsional)"}</strong><span className="mt-1 block leading-relaxed text-ink-secondary">{item.tip}</span></span>
           </Link>

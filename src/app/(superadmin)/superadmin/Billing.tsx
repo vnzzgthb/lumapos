@@ -37,12 +37,14 @@ type Summary = {
   }[];
   pricing: { signup_open: boolean; revision: number; settings: Rates };
   mode: string | null;
-  revenue: { month: string; invoices: number; total: string; snap: string; sandbox: string }[];
+  revenue: { month: string; receipts: number; received: string; manual: string; snap: string; sandbox: string }[];
   reviews: { id: string; amount: string; number: string; provider_ref: string }[];
   pending: number;
   overdue: number;
   unpaid: string;
-  month_paid: string;
+  month_received: string;
+  month_simulated: string;
+  month_payers: number;
   worker: boolean;
   open: { license_id: string; number: string; amount: string; due_at: string }[];
   runs: { source: string; completed_at: string; created_count: number }[];
@@ -87,6 +89,16 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
     refetchInterval: 60000,
   });
   const run = useBillingAction();
+  const health = useQuery({
+    queryKey: ["superadmin-health"],
+    enabled: Boolean(data),
+    queryFn: async () => {
+      const res = await fetch("/api/health", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+      return res.ok && (await res.json()).database === "connected";
+    },
+    refetchInterval: 60000,
+    retry: false,
+  });
   const worker = data?.runs.find((item) => item.source === "worker");
   const late = !worker || Date.now() - Date.parse(worker.completed_at) > 90 * 60000;
   const byId = new Map(tenants.map((t) => [t.id, t]));
@@ -113,13 +125,24 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
               ["Belum lunas", data.pending],
               ["Lewat tempo", data.overdue],
               ["Sisa tagihan", formatIDR(Number(data.unpaid))],
-              ["Lunas bulan ini", formatIDR(Number(data.month_paid))],
+              ["Diterima bulan ini", formatIDR(Number(data.month_received))],
             ].map(([title, value]) => (
               <div key={title} className="min-w-0">
                 <span className="text-ink-secondary">{title}</span>
                 <strong className="block break-words text-base tabular-nums">{value}</strong>
               </div>
             ))}
+          </div>
+          <div className="space-y-2 rounded-2xl bg-pastel-lilac/50 p-4 tabular-nums">
+            <h3 className="text-sm font-bold">Kesehatan layanan</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <span role="status" className="rounded-full bg-white px-3 py-2 font-semibold">
+                {health.isPending ? "Memeriksa database…" : health.isError || !health.data ? "Periksa koneksi database" : "Database terhubung"}
+              </span>
+              <span className="rounded-full bg-white px-3 py-2">{data.worker ? late ? "Penjadwal terlambat" : "Penjadwal berjalan" : "Penjadwal nonaktif"}</span>
+              <button type="button" className={button} disabled={health.isFetching} onClick={() => void health.refetch()}>Cek database</button>
+            </div>
+            <p>Bulan ini · {data.month_payers} pelanggan membayar · Simulasi {formatIDR(Number(data.month_simulated))} dikecualikan dari penerimaan.</p>
           </div>
           <p className={data.worker && late ? "font-semibold text-semantic-down" : "text-ink-secondary"}>
             {!data.worker ? "Penjadwal nonaktif" : late ? "Periksa penjadwal" : "Penjadwal aktif"}
@@ -285,11 +308,11 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
               {data.revenue.map((r) => (
                 <div key={r.month} className="mt-2 tabular-nums">
                   <strong>
-                    {r.month} · {r.invoices} tagihan lunas · {formatIDR(Number(r.total))}
+                    {r.month} · {r.receipts} tagihan lunas · {formatIDR(Number(r.received))}
                   </strong>
                   <p>
                     Midtrans {formatIDR(Number(r.snap))} · Manual{" "}
-                    {formatIDR(Number(r.total) - Number(r.snap) - Number(r.sandbox))} · Simulasi{" "}
+                    {formatIDR(Number(r.manual))} · Simulasi{" "}
                     {formatIDR(Number(r.sandbox))}
                   </p>
                 </div>

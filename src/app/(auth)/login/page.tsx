@@ -385,6 +385,7 @@ export default function LoginPage() {
               : "Masuk dengan email atau username dan kata sandi pemilik usaha."}
           </p>
           {!demoMode && tab==="owner" && <Link className="inline-flex min-h-11 items-center text-sm font-semibold underline" href="/reset">Lupa kata sandi?</Link>}
+          {!demoMode && <Link prefetch={false} href="/" className="block py-2 text-center text-sm font-semibold underline">Lihat paket dan demo kasir</Link>}
           {!demoMode && <Link href="/signup" className="flex min-h-11 items-center justify-center rounded-control bg-pastel-lilac text-sm font-bold text-accent-violet">Daftar usaha baru</Link>}
           {adminWa && (
             <a

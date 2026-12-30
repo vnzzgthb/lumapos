@@ -6,6 +6,10 @@ Panduan memasang aplikasi kasir dan akuntansi LumaPOS dari [GitHub main](https:/
 
 **Sudah ada transaksi di VPS?** Langsung ke [Update VPS](#update-vps). Langkah instalasi di bawah hanya untuk sistem kosong. Jangan membuat ulang database, volume atau `.env.local` yang sudah digunakan.
 
+## Tahap 27
+
+[Halaman publik, latihan kasir dan validasi peluncuran](docs/TAHAP-27.md). Pengunjung dapat mencoba kasir dari `/` tanpa akun. Harga mengikuti paket aktif. Pemilik bisa mencetak bukti langganan dan Superadmin dapat memantau penerimaan di luar simulasi. Tinjau halaman privasi dan ketentuan sesuai operasional Anda sebelum peluncuran.
+
 ## Tahap 26B + 26C
 
 [Pemulihan antrean kasir dan rekonsiliasi otomatis](docs/TAHAP-26BC.md) tersedia di **Perangkat dan antrean** serta **Akuntansi**. Selesaikan sinkronisasi dan tutup shift sebelum update. Tidak perlu variabel baru atau migrasi tambahan setelah SQL 32.

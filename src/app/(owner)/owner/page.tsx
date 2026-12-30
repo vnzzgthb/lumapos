@@ -30,11 +30,16 @@ import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
 import { formatIDR } from "@/lib/utils";
 import { bentoCardVariants, bentoContainerVariants } from "@/lib/motion/presets";
 import { AnimatedNumber } from "@/components/motion/AnimatedNumber";
-import {
-  PastelSplineChart,
-  PastelDonutChart,
-  PastelCashFlowBars,
-} from "@/components/charts/OwnerCharts";
+import dynamic from "next/dynamic";
+
+// Beginner mode does not render charts. Load the chart bundle only on demand.
+const loadCharts = () => import("@/components/charts/OwnerCharts");
+const PastelSplineChart = dynamic(() => loadCharts().then(m => m.PastelSplineChart),
+  { ssr: false, loading: () => <div className="h-[220px]" aria-busy="true" /> });
+const PastelDonutChart = dynamic(() => loadCharts().then(m => m.PastelDonutChart),
+  { ssr: false, loading: () => <div className="h-[176px]" aria-busy="true" /> });
+const PastelCashFlowBars = dynamic(() => loadCharts().then(m => m.PastelCashFlowBars),
+  { ssr: false, loading: () => <div className="h-[184px]" aria-busy="true" /> });
 
 const DONUT_SWATCHES = ["#7C5CBF", "#C8A8E9", "#C3C7F4", "#E3AADD", "#F6BCBA"];
 const WATCHLIST_SWATCHES = ["#C8A8E9", "#E3AADD", "#C3C7F4", "#F6BCBA", "#F2DDDC"];
