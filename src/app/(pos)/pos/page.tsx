@@ -1618,13 +1618,15 @@ export default function PosCashierPage() {
         return;
       }
       void refreshOfflineCount();
+      const original = () => offlineDb.offlineOrders.where("idempotency_key").equals(key)
+        .filter(row => row.sync_status === "confirming");
       const res = await lumaposApi.checkoutPos(rpcPayload).catch(async (err) => {
         if (isTransportFailure(err)) {
           window.dispatchEvent(new Event("lumapos:check-server"));
-          await offlineDb.offlineOrders.update(key, { sync_status: "pending", verify_only: needsConnection });
+          await original().modify({ sync_status: "pending", verify_only: needsConnection });
           showPending(needsConnection);
         } else {
-          await offlineDb.offlineOrders.delete(key);
+          await original().delete();
           stored = false;
           emitOfflineSyncUpdate();
           setPayError((err as Error).message || "Transaksi ditolak server.");
@@ -3516,7 +3518,7 @@ export default function PosCashierPage() {
               <div className="mb-3 flex items-center justify-between">
                 <div>
                   <h2 className="text-sm font-bold text-ink-primary">
-                    Transaksi Offline Gagal Sinkron ({conflictRecords.length})
+                    Nota perlu ditinjau ({conflictOfflineCount})
                   </h2>
                   <p className="text-[11px] text-ink-secondary">
                     Periksa alasan dan riwayat transaksi. Setelah penyebab diperbaiki, coba lagi dengan nomor yang sama.
@@ -3532,6 +3534,9 @@ export default function PosCashierPage() {
                 </button>
               </div>
               <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                {conflictOfflineCount > conflictRecords.length && (
+                  <p className="text-xs">Ada nota lama tanpa identitas kasir. Periksa riwayat bersama pemilik. Jangan hapus data browser.</p>
+                )}
                 {conflictRecords.map((rec) => (
                   <div
                     key={rec.idempotency_key}

@@ -10,6 +10,9 @@ export interface OfflineOrderRecord {
   local_invoice_ref: string;
   net_amount: number;
   confirm_after?: number;
+  sync_owner?: string;
+  sync_until?: number;
+  synced_at?: number;
   sync_status: "confirming" | "pending" | "syncing" | "synced" | "conflict";
   retry_count: number;
   verify_only?: boolean;

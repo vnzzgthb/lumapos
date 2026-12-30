@@ -1,3 +1,4 @@
+import { reconciledStatements } from "@/lib/db/reconciliation";
 import { writeOutlet } from "@/lib/api/outletScope";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
@@ -46,6 +47,7 @@ export async function GET(request: Request) {
       let statements: Record<string, unknown> = {};
       if (summaryOnly || page === 1) {
         const result = await client.query(
+          searchParams.get("integrity") === "1" ? reconciledStatements :
           "SELECT public.get_financial_statements($1, $2::date, $3::date, $4::uuid) AS statements",
           params
         );

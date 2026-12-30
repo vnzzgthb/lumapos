@@ -39,7 +39,8 @@ export async function getOfflineQueueCounts(scope: QueueScope | null, shiftId?: 
   let pending = 0;
   let conflicts = 0;
   for (const r of rows) {
-    if (r.sync_status === "confirming" || r.sync_status === "pending" || r.sync_status === "syncing") pending += 1;
+    if (!r.cashier_id) conflicts += 1;
+    else if (r.sync_status === "confirming" || r.sync_status === "pending" || r.sync_status === "syncing") pending += 1;
     else if (r.sync_status === "conflict") conflicts += 1;
   }
   return { pending, conflicts };
@@ -51,7 +52,7 @@ export async function listConflictOfflineOrders(
   if (typeof window === "undefined") return [];
   const rows = scope ? await scopedOrders(scope).toArray() : [];
   return rows
-    .filter((r) => r.sync_status === "conflict")
+    .filter((r) => r.cashier_id === scope?.userId && r.sync_status === "conflict")
     .sort((a, b) => a.local_created_at.localeCompare(b.local_created_at));
 }
 
@@ -64,7 +65,7 @@ export async function retryConflictOfflineOrders(scope: QueueScope | null, key?:
     return { synced: 0, remaining: 0, conflicts: 0 };
   }
   await scopedOrders(scope)
-    .filter((r) => r.sync_status === "conflict" && (key === undefined || key === r.idempotency_key))
+    .filter((r) => r.cashier_id === scope.userId && r.sync_status === "conflict" && (key === undefined || key === r.idempotency_key))
     .modify({ sync_status: "pending", retry_count: 0 });
   emitOfflineSyncUpdate();
   return syncOfflineOrdersQueue(scope);
@@ -73,7 +74,7 @@ export async function retryConflictOfflineOrders(scope: QueueScope | null, key?:
 export async function dismissConflictOfflineOrder(scope: QueueScope | null, idempotencyKey: string): Promise<void> {
   if (typeof window === "undefined") return;
   if (!scope) return;
-  await scopedOrders(scope).filter((r) => r.idempotency_key === idempotencyKey && r.sync_status === "conflict").delete();
+  await scopedOrders(scope).filter((r) => r.cashier_id === scope.userId && r.idempotency_key === idempotencyKey && r.sync_status === "conflict").delete();
   emitOfflineSyncUpdate();
 }
 
@@ -94,10 +95,18 @@ export async function syncOfflineOrdersQueue(scope: QueueScope | null): Promise<
   }
 }
 
+// A browser can suspend or kill a tab at any await. Persist a bounded lease in IndexedDB.
+const leaseMs = 45000;
+function waiting(deadline?: number) {
+  const left = (deadline ?? 0) - Date.now();
+  return left > 0 && left <= leaseMs;
+}
+
 async function flush(scope: QueueScope): Promise<SyncResult> {
   let synced = 0;
   // A previous tab may have closed while waiting for the server.
   const queue = await scopedOrders(scope)
+    .filter(r => r.cashier_id === scope.userId)
     .filter((r) => r.sync_status === "confirming" || r.sync_status === "pending" || r.sync_status === "syncing")
     .toArray();
   queue.sort((a, b) => a.local_created_at.localeCompare(b.local_created_at));
@@ -107,23 +116,36 @@ async function flush(scope: QueueScope): Promise<SyncResult> {
     const key = record.idempotency_key;
     // Another tab may still be receiving the original HTTP response.
     const confirming = record.sync_status === "confirming";
-    if (confirming && (record.confirm_after ?? 0) > Date.now()) break;
-    const verifyOnly = confirming || record.verify_only === true;
-    // Dexie runs each conditional modification in a single read/write transaction.
-    // A stale tab must never undo a confirmed receipt or revive a dismissed conflict.
+    if ((confirming && waiting(record.confirm_after)) ||
+        (record.sync_status === "syncing" && waiting(record.sync_until))) break;
+    const { payments, business_id, outlet_id, shift_id } = record.payload ?? {};
+    const offlineEligible = Array.isArray(payments) && payments.length === 1 &&
+      ["cash", "kasbon"].includes(payments[0]?.method);
+    const verifyOnly = confirming || record.verify_only === true || !offlineEligible;
+    const owner = crypto.getRandomValues(new Uint32Array(4)).join("-");
     const byKey = () => offlineDb.offlineOrders.where("idempotency_key").equals(key);
-    const claimed = await byKey().filter(r => r.sync_status === record.sync_status)
-      .modify({ sync_status: "syncing", verify_only: verifyOnly });
-    if (!claimed) continue;
+    // Compare and claim in a single Dexie write transaction, even without Web Locks.
+    const claimed = await byKey().filter(r => r.business_id === scope.businessId &&
+      r.outlet_id === scope.outletId && r.cashier_id === scope.userId &&
+      r.sync_status === record.sync_status && r.sync_owner === record.sync_owner &&
+      r.verify_only === record.verify_only && !waiting(r.sync_until))
+      .modify({ sync_status: "syncing", verify_only: verifyOnly, sync_owner: owner,
+        sync_until: Date.now() + leaseMs, last_error: undefined });
+    if (!claimed) break; // Another tab changed the FIFO head. Re-read before advancing.
+    const owned = () => byKey().filter(r => r.sync_status === "syncing" && r.sync_owner === owner);
+    const release = { sync_owner: undefined, sync_until: undefined };
     let receipt;
     try {
+      if (business_id !== scope.businessId || outlet_id !== scope.outletId || shift_id !== record.shift_id) {
+        throw new Error("Data usaha, cabang atau shift tidak cocok. Periksa nota bersama pemilik.");
+      }
       receipt = await lumaposApi.checkoutPos({
         ...record.payload,
         idempotency_key: key,
         is_offline_synced: true,
         local_created_at: record.local_created_at,
         offline_check: {
-          cashier_id: record.cashier_id ?? scope.userId,
+          cashier_id: scope.userId,
           net_amount: record.net_amount,
           verify_only: verifyOnly,
         },
@@ -135,19 +157,22 @@ async function flush(scope: QueueScope): Promise<SyncResult> {
     } catch (err) {
       const status = (err as {status?: number})?.status;
       const transient = !navigator.onLine || isTransportFailure(err) || status === 401 || status === 423 || status === 403;
-      await byKey().filter(r => r.sync_status === "syncing").modify({
+      const changed = await owned().modify({
+        ...release,
         sync_status: transient ? "pending" : "conflict",
         retry_count: record.retry_count + (transient ? 0 : 1),
         last_error: transient ? undefined : (err instanceof Error ? err.message.slice(0, 200) : "Periksa transaksi."),
       });
-      if (transient) break;
+      if (transient || !changed) break;
       continue;
     }
     // A failed local write must leave this key recoverable, even after a server commit.
-    const confirmed = await byKey().filter(r => r.sync_status !== "synced").modify({
+    const confirmed = await owned().modify({
+      ...release, synced_at: Date.now(),
       sync_status: "synced", server_invoice: receipt.invoice_number, payload: {}, last_error: undefined,
     });
-    if (confirmed) synced++;
+    if (!confirmed) break;
+    synced++;
   }
   if (queue.length) emitOfflineSyncUpdate();
   const counts = await getOfflineQueueCounts(scope);
@@ -163,6 +188,8 @@ export function startOfflineSyncEngine(
   let stopped = false;
   let timer: number | undefined;
   let delay = 5000;
+  let running = false;
+  let rerun = false;
   const schedule = () => {
     window.clearTimeout(timer);
     if (stopped || !navigator.onLine) return;
@@ -171,15 +198,22 @@ export function startOfflineSyncEngine(
   };
   const triggerSync = () => {
     if (stopped || !navigator.onLine) return;
+    if (running) { rerun = true; return; }
+    running = true;
+    window.clearTimeout(timer);
     void syncOfflineOrdersQueue(scope).then((res) => {
       if (stopped) return;
       if (res.synced) onSynced?.(res);
       if (res.remaining) schedule();
       else delay = 5000;
-    }).catch(schedule);
+    }).catch(schedule).finally(() => {
+      running = false;
+      if (rerun) { rerun = false; triggerSync(); }
+    });
   };
   triggerSync();
   window.addEventListener("online", triggerSync);
+  window.addEventListener("pageshow", triggerSync);
   window.addEventListener("focus", triggerSync);
   window.addEventListener("lumapos:server-restored", triggerSync);
   window.addEventListener("lumapos:offline-enqueued", triggerSync);
@@ -187,6 +221,7 @@ export function startOfflineSyncEngine(
     stopped = true;
     window.clearTimeout(timer);
     window.removeEventListener("online", triggerSync);
+    window.removeEventListener("pageshow", triggerSync);
     window.removeEventListener("focus", triggerSync);
     window.removeEventListener("lumapos:server-restored", triggerSync);
     window.removeEventListener("lumapos:offline-enqueued", triggerSync);
@@ -200,6 +235,6 @@ export async function listLocalReceipts(scope: QueueScope | null) {
   const sorted = rows.sort((a,b) => a.local_created_at.localeCompare(b.local_created_at));
   return [...sorted.filter(r => r.sync_status !== "synced"),
     ...sorted.filter(r => r.sync_status === "synced").slice(-10).reverse()]
-    .map(({ idempotency_key, local_invoice_ref, net_amount, sync_status, server_invoice, local_created_at, verify_only }) =>
-      ({ idempotency_key, local_invoice_ref, net_amount, sync_status, server_invoice, local_created_at, verify_only }));
+    .map(({ idempotency_key, local_invoice_ref, net_amount, sync_status, server_invoice, local_created_at, synced_at, verify_only }) =>
+      ({ idempotency_key, local_invoice_ref, net_amount, sync_status, server_invoice, local_created_at, synced_at, verify_only }));
 }

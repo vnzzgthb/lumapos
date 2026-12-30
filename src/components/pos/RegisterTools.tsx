@@ -79,17 +79,17 @@ export function RegisterTools({ scope, view, status, pending, busy, sync, paper,
                 {busy ? "Mengirim…" : online ? "Sinkronkan" : "Cek koneksi"}
               </button>
             </div>
-            <p className="text-xs leading-relaxed text-ink-secondary">Saat offline, biarkan kasir terbuka. Tunai dan kasbon tersimpan di perangkat hingga dikonfirmasi server.</p>
+            <p className="text-xs leading-relaxed text-ink-secondary">Nota tunai dan kasbon dikirim otomatis saat tersambung. Jika halaman tertutup, buka kembali dengan akun, cabang dan browser yang sama.</p>
             {failed ? <p role="alert">Antrean tidak terbaca. Jangan hapus data browser.</p>
               : rows.length === 0 ? <p className="text-xs">Belum ada nota lokal untuk kasir ini.</p> : (
                 <ul className="max-h-44 divide-y divide-pastel-lavender overflow-auto text-xs tabular-nums">
                   {rows.map(r => <li key={r.idempotency_key} className="flex flex-wrap justify-between gap-1 py-2">
                     <b>{r.local_invoice_ref}</b><span>{formatIDR(r.net_amount)}</span>
                     <span className="w-full break-words">{new Date(r.local_created_at).toLocaleString("id-ID")} · {
-                      r.sync_status === "synced" ? "Tercatat " + (r.server_invoice ?? "") :
+                      r.sync_status === "synced" ? "Tercatat " + (r.server_invoice ?? "") + (r.synced_at ? " pukul " + new Date(r.synced_at).toLocaleTimeString("id-ID") : "") :
                       r.sync_status === "conflict" ? "Perlu ditinjau" :
-                      r.verify_only ? "Periksa konfirmasi, jangan tagih ulang" :
-                      r.sync_status === "syncing" ? "Sedang dikirim" : "Menunggu"}</span>
+                      r.verify_only ? "Memeriksa nota, jangan tagih ulang" :
+                      r.sync_status === "syncing" ? "Sedang dikirim" : online ? "Menunggu giliran kirim" : "Tersimpan di perangkat"}</span>
                   </li>)}
                 </ul>
               )}

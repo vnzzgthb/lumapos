@@ -1,5 +1,6 @@
 'use client';
 
+import Decimal from "decimal.js";
 import { useReportPages } from "@/hooks/useReportPages";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -68,7 +69,8 @@ export default function OwnerAccountingPage() {
         startDate,
         endDate,
         selectedOutletId || undefined,
-        details
+        details,
+        true
       ),
     enabled: !demoMode && Boolean(me?.businessId),
   });
@@ -101,6 +103,7 @@ export default function OwnerAccountingPage() {
     }));
   }, [demoMode, demoJournals, accountingQuery.data?.journals]);
 
+  const review = accountingQuery.isError ? undefined : accountingQuery.data?.integrity;
   const preview = useReportPages(journals, [me?.businessId, selectedOutletId, startDate, endDate].join("/"));
   const journalCount = demoMode ? journals.length : accountingQuery.data?.journal_count ?? 0;
   const st = useMemo(
@@ -118,6 +121,13 @@ export default function OwnerAccountingPage() {
       livePriorYtdExtra,
     ]
   );
+
+  const reportsMatch = st.isJournalBalanced && st.balanceSheet.isBalanced &&
+    (!review || new Decimal(review.profit).eq(st.pnl.netProfit));
+  const attention = !reportsMatch || Boolean(review && (review.saleIssues + review.missingMoves +
+    review.stockIssues + review.cashIssues + review.journalIssues + review.unallocated > 0));
+  const ReviewIcon = attention ? AlertTriangle : CheckCircle2;
+  const hasActivity = Boolean(journalCount || review?.sales);
 
   const effectiveTaxType = demoMode ? demoTaxEntityType : st.taxEstimate.taxEntityType;
   const effectivePriorYtd = demoMode ? priorYtdGrossRevenue : livePriorYtdExtra;
@@ -187,26 +197,19 @@ export default function OwnerAccountingPage() {
 
       {/* Integrity Banner + Action */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold ${
-              st.isJournalBalanced && st.balanceSheet.isBalanced
-                ? "bg-semantic-upBg text-semantic-up"
-                : "bg-semantic-downBg text-semantic-down"
-            }`}
-          >
-            {st.isJournalBalanced && st.balanceSheet.isBalanced ? (
-              <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
-            ) : (
-              <AlertTriangle className="h-4 w-4" strokeWidth={2} />
-            )}
-            <span>
-              {st.isJournalBalanced && st.balanceSheet.isBalanced
-                ? "Double-Entry SAK EMKM Seimbang 100% (Dr = Cr | Aset = Kewajiban + Ekuitas)"
-                : "Peringatan: Perlu Rekonsiliasi Jurnal"}
-            </span>
+        {!demoMode && !review ? (
+          <span role="status" className="text-sm text-ink-secondary">
+            {accountingQuery.isError ? "Rekonsiliasi belum tersedia" : "Memeriksa catatan…"}
           </span>
-        </div>
+        ) : (
+          <span role="status" className={`inline-flex items-center gap-2 rounded-full px-3 py-2 text-xs font-bold ${
+            attention ? "bg-semantic-downBg text-semantic-down" : "bg-pastel-lilac text-ink-primary"
+          }`}>
+            <ReviewIcon className="size-4 shrink-0" strokeWidth={1.75} />
+            {attention ? "Ada catatan yang perlu diperiksa" : !hasActivity
+              ? "Belum ada transaksi pada periode ini" : "Jurnal dan neraca seimbang"}
+          </span>
+        )}
 
         <button
           onClick={() => {
@@ -219,6 +222,37 @@ export default function OwnerAccountingPage() {
           <span>Input Jurnal Penyesuaian</span>
         </button>
       </div>
+
+      {!demoMode && review && (
+        <section aria-label="Rekonsiliasi otomatis" className="space-y-3 rounded-2xl bg-white p-4 text-sm shadow-bento">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold tabular-nums">Rekonsiliasi otomatis · {review.sales} nota selesai</h2>
+            <button type="button" disabled={accountingQuery.isFetching} onClick={() => void accountingQuery.refetch()}
+              className="rounded-full bg-pastel-lilac px-4 py-2 text-xs font-bold disabled:opacity-60">
+              {accountingQuery.isFetching ? "Memeriksa…" : "Periksa lagi"}
+            </button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {([
+              ["Nota dan pembayaran", review.saleIssues, review.sales, "Cocokkan pembayaran, biaya dan laba kotor dengan jurnal penjualan."],
+              ["Mutasi penjualan", review.missingMoves, review.sales, "Periksa nota dengan HPP tanpa mutasi keluar."],
+              ["Jurnal", review.journalIssues, journalCount, "Tinjau jurnal kosong atau debit dan kredit yang berbeda."],
+              ["Laba rugi dan neraca", Number(!reportsMatch), hasActivity, "Cek saldo awal, akun pendapatan dan beban."],
+              ["Stok saat ini", review.stockIssues, true, "Periksa stok negatif atau selisih dengan mutasi terakhir."],
+              ["Kas dan bank saat ini", review.cashIssues + review.unallocated, true, "Cek saldo per cabang dan kode akun serta pemetaan rekening."],
+            ] as const).map(([title, count, available, hint]) => (
+              <div key={title} className={`rounded-xl p-3 ${count ? "bg-pastel-rose" : "bg-pastel-lilac/30"}`}>
+                <h3 className="font-medium">{title}</h3>
+                <p className="text-xs tabular-nums">{count ? `${count} perlu ditinjau. ${hint}` :
+                  !available ? "Belum ada data" : "Tidak ada selisih terdeteksi"}</p>
+              </div>
+            ))}
+          </div>
+          {review.example && <p className="break-all font-medium">Periksa nota {review.example}</p>}
+          {review.unallocated > 0 && <p className="tabular-nums">{review.unallocated} kelompok rekening perlu dicocokkan manual karena jurnal lama belum menunjuk rekening.</p>}
+          <p className="text-xs text-ink-secondary">Nota dan jurnal mengikuti periode terpilih. Stok dan saldo rekening memakai data terkini. Pemeriksaan ini tidak mengubah data.</p>
+        </section>
+      )}
 
       {/* Tab Navigation */}
       <div className="flex flex-wrap gap-1 rounded-full border border-pastel-lilac bg-white/80 p-1 w-fit">

@@ -6,7 +6,7 @@ import ts from "typescript";
 // Run the real synchronization code with a small in-memory Dexie adapter.
 function fixture(rows, checkoutPos) {
   const collection = (items) => ({
-    toArray: async () => [...items],
+    toArray: async () => structuredClone(items),
     filter: (predicate) => collection(items.filter(predicate)),
     modify: async (fields) => { items.forEach((row) => Object.assign(row, fields)); return items.length; },
     delete: async () => items.forEach((row) => rows.splice(rows.indexOf(row), 1)),
@@ -32,7 +32,8 @@ function fixture(rows, checkoutPos) {
 const scope = { businessId: "shop", outletId: "A", userId: "one" };
 const row = (key, fields = {}) => ({
   idempotency_key: key, local_created_at: key, business_id: "shop", outlet_id: "A",
-  cashier_id: "one", payload: {}, retry_count: 0, sync_status: "pending", ...fields,
+  cashier_id: "one", shift_id: "shift", retry_count: 0, sync_status: "pending", ...fields,
+  payload: { business_id: "shop", outlet_id: "A", shift_id: "shift", payments: [{method:"cash"}], ...fields.payload },
 });
 
 test("Antrean FIFO hanya memulihkan dan mengirim pesanan sesuai penugasan", async () => {
@@ -180,6 +181,9 @@ test("Tanpa Web Locks, kegagalan tab lama tidak mengembalikan nota terkonfirmasi
   const second=fixture(rows,async()=>({order_id:"o",invoice_number:"INV-OK"}));
   const old=first.syncOfflineOrdersQueue(scope);
   await entered;
+  assert.equal((await second.syncOfflineOrdersQueue(scope)).synced, 0);
+  assert.equal(rows[0].sync_status, "syncing");
+  rows[0].sync_until=Date.now()-1;
   await second.syncOfflineOrdersQueue(scope);
   fail(new TypeError("Koneksi putus"));
   await old;
@@ -209,4 +213,44 @@ test("PWA menyajikan halaman pemulihan publik saat gerbang kasir gagal, melewati
   assert.equal((await visit("/owner")).status,503);
   status=401;
   assert.equal((await visit("/pos")).status,401);
+});
+
+test("Respons lama tidak menimpa konflik pemulihan setelah sewa habis",async()=>{
+  const rows=[row("a")];
+  let resolve;
+  const first=fixture(rows,()=>new Promise(done=>{resolve=done;}));
+  const pending=first.syncOfflineOrdersQueue(scope);
+  await new Promise(done=>setImmediate(done));
+  rows[0].sync_until=Date.now()-1;
+  const second=fixture(rows,async()=>{throw new Error("Periksa stok");});
+  assert.equal((await second.syncOfflineOrdersQueue(scope)).conflicts,1);
+  resolve({order_id:"late",invoice_number:"INV"});
+  assert.equal((await pending).synced,0);
+  assert.equal(rows[0].last_error,"Periksa stok");
+  assert.ok(rows[0].payload.payments);
+});
+
+test("Jangan kirim nota tanpa kasir, salah cabang atau salah shift",async()=>{
+  const rows=[row("a",{cashier_id:undefined}),row("b",{payload:{outlet_id:"B"}}),
+    row("c",{payload:{shift_id:"wrong"}})];
+  let sent=0;
+  const api=fixture(rows,async()=>{sent++;});
+  assert.equal((await api.syncOfflineOrdersQueue(scope)).conflicts,3);
+  assert.equal((await api.listConflictOfflineOrders(scope)).length,2);
+  await api.retryConflictOfflineOrders(scope);
+  assert.equal(sent,0);
+  assert.equal(rows[0].sync_status,"pending");
+});
+
+test("Pemulihan QRIS, transfer dan split hanya mengecek nota walau penanda lama hilang",async()=>{
+  const rows=[["qris"],["bank_transfer"],["cash","kasbon"],["kasbon"]].map((methods,i)=>
+    row(String(i),{payload:{payments:methods.map(method=>({method}))}}));
+  const flags=[];
+  const api=fixture(rows,async p=>{
+    flags.push(p.offline_check.verify_only);
+    return {order_id:"ok",invoice_number:"INV"};
+  });
+  assert.equal((await api.syncOfflineOrdersQueue(scope)).synced,4);
+  assert.deepEqual(flags,[true,true,true,false]);
+  assert.ok((await api.listLocalReceipts(scope)).every(r=>r.synced_at));
 });

@@ -6,6 +6,10 @@ Panduan memasang aplikasi kasir dan akuntansi LumaPOS dari [GitHub main](https:/
 
 **Sudah ada transaksi di VPS?** Langsung ke [Update VPS](#update-vps). Langkah instalasi di bawah hanya untuk sistem kosong. Jangan membuat ulang database, volume atau `.env.local` yang sudah digunakan.
 
+## Tahap 26B + 26C
+
+[Pemulihan antrean kasir dan rekonsiliasi otomatis](docs/TAHAP-26BC.md) tersedia di **Perangkat dan antrean** serta **Akuntansi**. Selesaikan sinkronisasi dan tutup shift sebelum update. Tidak perlu variabel baru atau migrasi tambahan setelah SQL 32.
+
 ## Tahap 26A
 
 [Keandalan checkout dan pemulihan nota](docs/TAHAP-26A.md) memakai SQL 32 setelah SQL 31. Nomor nota baru memiliki akhiran 12 karakter. Nomor lama tetap berlaku. Pertahankan `.env.local` dan selesaikan antrean sebelum pembaruan.

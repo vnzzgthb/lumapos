@@ -66,11 +66,14 @@ export async function POST(request: Request) {
     }
     if (!isUuid(payload.outlet_id)) return NextResponse.json({ error: "Cabang tidak valid." }, { status: 400 });
     const payments = payload.payments as Record<string, unknown>[];
+    // A lost response for a split or electronic payment may only recover an existing receipt.
+    const verifyOnly = check?.verify_only || ((check != null || payload.is_offline_synced === true) &&
+      (payments.length !== 1 || !["cash", "kasbon"].includes(String(payments[0]?.method))));
     const qr = payments.filter(p => p?.method === "qris");
     const native = payload.native_qris_revision;
     const result = await runCheckout(session.userId, async (client) => {
       let existing = false;
-      if (check?.verify_only || qr.length || native) {
+      if (verifyOnly || qr.length || native) {
         // Same key and transaction lock as process_pos_checkout. A separate query
         // after the wait sees the originating transaction's committed receipt.
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,0))", [payload.idempotency_key]);
@@ -80,7 +83,7 @@ export async function POST(request: Request) {
           [payload.idempotency_key, session.businessId, payload.outlet_id, session.userId, payload.shift_id]
         );
         existing = prior.rowCount === 1;
-        if (check?.verify_only && !existing) {
+        if (verifyOnly && !existing) {
           throw new CheckoutConflict("Nota belum ditemukan. Periksa mutasi pembayaran dan riwayat sebelum memproses ulang.");
         }
       }
@@ -114,7 +117,7 @@ export async function POST(request: Request) {
       if (checkoutResult.status !== "completed") {
         throw new CheckoutConflict("Nota telah dibatalkan atau direfund. Periksa riwayat transaksi.");
       }
-      if (native && !check?.verify_only) {
+      if (native && !verifyOnly) {
         const paid = payments.reduce((sum, p) => sum.plus(String(p.amount)), new Decimal(0));
         if (!paid.eq(checkoutResult.net_amount ?? "NaN")) {
           throw new CheckoutConflict("Tagihan berubah. Periksa mutasi QRIS sebelum memproses ulang.");

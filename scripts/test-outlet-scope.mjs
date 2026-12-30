@@ -253,6 +253,7 @@ try {
   // Use actual product and staff handlers. Only login is simulated. Use the actual auth role for license limits.
   const outletApi = loadTs("api/outletScope");
   const modules = {
+    "@/lib/db/reconciliation": loadTs("db/reconciliation"),
     "@/lib/api/outletScope": outletApi,
     "./outletScope": outletApi,
     "@/lib/db/pool": {withUserDbContext,dbQuery},

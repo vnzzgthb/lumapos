@@ -356,9 +356,9 @@ export const lumaposApi = {
       return batch.total === first.total ? batch.shifts : [];
     });
   },
-  getFinancialStatements: async (startDate: string, endDate: string, outletId?: string, details = true) => {
+  getFinancialStatements: async (startDate: string, endDate: string, outletId?: string, details = true, integrity = false) => {
     const load = (page: number) => apiFetch<LiveAccountingResponse>(
-      `/api/owner/accounting${queryStr({ startDate, endDate, outletId, page: String(page), view: details ? undefined : "summary" })}`
+      `/api/owner/accounting${queryStr({ startDate, endDate, outletId, page: String(page), view: details ? undefined : "summary", integrity: integrity && page === 1 ? "1" : undefined })}`
     );
     const first = await load(1);
     if (!details) return first;

@@ -300,6 +300,11 @@ async function reconcile(expectedSales,source=db){
   for(const owner of owners){
     const n=branches.filter(b=>b.owner===owner).reduce((a,b)=>a+b.sales,0);
     assert.equal(await dashboard(owner),n*price);
+    const {integrity}=await request("/api/owner/accounting?view=summary&integrity=1",owner.cookie);
+    assert.deepEqual({...integrity,profit:Number(integrity.profit)},{
+      sales:n,saleIssues:0,example:null,missingMoves:0,stockIssues:0,
+      cashIssues:0,unallocated:0,journalIssues:0,profit:n*(price-cost),
+    });
     await until(()=>owner.events.size>=n);
     assert.equal(owner.events.size,n);
   }
@@ -440,6 +445,9 @@ try {
     assert.equal((await db.query("SELECT count(*)::int n FROM audit_logs WHERE action='QRIS_MDR_PERMISSION'")).rows[0].n,1);
     const balances=await db.query("SELECT current_balance::int AS balance FROM financial_accounts WHERE id IN ($1,$2) ORDER BY coa_code",[bank,account]);
     assert.deepEqual(balances.rows,[{balance:4950},{balance:0}]);
+    const {integrity}=await request("/api/owner/accounting?view=summary&integrity=1",owner.cookie);
+    assert.deepEqual([integrity.sales,integrity.saleIssues,integrity.cashIssues,Number(integrity.profit)],
+      [1,0,0,price-cost-50]);
     console.log("OK Satu nota, pembayaran Rp5.000, MDR toko Rp50, settlement Rp4.950, stok dan audit sesuai");
   } else if(commerce) {
     await seed();

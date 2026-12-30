@@ -166,6 +166,17 @@ export interface LiveStaffPayload {
 }
 
 export interface LiveAccountingResponse {
+  integrity?: {
+    sales: number;
+    saleIssues: number;
+    example: string | null;
+    missingMoves: number;
+    stockIssues: number;
+    cashIssues: number;
+    unallocated: number;
+    journalIssues: number;
+    profit: string;
+  };
   journal_count?: number;
   cash_flow?: {
     operating_in: string | number;

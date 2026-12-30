@@ -10,18 +10,17 @@ with sync_playwright() as w:
     b = w.chromium.launch(executable_path=os.getenv('LUMAPOS_CHROMIUM') or None)
     c = b.new_context(viewport={'width': 1366, 'height': 900}, timezone_id='Asia/Jakarta', reduced_motion='reduce')
     c.add_cookies([{'url': v['base'], 'name': x.split('=', 1)[0], 'value': x.split('=', 1)[1]} for x in v['cookie'].split('; ')])
-    p = c.new_page()
-    p.set_default_timeout(10000)
+    c.set_default_timeout(10000)
     errors = []
     requests = []
-    p.on('pageerror', lambda e: errors.append(str(e)))
-    p.on('request', lambda r: requests.append(r.post_data_json) if r.method == 'POST' and r.url.endswith('/api/pos/checkout') else None)
+    c.on('pageerror', lambda e: errors.append(str(e)))
+    c.on('request', lambda r: requests.append(r.post_data_json) if r.method == 'POST' and r.url.endswith('/api/pos/checkout') else None)
 
     def btn(n):
         return p.get_by_role('button', name=n, exact=True)
 
     try:
-        p.add_init_script("""(() => {
+        c.add_init_script("""(() => {
    window.sent=[];
    Object.defineProperty(navigator, 'usb', {configurable:true,value:{requestDevice:async()=>({
     open:async()=>{},selectConfiguration:async()=>{},claimInterface:async()=>{},releaseInterface:async()=>{},close:async()=>{},
@@ -29,6 +28,7 @@ with sync_playwright() as w:
     transferOut:async(n,bytes)=>{window.sent.push([...bytes]);return {status:'ok',bytesWritten:bytes.length}}
    })}})
   })()""")
+        p = c.new_page()
         p.goto(v['base'] + '/pos', wait_until='domcontentloaded')
         p.wait_for_timeout(1100)
 
@@ -100,9 +100,21 @@ with sync_playwright() as w:
         assert '3 menunggu' in body()
         assert 'Roti uji' not in body()
         assert show.is_closed()
+        p.close()
+        # Chromium can still send requests from a service worker after its last tab closes.
+        def unavailable(route):
+            route.abort('internetdisconnected')
+        c.route(v['base'] + '/pos', unavailable)
+        p = c.new_page()
+        r = p.goto(v['base'] + '/pos', wait_until='domcontentloaded')
+        assert r.from_service_worker
+        p.get_by_text('Server belum bisa dijangkau').wait_for()
+        assert 'Roti uji' not in body()
+        c.unroute(v['base'] + '/pos', unavailable)
         c.set_offline(False)
         p.get_by_text('Roti uji', exact=True).first.wait_for(timeout=24000)
         tools()
+        p.locator("#register-tools-title").wait_for()
         p.wait_for_function("document.querySelector('dialog[aria-labelledby=register-tools-title]').innerText.split('Tercatat').length===4", timeout=20000)
         print('recovery + sync x3 OK', flush=True)
         assert len(requests) == 3
@@ -192,6 +204,9 @@ with sync_playwright() as w:
         search.fill('akuntansi')
         p.get_by_role('button', name=re.compile('Akuntansi.*Buka di mode Lanjutan')).click()
         p.wait_for_url('**/owner/accounting')
+        panel = p.get_by_role('region', name='Rekonsiliasi otomatis')
+        panel.get_by_text('Rekonsiliasi otomatis · 4 nota selesai').wait_for()
+        assert panel.get_by_text('Tidak ada selisih terdeteksi').count() == 6, panel.inner_text()
         assert btn('Lanjutan').get_attribute('aria-pressed') == 'true'
         check_mode()
         result = c.request.post(v['base'] + '/api/pos/shift', headers={'Origin': v['base']},

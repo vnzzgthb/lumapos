@@ -41,6 +41,13 @@ export async function testCheckout({ base, db, request, clerks, payload, price, 
       stock: initial - n,
     });
   }
+  for (const methods of [["qris"], ["bank_transfer"], ["cash", "kasbon"]]) {
+    const candidate = payload(clerk);
+    candidate.payments = methods.map(method => ({...candidate.payments[0], method}));
+    await post({...candidate, is_offline_synced: true,
+      offline_check: {cashier_id: userId, net_amount: price, verify_only: false}}, 400);
+  }
+  await check(0);
   const first = await post(payload(clerk));
   await db.query(`CREATE SEQUENCE test_invoice_attempt;
     CREATE FUNCTION test_collision() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -152,4 +159,37 @@ export async function testCheckout({ base, db, request, clerks, payload, price, 
     [0, 0, 0, 0, 0],
   );
   console.log("OK Baris berulang melebihi stok dibatalkan utuh dan buku besar cocok");
+
+  const path = "/api/owner/accounting?view=summary&integrity=1&outletId=";
+  const report = async (branch, dates = "") =>
+    (await request(path + branch.o + dates, branch.owner.cookie)).integrity;
+  await request(path + o, clerk.cookie, null, null, 403);
+  const healthy = await report(clerk.branch);
+  assert.deepEqual({ ...healthy, profit: Number(healthy.profit) }, {
+    sales: 5, saleIssues: 0, example: null, missingMoves: 0, stockIssues: 0,
+    cashIssues: 0, unallocated: 0, journalIssues: 0, profit: 19000,
+  });
+  // Inject independent discrepancies only in this disposable loopback fixture.
+  await db.query("UPDATE order_financial_metrics SET gross_profit=gross_profit+1 WHERE order_id=$1", [first.order_id]);
+  await db.query("UPDATE order_payments SET amount=amount-1 WHERE order_id=$1", [second.order_id]);
+  await db.query("UPDATE inventory_balances SET qty_on_hand=qty_on_hand+1 WHERE product_id=$1", [product]);
+  await db.query("UPDATE financial_accounts SET current_balance=current_balance+1 WHERE id=$1", [drawer]);
+  await db.query("INSERT INTO journal_entries(business_id,outlet_id,reference_type,description) VALUES($1,$2,'manual','Test')",[b,o]);
+  await db.query("DELETE FROM stock_movements WHERE reference_id=$1 AND reference_type='pos_order'", [first.order_id]);
+  const flagged = await report(clerk.branch);
+  assert.equal(flagged.missingMoves, 1);
+  assert.equal(flagged.saleIssues, 2);
+  assert.ok([first.invoice_number,second.invoice_number].includes(flagged.example));
+  assert.equal(flagged.cashIssues, 1);
+  assert.equal(flagged.journalIssues, 1);
+  assert.equal(flagged.stockIssues, 1);
+  const past = await report(clerk.branch, "&startDate=2000-01-01&endDate=2000-01-02");
+  assert.deepEqual([past.sales,past.saleIssues,past.journalIssues,past.stockIssues,past.cashIssues], [0,0,0,1,1]);
+  for (const branch of [other.branch, clerks[2].branch]) {
+    const clean = await report(branch);
+    assert.deepEqual([clean.sales,clean.example,clean.journalIssues,clean.stockIssues,clean.cashIssues],[0,null,0,0,0]);
+  }
+  const foreign = await request(path + o, clerks[2].branch.owner.cookie);
+  assert.deepEqual(foreign.integrity,await report(clerks[2].branch));
+  console.log("OK Selisih nota, jurnal, kas, stok, periode dan isolasi usaha/cabang");
 }
