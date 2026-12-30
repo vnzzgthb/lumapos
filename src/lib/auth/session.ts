@@ -7,8 +7,8 @@ export const PIN_LOCK_COOKIE_NAME = "lumapos_pin_locked";
 
 // Batas tidak aktif 15 menit (auto-logout di client & server)
 export const SESSION_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
-const SESSION_SCHEMA_VERSION = 2;
-const SESSION_ABSOLUTE_TTL = "2h";
+const SESSION_SCHEMA_VERSION = 3;
+const SESSION_SECONDS = 2 * 60 * 60;
 
 export interface SessionPayload {
   userId: string;
@@ -46,7 +46,7 @@ export function isHttpsRequest(request?: Request): boolean {
 export function getSessionCookieOptions(request?: Request) {
   return {
     httpOnly: true,
-    secure: isHttpsRequest(request),
+    secure: isHttpsRequest() || isHttpsRequest(request),
     sameSite: "lax" as const,
     path: "/",
   };
@@ -55,15 +55,37 @@ export function getSessionCookieOptions(request?: Request) {
 export async function signSessionToken(payload: SessionPayload): Promise<string> {
   return new SignJWT({ ...payload, v: SESSION_SCHEMA_VERSION })
     .setProtectedHeader({ alg: "HS256" })
+    .setIssuer("lumapos")
+    .setAudience("session")
     .setIssuedAt()
-    .setExpirationTime(SESSION_ABSOLUTE_TTL)
+    .setExpirationTime(
+      Math.floor(Math.min(payload.expiresAtMs ?? Infinity, Date.now() + SESSION_SECONDS * 1000) / 1000),
+    )
     .sign(getSecretKey());
 }
 
 export async function verifySessionToken(token: string): Promise<SessionPayload | null> {
   try {
-    const { payload } = await jwtVerify(token, getSecretKey(), { algorithms: ["HS256"], requiredClaims: ["exp", "iat"] });
-    if (payload.v !== SESSION_SCHEMA_VERSION || typeof payload.exp !== "number") {
+    const { payload } = await jwtVerify(token, getSecretKey(), {
+      algorithms: ["HS256"],
+      issuer: "lumapos",
+      audience: "session",
+      requiredClaims: ["exp", "iat"],
+    });
+    if (
+      payload.v !== SESSION_SCHEMA_VERSION ||
+      typeof payload.exp !== "number" ||
+      typeof payload.iat !== "number" ||
+      payload.iat > Date.now() / 1000 + 30 ||
+      payload.exp - payload.iat > SESSION_SECONDS ||
+      typeof payload.userId !== "string" ||
+      !payload.userId ||
+      typeof payload.sessionId !== "string" ||
+      !payload.sessionId ||
+      !["owner", "co_owner_finance", "outlet_manager", "cashier", "warehouse_staff"].includes(
+        String(payload.role),
+      )
+    ) {
       return null;
     }
     return {
@@ -84,18 +106,43 @@ export async function verifySessionToken(token: string): Promise<SessionPayload 
   }
 }
 
+// A keepalive is valid only for the device that requested it and never extends the main token.
+export async function signActivity(id: SessionPayload["sessionId"]) {
+  if (!id) throw new Error("ID sesi tidak tersedia.");
+  return new SignJWT({})
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuer("lumapos")
+    .setAudience("activity")
+    .setSubject(id)
+    .setIssuedAt()
+    .setExpirationTime(Math.floor((Date.now() + SESSION_IDLE_TIMEOUT_MS) / 1000))
+    .sign(getSecretKey());
+}
+
+export async function validActivity(value: string | undefined, id: SessionPayload["sessionId"]) {
+  if (!value || !id) return false;
+  try {
+    await jwtVerify(value, getSecretKey(), {
+      algorithms: ["HS256"],
+      issuer: "lumapos",
+      audience: "activity",
+      subject: id,
+      requiredClaims: ["iat", "exp"],
+      maxTokenAge: SESSION_IDLE_TIMEOUT_MS / 1000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function getServerSession(allowRenewal = false): Promise<SessionPayload | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!token) return null;
-
-  const lastActiveRaw = cookieStore.get(LAST_ACTIVE_COOKIE_NAME)?.value;
-  if (!lastActiveRaw) return null;
-  const lastActive = Number(lastActiveRaw);
-  if (!Number.isFinite(lastActive) || Date.now() - lastActive > SESSION_IDLE_TIMEOUT_MS) {
-    return null;
-  }
-
-  const session=await verifySessionToken(token);
-  return session?.renewalOnly && !allowRenewal ? null : session;
+  const session = await verifySessionToken(token);
+  if (!session || (session.renewalOnly && !allowRenewal)) return null;
+  return (await validActivity(cookieStore.get(LAST_ACTIVE_COOKIE_NAME)?.value, session.sessionId))
+    ? session
+    : null;
 }

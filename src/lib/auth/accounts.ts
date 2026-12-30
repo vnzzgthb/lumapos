@@ -1,3 +1,4 @@
+import { checkSessionRevokedStatus } from "@/lib/api/routeHelpers";
 import { after, NextResponse } from "next/server";
 import { createHmac, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -23,10 +24,16 @@ export async function allow(scope: string, limit: number, seconds: number) {
     VALUES($1,1,now()+$2*interval '1 second') ON CONFLICT(bucket) DO UPDATE SET
     hits=CASE WHEN auth_limits.until_at<=now() THEN 1 ELSE auth_limits.hits+1 END,
     until_at=CASE WHEN auth_limits.until_at<=now() THEN excluded.until_at ELSE auth_limits.until_at END
-    WHERE auth_limits.until_at<=now() OR auth_limits.hits<$3 RETURNING hits`,
+    WHERE auth_limits.until_at<=now() OR auth_limits.hits<=$3 RETURNING hits`,
     [digest(scope), seconds, limit],
   );
   if (Math.random() < 0.02) await authQuery("DELETE FROM public.auth_limits WHERE until_at<=now()");
+  if (r.rows[0]?.hits === limit + 1) {
+    const kind = scope.startsWith("reset-") ? "limit_recovery"
+      : /^(manage|confirm):/.test(scope) ? "limit_account" : "limit_login";
+    await authQuery("INSERT INTO public.security_events(kind) VALUES($1)", [kind]);
+    return false;
+  }
   return !!r.rowCount;
 }
 
@@ -56,10 +63,9 @@ export function deviceName(ua: string) {
 
 export async function active(s: SessionPayload) {
   if (!s.sessionId) return false;
+  if (s.businessId) return (await checkSessionRevokedStatus(s)) === "active";
   const result = await authQuery(
-    s.businessId
-      ? "SELECT 1 FROM public.active_sessions WHERE user_id=$1 AND id=$2 AND NOT is_revoked"
-      : "SELECT 1 FROM public.auth_devices WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL AND created_at>now()-interval '2 hours'",
+    "SELECT 1 FROM public.auth_devices WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL AND created_at>now()-interval '2 hours'",
     [s.userId, s.sessionId],
   );
   return !!result.rowCount;

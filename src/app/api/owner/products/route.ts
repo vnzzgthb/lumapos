@@ -629,7 +629,7 @@ export async function POST(request: Request) {
   if ("response" in auth) return auth.response;
   const { session } = auth;
 
-  const body = await readJson(request);
+  const body = await readJson(request, 5 * 1024 * 1024);
   if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
   if (!canSelectOutlet(session) && ["bulk_import", "create_category", "delete_category"].includes(String(body.action))) {
@@ -963,7 +963,7 @@ export async function PATCH(request: Request) {
   if ("response" in auth) return auth.response;
   const { session } = auth;
 
-  const body = await readJson(request);
+  const body = await readJson(request, 5 * 1024 * 1024);
   if (!body || !isUuid(body.id)) {
     return NextResponse.json({ error: "ID produk valid wajib dikirim." }, { status: 400 });
   }

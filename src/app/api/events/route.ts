@@ -77,7 +77,7 @@ export async function GET(request: Request) {
         checking = true;
         try {
           if (process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW !== "true") {
-            if (session.sessionId && await checkSessionRevokedStatus(session.sessionId, session.userId) !== "active")
+            if (session.sessionId && await checkSessionRevokedStatus(session) !== "active")
               return cleanup();
             const assigned = await withUserDbContext(session.userId, client => hasCurrentAssignment(client, session));
             if (!assigned || !(await checkTenantAccessByBusinessId(businessId, true)).ok) return cleanup();

@@ -297,10 +297,10 @@ export const lumaposApi = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  deleteSuperAdminTenant: (id: string, confirmUsername: string, businessId: string | null) =>
+  deleteSuperAdminTenant: (id: string, confirmUsername: string, businessId: string | null, proof: { confirmPassword: string; confirmCode: string }) =>
     apiFetch<{ deleted: boolean; archived: boolean }>(`/api/superadmin/tenants?id=${encodeURIComponent(id)}`, {
       method: "DELETE",
-      body: JSON.stringify({ confirmUsername, businessId }),
+      body: JSON.stringify({ confirmUsername, businessId, ...proof }),
     }),
   getPublicReceipt: (publicToken: string) =>
     apiFetch<{

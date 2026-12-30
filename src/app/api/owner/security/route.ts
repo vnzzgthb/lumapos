@@ -14,6 +14,17 @@ const GET_ROLES = ["owner", "co_owner_finance"] as const;
 const APPROVAL_ROLES = ["owner"] as const;
 const OWNER_ONLY = ["owner"] as const;
 
+// Only approved scalar fields may reach a browser, even for historical records.
+function auditSummary(data: unknown) {
+  if (!data || typeof data !== "object") return null;
+  const keys = ["status", "is_active", "role", "outlet_id", "amount", "quantity", "qty", "total",
+    "grand_total", "sell_price", "stock", "payment_method", "payment_status", "cash_variance",
+    "is_revoked", "is_trusted_terminal", "request_type", "action", "discount", "sku"];
+  return Object.fromEntries(Object.entries(data).filter(([key, value]) =>
+    keys.includes(key) && (typeof value === "boolean" || typeof value === "number" ||
+      (typeof value === "string" && value.length <= 80))));
+}
+
 export async function GET(request: Request) {
   const auth = await requireRole(GET_ROLES);
   if ("response" in auth) return auth.response;
@@ -35,6 +46,9 @@ export async function GET(request: Request) {
 
   try {
     const data = await withUserDbContext(session.userId, async (client) => {
+      if (filterOutletId && !(await client.query(
+        "SELECT 1 FROM public.outlets WHERE business_id=$1 AND id=$2", [session.businessId, filterOutletId]
+      )).rowCount) throw { code: "42501" };
       await client.query("SELECT public.expire_due_approvals($1,$2)", [session.businessId, filterOutletId]);
       const scope = [session.businessId, filterOutletId];
       const range = [...scope, period.start, period.end];
@@ -78,9 +92,9 @@ export async function GET(request: Request) {
         ),
         report ? { rows: [] } :
         client.query(
-          `SELECT s.id, s.user_id, up.full_name, up.email, s.outlet_id, o.name AS outlet_name,
+          `SELECT s.id, s.user_id, up.full_name, s.outlet_id, o.name AS outlet_name,
                   COALESCE(sm.role::text, 'cashier') AS user_role,
-                  s.device_name, s.user_agent, s.ip_address, s.is_trusted_terminal,
+                  s.device_name, network(set_masklen(s.ip_address, CASE family(s.ip_address) WHEN 4 THEN 24 ELSE 48 END))::text AS ip_address, s.is_trusted_terminal,
                   s.is_revoked, s.revoked_at, s.last_active_at, s.created_at
            FROM public.active_sessions s
            LEFT JOIN public.users_profile up ON up.id = s.user_id
@@ -94,7 +108,9 @@ export async function GET(request: Request) {
           [session.businessId, filterOutletId]
         ),
         report ? { rows: [] } : client.query(
-          `SELECT a.*, up.full_name AS actor_name
+          `SELECT a.id, a.actor_role, a.action, a.entity_name, a.entity_id, a.created_at,
+                  network(set_masklen(a.ip_address, CASE family(a.ip_address) WHEN 4 THEN 24 ELSE 48 END))::text AS ip_address,
+                  a.old_data, a.new_data, up.full_name AS actor_name
            FROM public.audit_logs a
            LEFT JOIN public.users_profile up ON up.id = a.actor_id
            WHERE a.business_id = $1
@@ -135,7 +151,7 @@ export async function GET(request: Request) {
         },
         approvals: approvals.rows.slice(0, pending + limit),
         activeSessions: activeSessions.rows,
-        auditLogs: auditLogs.rows.slice(0, limit),
+        auditLogs: auditLogs.rows.slice(0, limit).map(a => ({ ...a, old_data: auditSummary(a.old_data), new_data: auditSummary(a.new_data) })),
         cartCancellations: cartCancellations.rows.slice(0, limit),
       };
     });

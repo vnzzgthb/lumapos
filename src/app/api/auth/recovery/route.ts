@@ -54,7 +54,7 @@ export async function POST(request: Request) {
   if (process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true") return fail("Tidak tersedia di demo.", 403);
   try {
     if (Number(request.headers.get("content-length")) > 4096) return fail("Data terlalu besar.", 413);
-    const data = await readJson(request);
+    const data = await readJson(request, 16 * 1024);
     if (!data) return fail("Data tidak valid.");
     if (!(await allow("reset-ip:" + (extractClientIp(request) ?? "local"), 20, 900)))
       return fail("Tunggu 15 menit.", 429);

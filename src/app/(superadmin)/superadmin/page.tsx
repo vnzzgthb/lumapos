@@ -1,4 +1,5 @@
 'use client';
+import { SecurityMonitor, useAdminConfirmation } from "@/components/AdminSecurity";
 import AccountSecurity from "@/components/AccountSecurity";
 import Image from "next/image";
 
@@ -75,6 +76,7 @@ export default function SuperAdminPage() {
     durationText: string;
   } | null>(null);
 
+  const { confirmAction, dialog } = useAdminConfirmation();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -167,7 +169,13 @@ export default function SuperAdminPage() {
     setFeedback(null);
     setBusy(true);
     try {
-      await lumaposApi.updateSuperAdminTenant({ id:row.id, version:row.version, ...fields });
+      const action = fields.resetPassword ? "Atur ulang sandi dan keluarkan pemilik dari semua perangkat" :
+        fields.status ? (fields.status === "active" ? "Aktifkan kembali akses" : "Tangguhkan akses pemilik dan pegawai") :
+        fields.setLifetime ? "Aktifkan lisensi tanpa batas waktu" :
+        fields.extendDays ? `Perpanjang lisensi ${fields.extendDays} hari` : "Simpan perubahan profil dan batas akun";
+      const proof = await confirmAction(`${action} untuk ${row.username}`);
+      if (!proof) return;
+      await lumaposApi.updateSuperAdminTenant({ id:row.id, version:row.version, ...fields, ...proof });
       setSelected(null);
       setFeedback(message);
       if (typeof fields.resetPassword === "string") {
@@ -186,17 +194,12 @@ export default function SuperAdminPage() {
 
   const handleToggleStatus = (row: PlatformTenantRow) => {
     const suspend = row.status === "active";
-    if (window.confirm(suspend ? `Tangguhkan akses pemilik dan pegawai ${row.username}?` :
-        `Cabut penangguhan ${row.username}? Masa berlaku tidak berubah.`)) {
-      void save(row, {status:suspend ? "suspended" : "active"}, suspend ?
-        `Akses ${row.username} ditangguhkan.` : `Penangguhan ${row.username} dicabut.`);
-    }
+    void save(row, {status:suspend ? "suspended" : "active"}, suspend ?
+      `Akses ${row.username} ditangguhkan.` : `Penangguhan ${row.username} dicabut.`);
   };
 
   const handleResetOwnerPassword = (row: PlatformTenantRow) => {
-    if (window.confirm(`Atur ulang sandi ${row.username} dan keluarkan pemilik dari semua perangkat?`)) {
-      void save(row, {resetPassword:generateStrongTempPassword()}, `Sandi sementara untuk ${row.username} dibuat.`);
-    }
+    void save(row, {resetPassword:generateStrongTempPassword()}, `Sandi sementara untuk ${row.username} dibuat.`);
   };
 
   const handleDelete = async (event: React.FormEvent) => {
@@ -206,7 +209,9 @@ export default function SuperAdminPage() {
     setErrorMsg(null);
     try {
       const { id, username, business_id } = deleteTarget;
-      const { archived } = await lumaposApi.deleteSuperAdminTenant(id, confirmation.trim(), business_id);
+      const proof = await confirmAction(`${business_id ? "Arsipkan usaha dan cabut akses" : "Hapus akun"} ${username}`);
+      if (!proof) return;
+      const { archived } = await lumaposApi.deleteSuperAdminTenant(id, confirmation.trim(), business_id, proof);
       if (issuedCred?.username === username) setIssuedCred(null);
       deleteDialog.current?.close();
       setFeedback(archived
@@ -285,7 +290,8 @@ export default function SuperAdminPage() {
           </button>
         </div>
 
-        {process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW!=="true" && <AccountSecurity />}
+        {process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW!=="true" && <><AccountSecurity /><SecurityMonitor /></>}
+        {dialog}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {([
             ["valid", "Lisensi aktif", activeCount],

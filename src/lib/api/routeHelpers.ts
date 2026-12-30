@@ -23,13 +23,17 @@ export function markSessionRevoked(sessionId: string) {
 }
 
 export async function checkSessionRevokedStatus(
-  sessionId: string, userId: string
+  session: SessionPayload
 ): Promise<"active" | "revoked" | "db_error"> {
+  const { sessionId, userId, businessId, outletId } = session;
+  if (!sessionId || !businessId) return "revoked";
   if ((revokedSessionCache.get(sessionId) ?? 0) > Date.now()) return "revoked";
   try {
     const result = await authQuery(
-      "SELECT 1 FROM public.active_sessions WHERE id=$1 AND user_id=$2 AND NOT is_revoked",
-      [sessionId, userId]
+      `SELECT 1 FROM public.active_sessions WHERE id=$1 AND user_id=$2 AND NOT is_revoked
+       AND business_id=$3 AND outlet_id IS NOT DISTINCT FROM $4::uuid
+       AND created_at>now()-interval '2 hours'`,
+      [sessionId, userId, businessId, outletId ?? null]
     );
     return result.rowCount === 1 ? "active" : "revoked";
   } catch {
@@ -109,27 +113,25 @@ export async function requireRole(
   }
 
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
-  if (!demoMode && process.env.DATABASE_URL) {
-    if (session.sessionId) {
-      const sesStatus = await checkSessionRevokedStatus(session.sessionId, session.userId);
-      if (sesStatus === "db_error") {
-        return {
-          response: NextResponse.json(
-            { error: "Verifikasi sesi database sementara tidak tersedia. Coba lagi." },
-            { status: 503 }
-          ),
-        };
-      }
-      if (sesStatus === "revoked") {
-        const res = NextResponse.json(
-          { error: "SESSION_REVOKED: Sesi Anda dihentikan karena login di perangkat lain atau dicabut Admin." },
-          { status: 401 }
-        );
-        res.cookies.delete(SESSION_COOKIE_NAME);
-        res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
-        res.cookies.delete(PIN_LOCK_COOKIE_NAME);
-        return { response: res };
-      }
+  if (!demoMode) {
+    const sesStatus = await checkSessionRevokedStatus(session);
+    if (sesStatus === "db_error") {
+      return {
+        response: NextResponse.json(
+          { error: "Verifikasi sesi database sementara tidak tersedia. Coba lagi." },
+          { status: 503 }
+        ),
+      };
+    }
+    if (sesStatus === "revoked") {
+      const res = NextResponse.json(
+        { error: "SESSION_REVOKED: Sesi Anda dihentikan karena login di perangkat lain atau dicabut Admin." },
+        { status: 401 }
+      );
+      res.cookies.delete(SESSION_COOKIE_NAME);
+      res.cookies.delete(LAST_ACTIVE_COOKIE_NAME);
+      res.cookies.delete(PIN_LOCK_COOKIE_NAME);
+      return { response: res };
     }
     try {
       const current = await withUserDbContext(session.userId, (client) =>
@@ -163,9 +165,33 @@ export async function requireRole(
   return { session: { ...session, businessId: session.businessId } };
 }
 
-export async function readJson(request: Request): Promise<Record<string, unknown> | null> {
+// Enforce the same limit for streamed bodies and requests with a declared length.
+export async function boundedBody(request: Request, limit: number) {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  let size = 0;
+  const chunks: Uint8Array[] = [];
   try {
-    const parsed: unknown = await request.json();
+    if (Number(request.headers.get("content-length")) > limit) return null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, size);
+      size += value.byteLength;
+      if (size > limit) return null;
+      chunks.push(value);
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export async function readJson(request: Request, maxBytes = 1024 * 1024): Promise<Record<string, unknown> | null> {
+  try {
+    if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return null;
+    const bytes = await boundedBody(request, maxBytes);
+    if (!bytes) return null;
+    const parsed: unknown = JSON.parse(bytes.toString("utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     return parsed as Record<string, unknown>;
   } catch {

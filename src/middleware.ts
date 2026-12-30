@@ -5,7 +5,8 @@ import {
   LAST_ACTIVE_COOKIE_NAME,
   PIN_LOCK_COOKIE_NAME,
   SESSION_COOKIE_NAME,
-  SESSION_IDLE_TIMEOUT_MS,
+  signActivity,
+  validActivity,
   verifySessionToken,
 } from "@/lib/auth/session";
 
@@ -90,20 +91,8 @@ export async function middleware(request: NextRequest) {
   const isPinLocked = request.cookies.get(PIN_LOCK_COOKIE_NAME)?.value === "1";
 
   let session = token ? await verifySessionToken(token) : null;
-  let idleExpired = false;
-
-  if (session) {
-    if (!lastActiveRaw) {
-      idleExpired = true;
-      session = null;
-    } else {
-      const lastActive = Number(lastActiveRaw);
-      if (!Number.isFinite(lastActive) || Date.now() - lastActive > SESSION_IDLE_TIMEOUT_MS) {
-        idleExpired = true;
-        session = null;
-      }
-    }
-  }
+  const idleExpired = !!session && !(await validActivity(lastActiveRaw, session.sessionId));
+  if (idleExpired) session = null;
 
   if(session?.renewalOnly && !["/renew","/api/renew","/api/auth/logout","/api/health","/api/notifications/midtrans"].includes(pathname)){
     if(isApiRoute)return NextResponse.json({error:"Silakan perpanjang langganan."},{status:403});
@@ -268,9 +257,11 @@ export async function middleware(request: NextRequest) {
   // Perpanjang timestamp aktivitas terakhir pada sesi aktif (tanpa maxAge = session cookie)
   const response = NextResponse.next();
   if (session && (isProtected || isOnboarding || isApiRoute)) {
-    response.cookies.set(
+    response.headers.set("Cache-Control", "private, no-store");
+    // Background API polling must not keep an unattended device signed in.
+    if (!isApiRoute) response.cookies.set(
       LAST_ACTIVE_COOKIE_NAME,
-      String(Date.now()),
+      await signActivity(session.sessionId),
       getSessionCookieOptions(request)
     );
   }

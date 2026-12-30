@@ -1,4 +1,4 @@
-import { requireSuperAdmin, recordChange } from "@/lib/platform/admin";
+import { confirmAdmin, requireSuperAdmin, recordChange } from "@/lib/platform/admin";
 import { NextResponse } from "next/server";
 import { validProfile, validQuota, type LicenseEvent } from "@/lib/platform/licenses";
 import { platformQuery as dbQuery, withPlatformTransaction } from "@/lib/db/pool";
@@ -180,6 +180,8 @@ export async function PATCH(request: Request) {
   if (actions.length !== 1) return NextResponse.json({ error: "Pilih satu tindakan." }, { status: 400 });
 
   try {
+    const denied = await confirmAdmin(auth.session, body);
+    if (denied) return denied;
     const revoked = await withPlatformTransaction(auth.session.userId, async client => {
       const { rows: [row] } = await client.query(
         `SELECT w.user_id, w.email, w.updated_at::text AS version, w.status, w.expires_at,
@@ -288,6 +290,8 @@ export async function DELETE(request: Request) {
   }
 
   try {
+    const denied = await confirmAdmin(auth.session, body ?? {});
+    if (denied) return denied;
     const { rows: [outcome] } = await dbQuery<{
       result: "deleted" | "archived" | "stale" | "busy" | "linked";
       revoked: string[] | null;

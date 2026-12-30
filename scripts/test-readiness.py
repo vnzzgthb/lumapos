@@ -48,6 +48,10 @@ class Readiness(unittest.TestCase):
                 self.assertNotIn(self.live['PLATFORM_ADMIN_PASSWORD'],str(output.call_args_list))
         return str(output.call_args_list)
 
+    def test_shared_credential(self):
+        with patch.dict(self.live, GEMINI_API_KEY=self.live['AUTH_SECRET']), self.assertRaises(ready.Halt):
+            self.run_check()
+
     def test_authenticator(self):
         with self.assertRaises(ready.Halt):
             self.run_check(enrolled='t')

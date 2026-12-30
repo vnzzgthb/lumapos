@@ -25,7 +25,7 @@ async function handle(body: Record<string, unknown>) {
     return fail("Khusus pemilik usaha.", 403);
   if ((await cookies()).get(PIN_LOCK_COOKIE_NAME)?.value === "1") return fail("PIN_LOCKED", 423);
   const { userId, businessId } = session;
-  const active = await checkSessionRevokedStatus(session.sessionId, userId);
+  const active = await checkSessionRevokedStatus(session);
   if (active !== "active") return fail("Sesi tidak aktif.", active === "revoked" ? 401 : 503);
   const assigned = await withUserDbContext(userId, (c) => hasCurrentAssignment(c, { ...session, businessId }));
   if (!assigned) return fail("Penugasan tidak aktif.", 403);

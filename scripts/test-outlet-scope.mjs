@@ -230,7 +230,7 @@ try {
   });
   const post = async body => {
     const response = await inventory.POST(new Request("http://localhost/api/owner/inventory", {
-      method:"POST",body:JSON.stringify(body),
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),
     }));
     assert.ok(response.ok);
     return (await response.json()).data;
@@ -258,7 +258,7 @@ try {
     "@/lib/db/pool": {withUserDbContext,dbQuery},
     "@/lib/auth/platformAdmin": loadTs("auth/platformAdmin", name =>
       name === "@/lib/db/pool" ? {authQuery} : require(name)),
-    "@/lib/auth/session": {},
+    "@/lib/auth/session": {SESSION_IDLE_TIMEOUT_MS:15*60*1000},
   };
   const resolve = name => modules[name] ?? require(name);
   modules["@/lib/api/routeHelpers"] = {
@@ -504,7 +504,7 @@ try {
     assert.equal(employee.last_shift_opened_at,"2026-01-11T21:00:00.000Z");
 
     const waive = (waived,shiftId=reports.shift) => staff.PATCH(new Request("http://localhost/api/owner/staff",{
-      method:"PATCH",body:JSON.stringify({action:"toggle_shift_variance_waive",shiftId,waived}),
+      method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"toggle_shift_variance_waive",shiftId,waived}),
     }));
     const deduction = async () => Number((await getPayroll()).staffMemberships.find(row=>row.user_id===reportOwner).auto_shortage_deduction);
     const snapshot = () => scalar(reportOwner,"SELECT to_jsonb(s)-'variance_waived' AS r FROM cashier_shifts s WHERE id=$1",[reports.shift]);
@@ -549,7 +549,7 @@ try {
   const advance = (actor, kdsStatus, outletId = a) => {
     kdsHelpers.requireRole = async () => ({session:actor});
     return operations.PATCH(new Request("http://localhost/api/pos/operations", {
-      method:"PATCH", body:JSON.stringify({action:"update_kds_status",orderId:ticket,kdsStatus,outletId}),
+      method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"update_kds_status",orderId:ticket,kdsStatus,outletId}),
     }));
   };
   const readTicket = () => query(clerk,"SELECT to_jsonb(o) - 'kds_status' AS original,kds_status FROM orders o WHERE id=$1",[ticket]);

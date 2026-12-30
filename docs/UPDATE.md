@@ -2,6 +2,10 @@
 
 Untuk VPS `lumapos.digitune.my.id` dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
 
+## Tahap 25B + 25C
+
+[Isolasi data, konfirmasi Super Admin dan pemantauan](TAHAP-25BC.md) memerlukan SQL 31 setelah SQL 30. Tidak ada variabel wajib baru. Selesaikan sinkronisasi offline dan tutup shift sebelum memperbarui. Semua pengguna perlu masuk ulang sekali.
+
 ## Tahap 25A
 
 Pembaruan menerapkan [SQL 30](../db/init/30-account-security.sql). Baca [pengaturan kunci Authenticator, email dan pemulihan](TAHAP-25A.md). Jika sudah ada akun memakai 2FA, pertahankan `AUTH_MFA_KEY` dan jangan mengekspos versi lama yang tidak memeriksa 2FA ketika rollback.

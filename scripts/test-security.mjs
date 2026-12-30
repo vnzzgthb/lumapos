@@ -1,9 +1,11 @@
+import sharp from "sharp";
 import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 
 // Only used by the temporary PostgreSQL and loopback web fixture in test-load.
 export async function testSecurity({base,db,request,branches,clerks,until}) {
   assert.equal(new URL(base).hostname,"127.0.0.1");
+  await db.query(readFileSync("db/init/31-security-events.sql","utf8"));
   const review=await db.query(readFileSync("db/admin/release-review.sql","utf8"));
   assert.deepEqual(review.find(r=>r.command==="SELECT").rows[0],
     {rls:true,grants_ok:true,worker_recent:false,billing_ok:true});
@@ -13,6 +15,11 @@ export async function testSecurity({base,db,request,branches,clerks,until}) {
   const get=(path,cookie)=>fetch(base+path,{headers:{cookie},redirect:"error"});
   const me=await get("/api/auth/me",cashier);
   assert.equal(me.status,200);
+  const otherActivity = clerks[1].cookie.split("; ").find(x=>x.startsWith("lumapos_last_active="));
+  assert(otherActivity);
+  const mixed = cashier.replace(/lumapos_last_active=[^;]+/,otherActivity);
+  assert.equal((await get("/api/auth/me",mixed)).status,401);
+  assert.equal((await get("/api/auth/me",cashier.replace(/lumapos_last_active=[^;]+/,"lumapos_last_active="+Date.now()))).status,401);
   const {data:session}=await me.json();
   assert.equal(session.role,"cashier");
   assert(session.sessionId);
@@ -42,6 +49,46 @@ export async function testSecurity({base,db,request,branches,clerks,until}) {
     assert.match(response.headers.get("content-security-policy")??"",/frame-ancestors 'none'/);
   }
   console.log("OK Asal permintaan, cookie dan kebijakan penyimpanan API");
+
+  await request("/api/owner/security?outletId="+branches[2].o,owner.cookie,null,null,403);
+  await db.query(`INSERT INTO public.audit_logs(business_id,action,entity_name,new_data,old_data,ip_address,device_info)
+    VALUES ($1,'PRIVATE_TEST','staff_memberships',$2,$3,'192.0.2.59','private-test')`,
+    [owner.b,{status:'active',pin_hash:'private-test',amount:{nested:'private-test'}},{password_hash:'private-test',role:'owner'}]);
+  const summary=await request("/api/owner/security",owner.cookie);
+  const audit=summary.auditLogs.find(entry=>entry.action==="PRIVATE_TEST");
+  assert.deepEqual(audit.new_data,{status:"active"});
+  assert.deepEqual(audit.old_data,{role:"owner"});
+  assert.equal(audit.ip_address,"192.0.2.0/24");
+  assert(!JSON.stringify(audit).includes("private-test"));
+  assert(summary.activeSessions.length && summary.activeSessions.every(s=>!("email" in s || "user_agent" in s)));
+  const upload=async(cookie,category,bytes,type="image/png")=>{
+    const body=new FormData();
+    body.set("category",category);
+    body.set("file",new Blob([bytes],{type}),"sample");
+    return fetch(base+"/api/uploads",{method:"POST",headers:{cookie,origin:base},body});
+  };
+  const image=await sharp({create:{width:8,height:8,channels:3,background:"blue"}}).withMetadata().png().toBuffer();
+  assert.equal((await upload(cashier,"products",image)).status,403);
+  assert.equal((await upload(owner.cookie,"products",image.subarray(0,10))).status,400);
+  const uploaded=await upload(owner.cookie,"products",image);
+  assert.equal(uploaded.status,201);
+  const {data:asset}=await uploaded.json();
+  await db.query("UPDATE products SET image_url=$1 WHERE id=$2",[asset.path,branches[0].product]);
+  const read=await get(asset.url,cashier);
+  assert.equal(read.status,200);
+  assert.equal((await sharp(Buffer.from(await read.arrayBuffer())).metadata()).exif,undefined);
+  assert.equal((await get(asset.url,clerks[1].cookie)).status,403);
+  assert.equal((await get(asset.url,branches[2].owner.cookie)).status,403);
+  const pdf=await upload(owner.cookie,"receipts","%PDF-1.4\\n%%EOF","application/pdf");
+  assert.equal(pdf.status,201);
+  assert.match((await get((await pdf.json()).data.url,owner.cookie)).headers.get("content-disposition"),/^attachment/);
+  const large=await fetch(base+"/api/auth/account",{method:"POST",headers:{cookie:owner.cookie,origin:base,
+    "content-type":"application/json"},body:JSON.stringify({action:"view",pad:"x".repeat(17000)})});
+  assert.equal(large.status,400);
+  const wrongType=await fetch(base+"/api/auth/account",{method:"POST",headers:{cookie:owner.cookie,origin:base,
+    "content-type":"text/plain"},body:JSON.stringify({action:"view"})});
+  assert.equal(wrongType.status,400);
+  console.log("OK Unggahan, metadata, dokumen, batas API dan isolasi dua usaha dan cabang");
 
   const revoke={action:"revoke_session",sessionId:session.sessionId};
   await request("/api/owner/security",branches[2].owner.cookie,revoke,null,404);

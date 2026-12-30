@@ -4,6 +4,7 @@ import {
   getServerSession,
   getSessionCookieOptions,
   LAST_ACTIVE_COOKIE_NAME,
+  signActivity,
   PIN_LOCK_COOKIE_NAME,
   SESSION_COOKIE_NAME,
 } from "@/lib/auth/session";
@@ -73,6 +74,6 @@ export async function GET(request: Request) {
       licenseExpiresAt,
     },
   });
-  res.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), getSessionCookieOptions(request));
+  res.cookies.set(LAST_ACTIVE_COOKIE_NAME, await signActivity(session.sessionId), getSessionCookieOptions(request));
   return res;
 }

@@ -6,6 +6,10 @@ Panduan memasang aplikasi kasir dan akuntansi LumaPOS dari [GitHub main](https:/
 
 **Sudah ada transaksi di VPS?** Langsung ke [Update VPS](#update-vps). Langkah instalasi di bawah hanya untuk sistem kosong. Jangan membuat ulang database, volume atau `.env.local` yang sudah digunakan.
 
+## Tahap 25B + 25C
+
+[Isolasi data, konfirmasi Super Admin dan pemantauan](docs/TAHAP-25BC.md) memerlukan SQL 31 setelah SQL 30. Tidak ada variabel wajib baru. Selesaikan sinkronisasi offline dan tutup shift sebelum memperbarui. Semua pengguna perlu masuk ulang sekali.
+
 ## Tahap 25A
 
 [Keamanan akun, Google Authenticator, sesi dan lupa kata sandi](docs/TAHAP-25A.md) memerlukan SQL 30. Untuk VPS lama, pertahankan `.env.local`. Siapkan `AUTH_MFA_KEY` sekali dan simpan salinannya secara privat sebelum mengaktifkan 2FA.
@@ -172,7 +176,7 @@ docker compose --env-file .env.local up -d lumapos-db
 docker compose --env-file .env.local ps
 ```
 
-Pada volume kosong, PostgreSQL menjalankan [SQL 01–30](db/init/) sesuai urutan. Tunggu sampai inisialisasi selesai dan status sehat. Jika gagal, periksa `docker logs --tail 60 lumapos-db` secara privat. Volume yang sudah berisi data tidak menjalankan ulang SQL tersebut.
+Pada volume kosong, PostgreSQL menjalankan [SQL 01–31](db/init/) sesuai urutan. Tunggu sampai inisialisasi selesai dan status sehat. Jika gagal, periksa `docker logs --tail 60 lumapos-db` secara privat. Volume yang sudah berisi data tidak menjalankan ulang SQL tersebut.
 
 Buka konsol PostgreSQL di container lalu lanjut ke [langkah 5](#5-buat-tiga-akun-database).
 
@@ -237,6 +241,7 @@ Jalankan berkas satu per satu sesuai urutan. Hentikan pada kesalahan pertama. Ja
 \i db/init/28-flexible-billing.sql
 \i db/init/29-self-service.sql
 \i db/init/30-account-security.sql
+\i db/init/31-security-events.sql
 ```
 
 ## 5. Buat tiga akun database
@@ -448,7 +453,7 @@ Jika web masih berjalan dari `/root/lumapos-releases/.../app`, ikuti [aktivasi 1
 1. Selesaikan sinkronisasi dan tutup shift. Catat commit lama dengan `git rev-parse HEAD`. Cadangkan database, unggahan dan konfigurasi privat. Siapkan pemulihan dan hentikan transaksi.
 2. Periksa `git status --short` dan `git branch --show-current`. Pada `main` yang bersih, jalankan `git fetch origin main` lalu `git diff --name-status HEAD FETCH_HEAD`. Tinjau perubahan SQL dan konfigurasi sebelum melanjutkan. Jika perlu migrasi, uji pada salinan database dan ikuti urutan rilis. Jangan menjalankan semua SQL dari awal.
 3. Hentikan web saat memasuki pemeliharaan. Jalankan `git merge --ff-only FETCH_HEAD`. Bila Git menolak, pertahankan perubahan lokal dan periksa penyebabnya.
-4. Untuk pembaruan manual, gunakan pemilik skema dan pastikan database tujuan benar. Dari SQL 14 jalankan `psql -X -v ON_ERROR_STOP=1 -1 -d lumapos_db -f db/init/15-tenant-retirement.sql -f db/init/16-ledger-reconciliation.sql -f db/init/17-shift-lookup.sql -f db/init/18-license-management.sql -f db/init/19-account-postings.sql -f db/init/20-kds-status.sql -f db/init/21-shift-waiver.sql -f db/init/22-stock-postings.sql -f db/init/23-commerce.sql -f db/init/24-native-qris.sql -f db/init/25-qris-mdr.sql -f db/init/26-register-controls.sql -f db/init/27-saas-billing.sql -f db/init/28-flexible-billing.sql -f db/init/29-self-service.sql -f db/init/30-account-security.sql`. Hilangkan setiap pasangan `-f` dan nama berkas yang sudah diterapkan. Dari SQL 29, cukup sertakan `-f db/init/30-account-security.sql`. Dalam konsol Docker `psql`, gunakan `\set ON_ERROR_STOP on` lalu `BEGIN;`. Muat setiap berkas yang diperlukan sesuai urutan dengan `\i`, misalnya `\i /docker-entrypoint-initdb.d/24-native-qris.sql`. Jalankan `COMMIT;` hanya jika semuanya sukses. Pastikan berkas tersedia di container.
+4. Untuk pembaruan manual, gunakan pemilik skema dan pastikan database tujuan benar. Dari SQL 14 jalankan `psql -X -v ON_ERROR_STOP=1 -1 -d lumapos_db -f db/init/15-tenant-retirement.sql -f db/init/16-ledger-reconciliation.sql -f db/init/17-shift-lookup.sql -f db/init/18-license-management.sql -f db/init/19-account-postings.sql -f db/init/20-kds-status.sql -f db/init/21-shift-waiver.sql -f db/init/22-stock-postings.sql -f db/init/23-commerce.sql -f db/init/24-native-qris.sql -f db/init/25-qris-mdr.sql -f db/init/26-register-controls.sql -f db/init/27-saas-billing.sql -f db/init/28-flexible-billing.sql -f db/init/29-self-service.sql -f db/init/30-account-security.sql -f db/init/31-security-events.sql`. Hilangkan setiap pasangan `-f` dan nama berkas yang sudah diterapkan. Dari SQL 30, cukup sertakan `-f db/init/31-security-events.sql`. Dalam konsol Docker `psql`, gunakan `\set ON_ERROR_STOP on` lalu `BEGIN;`. Muat setiap berkas yang diperlukan sesuai urutan dengan `\i`, misalnya `\i /docker-entrypoint-initdb.d/24-native-qris.sql`. Jalankan `COMMIT;` hanya jika semuanya sukses. Pastikan berkas tersedia di container.
 5. Untuk A/B/D, jalankan kembali perintah web dari langkah 6 sesuai metode. Untuk C/E, ulangi instalasi dependensi dan build, lalu hidupkan kembali proses atau layanannya. Jika memakai contoh systemd, gunakan `sudo systemctl stop lumapos` sebelum build dan `sudo systemctl start lumapos` sesudah build berhasil.
 6. Ulangi verifikasi langkah 8, cek saldo, stok, laporan dan akses cabang. Jika ada migrasi, pastikan image atau kode lama kompatibel dengan skema baru sebelum memulihkan versi sebelumnya.
 

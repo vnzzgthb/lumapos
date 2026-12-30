@@ -6,12 +6,13 @@ import { NextResponse } from "next/server";
 import {
   getSessionCookieOptions,
   LAST_ACTIVE_COOKIE_NAME,
+  signActivity,
   SESSION_COOKIE_NAME,
   getServerSession,
   signSessionToken,
 } from "@/lib/auth/session";
 import { extractClientIp } from "@/lib/auth/rateLimit";
-import { markSessionRevoked } from "@/lib/api/routeHelpers";
+import { markSessionRevoked, readJson } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 const BUSINESS_TYPES = ["retail", "fnb", "service", "wholesale", "hybrid"] as const;
@@ -67,16 +68,8 @@ export async function POST(request: Request) {
     );
   }
 
-  let body: Record<string, unknown>;
-  try {
-    const parsed: unknown = await request.json();
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
-    }
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
-  }
+  const body = await readJson(request);
+  if (!body) return NextResponse.json({ error: "Payload JSON tidak valid." }, { status: 400 });
 
   const businessName = typeof body.businessName === "string" ? body.businessName.trim() : "";
   const businessType = body.businessType as BusinessType;
@@ -271,6 +264,7 @@ export async function POST(request: Request) {
 
     if(session.sessionId) await authQuery("UPDATE public.auth_devices SET revoked_at=now() WHERE id=$1 AND user_id=$2",[session.sessionId,session.userId]);
     const token = await signSessionToken({
+      expiresAtMs: session.expiresAtMs,
       userId: session.userId,
       email: session.email,
       fullName: session.fullName,
@@ -284,7 +278,7 @@ export async function POST(request: Request) {
     const cookieOpts = getSessionCookieOptions(request);
     const response = NextResponse.json({ data: result }, { status: 201 });
     response.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
-    response.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
+    response.cookies.set(LAST_ACTIVE_COOKIE_NAME, await signActivity(result.sessionId), cookieOpts);
     return response;
   } catch {
     console.error("Onboarding Error");

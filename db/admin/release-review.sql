@@ -2,12 +2,12 @@
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '15s';
 WITH protected AS (
-  SELECT count(*)=27 AND bool_and(relrowsecurity) AS ok
+  SELECT count(*)=28 AND bool_and(relrowsecurity) AS ok
   FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND relname IN (
     'app_users','businesses','outlets','staff_memberships','active_sessions','orders','order_payments',
     'products','inventory_balances','financial_accounts','journal_entries','journal_lines',
     'order_financial_metrics','cashier_shifts','audit_logs','platform_owner_whitelist',
-    'platform_invoices','platform_billing_runs','platform_pricing','platform_snap','platform_signups','platform_challenges','platform_mail','auth_limits','auth_resets','auth_factors','auth_devices')
+    'platform_invoices','platform_billing_runs','platform_pricing','platform_snap','platform_signups','platform_challenges','platform_mail','auth_limits','auth_resets','auth_factors','auth_devices','security_events')
 ), privileges AS (
   SELECT NOT has_column_privilege('lumapos_app','public.app_users','password_hash','SELECT')
     AND NOT has_any_column_privilege('lumapos_app','public.platform_owner_whitelist','SELECT,UPDATE')
@@ -16,6 +16,14 @@ WITH protected AS (
     AND NOT has_any_column_privilege('lumapos_app','public.platform_pricing','SELECT,UPDATE')
     AND NOT has_any_column_privilege('lumapos_auth','public.platform_invoices','SELECT,INSERT,UPDATE')
     AND NOT has_any_column_privilege('lumapos_platform','public.orders','SELECT,INSERT,UPDATE')
+    AND NOT has_any_column_privilege('lumapos_app','public.security_events','SELECT,INSERT,UPDATE')
+    AND NOT has_any_column_privilege('lumapos_auth','public.security_events','SELECT,UPDATE')
+    AND has_column_privilege('lumapos_auth','public.security_events','kind','INSERT')
+    AND has_table_privilege('lumapos_platform','public.security_events','SELECT')
+    AND NOT has_any_column_privilege('lumapos_platform','public.security_events','INSERT,UPDATE')
+    AND NOT EXISTS (SELECT FROM (VALUES ('lumapos_app'),('lumapos_auth'),('lumapos_platform')) a(role_name)
+      WHERE has_table_privilege(role_name::name,'public.security_events','DELETE,TRUNCATE,TRIGGER')
+         OR has_function_privilege(role_name::name,'public.capture_security_event()','EXECUTE'))
     AND NOT has_table_privilege('lumapos_app','public.audit_logs','UPDATE,DELETE,TRUNCATE')
     AND NOT has_table_privilege('lumapos_platform','public.platform_invoices','DELETE,TRUNCATE')
     AND NOT has_function_privilege('lumapos_app','public.issue_platform_invoices(text,uuid)','EXECUTE')

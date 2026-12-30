@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
-import { pgErrorResponse, requireRole } from "@/lib/api/routeHelpers";
+import { pgErrorResponse, readJson, requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 class CheckoutConflict extends Error {}
@@ -12,9 +12,15 @@ export async function POST(request: Request) {
   if ("response" in auth) return auth.response;
   const { session } = auth;
   try {
-    const payload = await request.json();
+    const payload = await readJson(request);
+    if (!payload) return NextResponse.json({ error: "Data transaksi tidak valid." }, { status: 400 });
     // Metadata rekonsiliasi tidak boleh mengubah fingerprint pesanan asli.
-    const check = payload?.offline_check;
+    const check = payload.offline_check as {cashier_id?: unknown; verify_only?: boolean; net_amount: string | number} | undefined;
+    if (check != null && (typeof check !== "object" || Array.isArray(check) ||
+        (check.verify_only !== undefined && typeof check.verify_only !== "boolean") ||
+        !["number", "string"].includes(typeof check.net_amount))) {
+      return NextResponse.json({ error: "Data konfirmasi nota tidak valid." }, { status: 400 });
+    }
     if (check) {
       if (check.cashier_id !== session.userId || payload.business_id !== session.businessId) {
         return NextResponse.json({ error: "Masuk kembali dengan akun kasir asal." }, { status: 403 });

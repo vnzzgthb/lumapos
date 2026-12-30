@@ -13,6 +13,7 @@
     "test:commerce": "node scripts/test-load.mjs --commerce",
     "test:renewal": "node scripts/test-load.mjs --renewal",
     "test:billing": "node scripts/test-load.mjs --billing",
+    "audit:deps": "npm audit --audit-level=high",
     "test:release": "bash scripts/test-release.sh",
     "test:security": "node scripts/test-load.mjs --security",
     "test:stress": "node scripts/test-load.mjs --stress",
@@ -38,6 +39,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "recharts": "^2.15.0",
+    "sharp": "0.35.6",
     "tailwind-merge": "^2.6.0",
     "zustand": "^5.0.2"
   },
@@ -52,5 +54,10 @@
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.2"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "8.5.35"
+    }
   }
 }

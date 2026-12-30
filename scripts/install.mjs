@@ -112,7 +112,7 @@ async function install() {
     }
   }
   requireCheck(
-    sql("SELECT to_regclass('public.platform_signups') IS NOT NULL AND to_regclass('public.auth_factors') IS NOT NULL;") === "t",
+    sql("SELECT to_regclass('public.platform_signups') IS NOT NULL AND to_regclass('public.auth_factors') IS NOT NULL AND to_regclass('public.security_events') IS NOT NULL;") === "t",
     "Skema belum lengkap.",
   );
   sql("ALTER DATABASE lumapos_db SET timezone TO 'Asia/Jakarta';");

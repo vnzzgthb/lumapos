@@ -23,6 +23,16 @@ with sync_playwright() as pw:
         p.context.add_cookies([{"url": base, "name": s.split("=", 1)[0], "value": s.split("=", 1)[1]}
                                for s in v["cookie"].split("; ") if s.startswith("lumapos_")])
         p.goto(base + "/superadmin")
+        p.get_by_text("Aktivitas keamanan", exact=False).first.click()
+        p.get_by_text("Konfirmasi Super Admin gagal", exact=False).first.wait_for()
+        button("Reset sandi").first.click()
+        dialog = p.get_by_role("dialog", name="Konfirmasi Super Admin")
+        dialog.get_by_label("Kata sandi Super Admin").fill("dummy")
+        dialog.get_by_role("button", name="Batal").click()
+        button("Reset sandi").first.click()
+        assert dialog.get_by_label("Kata sandi Super Admin").input_value() == ""
+        p.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
         button("Keamanan akun").click()
         p.get_by_label("Kata sandi saat ini").fill(v["password"])
         button("Pasang Authenticator").click()

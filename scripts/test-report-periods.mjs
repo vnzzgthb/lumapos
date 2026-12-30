@@ -49,7 +49,7 @@ export async function checkReportPeriods({o,shift,date,admin,modules,loadTs,reso
   const pdf=loadTs("../app/api/exports/pdf/route",resolve);
   const testExports=async (payload,n,amount)=>{
     const body=JSON.stringify(payload);
-    const request=()=>new Request("http://localhost",{method:"POST",body});
+    const request=()=>new Request("http://localhost",{method:"POST",headers:{"Content-Type":"application/json"},body});
     const csv=exporter.buildCsvString(payload);
     const xml=await (await excel.POST(request())).text();
     const html=await (await pdf.POST(request())).text();

@@ -62,5 +62,12 @@ BEGIN
    GRANT SELECT(device_name,created_at,revoked_at) ON public.active_sessions TO lumapos_auth;
    GRANT SELECT(is_email_verified) ON public.app_users TO lumapos_auth;
  END IF;
+ IF to_regclass('public.security_events') IS NOT NULL THEN
+   GRANT SELECT(business_id,outlet_id) ON public.active_sessions TO lumapos_auth;
+   DROP POLICY IF EXISTS monitor_write ON public.security_events;
+   CREATE POLICY monitor_write ON public.security_events FOR INSERT TO lumapos_auth
+     WITH CHECK (kind IN ('limit_login','limit_recovery','limit_account','confirm_failed'));
+   GRANT INSERT(kind) ON public.security_events TO lumapos_auth;
+ END IF;
 END $account$;
 COMMIT;

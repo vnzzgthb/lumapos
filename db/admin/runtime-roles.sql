@@ -132,6 +132,11 @@ BEGIN
  IF to_regprocedure('public.retire_tenant(uuid,text,uuid,text)') IS NOT NULL THEN
    GRANT EXECUTE ON FUNCTION public.retire_tenant(uuid,text,uuid,text) TO lumapos_platform;
  END IF;
+ IF to_regclass('public.security_events') IS NOT NULL THEN
+   DROP POLICY IF EXISTS monitor_read ON public.security_events;
+   CREATE POLICY monitor_read ON public.security_events FOR SELECT TO lumapos_platform USING(true);
+   GRANT SELECT ON public.security_events TO lumapos_platform;
+ END IF;
 END $grant$;
 SET LOCAL ROLE lumapos_app;
 DO $verify$

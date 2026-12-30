@@ -1,9 +1,10 @@
+import sharp from "sharp";
 import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import { NextResponse } from "next/server";
 import { withUserDbContext } from "@/lib/db/pool";
-import { isUuid, requireRole } from "@/lib/api/routeHelpers";
+import { boundedBody, isUuid, requireRole, type AuthedSession } from "@/lib/api/routeHelpers";
 
 export const runtime = "nodejs";
 
@@ -61,18 +62,69 @@ function safeResolveUploadPath(businessId: string, category: string, filename: s
   return full.startsWith(UPLOAD_ROOT + path.sep) ? full : null;
 }
 
+function canUpload(s: AuthedSession, category: string) {
+  if (s.role === "owner") return true;
+  if (category === "products") return s.role === "outlet_manager";
+  if (category === "general" || category === "expenses") return s.role === "co_owner_finance";
+  return s.role === "outlet_manager" || s.role === "cashier";
+}
+
+// Restricted staff can read only assets linked by the current outlet, never arbitrary paths.
+async function canRead(s: AuthedSession, category: string, file: string) {
+  if (s.role === "owner" || s.role === "co_owner_finance") return true;
+  if (!s.outletId) return false;
+  const queries: Record<string, string> = {
+    general:
+      "SELECT 1 FROM public.outlets WHERE business_id=$1 AND id=$2 AND (receipt_logo_path=$3 OR qris_image_path=$3)",
+    products: `SELECT 1 FROM public.products WHERE business_id=$1 AND image_url=$3 AND is_active AND
+      (COALESCE(outlet_overrides->'allowed_outlet_ids','[]'::jsonb)='[]'::jsonb OR
+       outlet_overrides->'allowed_outlet_ids' @> jsonb_build_array($2::uuid))`,
+    selfies:
+      "SELECT 1 FROM public.cashier_shifts WHERE business_id=$1 AND outlet_id=$2 AND checkin_selfie_path=$3",
+    receipts:
+      "SELECT 1 FROM public.shift_cash_logs WHERE business_id=$1 AND outlet_id=$2 AND receipt_photo_path=$3",
+  };
+  if (category !== "general" && category !== "products" && s.role !== "outlet_manager") return false;
+  if (!queries[category]) return false;
+  return withUserDbContext(
+    s.userId,
+    async (client) =>
+      !!(await client.query(queries[category] + " LIMIT 1", [s.businessId, s.outletId, file])).rowCount,
+  );
+}
+
 export async function POST(request: Request) {
   const auth = await requireRole(ALL_MEMBER_ROLES);
   if ("response" in auth) return auth.response;
   const { session } = auth;
 
   try {
-    const formData = await request.formData();
+    const type = request.headers.get("content-type") ?? "";
+    if (!/^multipart\/form-data\s*;/i.test(type))
+      return NextResponse.json({ error: "Formulir tidak valid." }, { status: 415 });
+    const bytes = await boundedBody(request, MAX_UPLOAD_BYTES + 16384);
+    if (!bytes) return NextResponse.json({ error: "Batas unggahan 5 MB." }, { status: 413 });
+    const formData = await new Response(bytes, { headers: { "Content-Type": type } })
+      .formData()
+      .catch(() => null);
+    if (
+      !formData ||
+      formData.getAll("file").length !== 1 ||
+      formData.getAll("category").length > 1 ||
+      Array.from(formData.keys()).some((key) => !["category", "file"].includes(key))
+    ) {
+      return NextResponse.json({ error: "Unggah satu berkas." }, { status: 400 });
+    }
     const file = formData.get("file");
-    const rawCategory = String(formData.get("category") ?? "general").trim().toLowerCase();
+    const rawCategory = String(formData.get("category") ?? "general")
+      .trim()
+      .toLowerCase();
 
     if (!ALLOWED_CATEGORIES.includes(rawCategory as (typeof ALLOWED_CATEGORIES)[number])) {
       return NextResponse.json({ error: "Kategori unggahan tidak valid." }, { status: 400 });
+    }
+    if (!isUuid(session.businessId) || !canUpload(session, rawCategory)) {
+      return NextResponse.json({ error: "Kategori tidak diizinkan." }, { status: 403 });
     }
     if (!(file instanceof File)) {
       return NextResponse.json({ error: "File unggahan wajib disertakan." }, { status: 400 });
@@ -81,13 +133,43 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Ukuran file wajib antara 1 byte hingga 5 MB." }, { status: 400 });
     }
 
-    const buffer = Buffer.from(await file.arrayBuffer());
+    let buffer: Buffer = Buffer.from(await file.arrayBuffer());
     const detected = detectFileType(buffer);
-    if (!detected || (file.type && file.type !== detected.mime && !(file.type === "image/jpg" && detected.mime === "image/jpeg"))) {
+    if (
+      !detected ||
+      (file.type &&
+        file.type !== detected.mime &&
+        !(file.type === "image/jpg" && detected.mime === "image/jpeg"))
+    ) {
       return NextResponse.json(
         { error: "Tipe file harus gambar (JPEG, PNG, WebP) atau PDF yang valid." },
-        { status: 400 }
+        { status: 400 },
       );
+    }
+
+    if (detected.ext === "pdf") {
+      if (
+        !["expenses", "receipts", "voids"].includes(rawCategory) ||
+        !/%%EOF\s*$/.test(buffer.subarray(-1024).toString("latin1"))
+      ) {
+        return NextResponse.json({ error: "PDF hanya untuk dokumen bukti yang valid." }, { status: 400 });
+      }
+    } else {
+      try {
+        // Decode fully, normalize orientation and strip EXIF (including location).
+        const image = sharp(buffer, { limitInputPixels: 16_000_000, failOn: "warning" });
+        const meta = await image.metadata();
+        if ((meta.pages ?? 1) !== 1 || meta.format !== (detected.ext === "jpg" ? "jpeg" : detected.ext)) {
+          throw new Error("format");
+        }
+        buffer = await image.rotate().toBuffer();
+        if (buffer.length > MAX_UPLOAD_BYTES) throw new Error("size");
+      } catch {
+        return NextResponse.json(
+          { error: "Gunakan gambar utuh, maksimal 16 megapiksel dan 5 MB." },
+          { status: 400 },
+        );
+      }
     }
 
     const filename = `${crypto.randomUUID()}.${detected.ext}`;
@@ -97,7 +179,7 @@ export async function POST(request: Request) {
     }
 
     await fs.mkdir(path.dirname(targetPath), { recursive: true });
-    await fs.writeFile(targetPath, buffer, { flag: "wx" });
+    await fs.writeFile(targetPath, buffer, { flag: "wx", mode: 0o600 });
 
     const relPath = `${session.businessId}/${rawCategory}/${filename}`;
     return NextResponse.json(
@@ -109,7 +191,7 @@ export async function POST(request: Request) {
           mimeType: detected.mime,
         },
       },
-      { status: 201 }
+      { status: 201 },
     );
   } catch {
     console.error("POST /api/uploads Error");
@@ -144,14 +226,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const isActiveMember = await withUserDbContext(session.userId, async (client) => {
-      const res = await client.query(
-        "SELECT 1 FROM public.staff_memberships WHERE business_id = $1 AND user_id = $2 AND is_active = TRUE LIMIT 1",
-        [businessId, session.userId]
-      );
-      return (res.rowCount ?? 0) > 0;
-    });
-    if (!isActiveMember) {
+    if (!(await canRead(session, category, relPath))) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -163,7 +238,9 @@ export async function GET(request: Request) {
         "Content-Type": MIME_BY_EXT[ext] ?? "application/octet-stream",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, no-store",
-        "Content-Disposition": "inline",
+        "Content-Disposition": ext === "pdf" ? 'attachment; filename="bukti.pdf"' : "inline",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-origin",
       },
     });
   } catch (err) {

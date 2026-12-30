@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { pgErrorResponse, requireRole } from "@/lib/api/routeHelpers";
+import { pgErrorResponse, readJson, requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 const POS_ROLES = ["owner", "outlet_manager", "cashier"] as const;
@@ -9,7 +9,7 @@ export async function POST(request: Request) {
   if ("response" in auth) return auth.response;
   const { session } = auth;
   try {
-    const body = await request.json();
+    const body = await readJson(request);
     if (!body || typeof body !== "object") return NextResponse.json({error:"Data shift tidak valid."}, {status:400});
     if (body.action === "open") {
       const targetOutletId =

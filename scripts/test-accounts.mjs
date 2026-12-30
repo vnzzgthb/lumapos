@@ -50,6 +50,25 @@ export async function testAccounts({ base, db, cfg, request, owners, clerks, unt
   const admin = (factor) => login("superadmin", cfg.PLATFORM_ADMIN_PASSWORD, factor);
   const first = (await admin()).cookie,
     second = (await admin()).cookie;
+  const tenants = "/api/superadmin/tenants";
+  const monitor = "/api/superadmin/security";
+  const {
+    tenants: [tenant],
+  } = await request(tenants, first);
+  const change = (proof, method = "PATCH") =>
+    fetch(base + tenants + "?id=" + tenant.id, {
+      method,
+      headers: { cookie: first, origin: base, "Content-Type": "application/json" },
+      body: JSON.stringify(
+        method === "DELETE"
+          ? { confirmUsername: tenant.username, businessId: tenant.business_id, ...proof }
+          : { id: tenant.id, version: tenant.version, extendDays: 7, ...proof },
+      ),
+    }).then((r) => r.status);
+  await request(monitor, owners[0].cookie, null, null, 403);
+  await request(monitor, clerks[3].cookie, null, null, 403);
+  assert.equal(await change({}), 403);
+  assert.equal(await change({ confirmPassword: "wrong" }, "DELETE"), 403);
   const view = await api(first);
   assert.equal(view.devices.filter((d) => d.active).length, 2);
   const target = view.devices.find((d) => !d.current).id;
@@ -74,6 +93,19 @@ export async function testAccounts({ base, db, cfg, request, owners, clerks, unt
   const pair = await Promise.all([admin(codes[0]), admin(codes[0])]);
   assert.deepEqual(pair.map((x) => x.status).sort(), [200, 401]);
   assert.equal((await api(first)).remaining, 7);
+  const proof = { confirmPassword: cfg.PLATFORM_ADMIN_PASSWORD };
+  assert.equal(await change(proof), 403);
+  assert.equal(await change({ ...proof, confirmCode: codes[2] }), 200);
+  assert.equal(await change({ ...proof, confirmCode: codes[2] }), 403);
+  const summary = await request(monitor, first);
+  assert(summary.alerts >= 4);
+  const alerts = await request(monitor + "?view=alerts", first);
+  assert(alerts.events.some((e) => e.kind === "confirm_failed"));
+  assert(!alerts.events.some((e) => e.kind === "tenant_license"));
+  assert(summary.events.some((e) => e.kind === "tenant_license"));
+  assert(summary.events.every((e) => Object.keys(e).sort().join() === "kind,occurred_at"));
+  assert(!JSON.stringify(summary).includes(cfg.PLATFORM_ADMIN_PASSWORD));
+  console.log("OK Konfirmasi admin, lisensi, pembatasan panel dan catatan tanpa kredensial");
   const valid = await admin(otp(setup.secret, 1));
   assert.equal(valid.status, 200);
   await api(valid.cookie, { action: "others" });
@@ -144,5 +176,7 @@ export async function testAccounts({ base, db, cfg, request, owners, clerks, unt
   // Pre-fill a local limiter to exercise its reject path without repeated login attempts.
   await db.query("UPDATE auth_limits SET hits=120");
   assert.equal((await login(email, next)).status, 429);
+  assert.equal((await login(email, next)).status, 429);
+  assert.equal((await db.query("SELECT 1 FROM security_events WHERE kind='limit_login'")).rowCount, 1);
   console.log("OK Pemulihan email sekali pakai, sandi lama ditolak, sesi dicabut, 2FA dipertahankan");
 }

@@ -4,7 +4,7 @@ import {
   getSessionCookieOptions,
   PIN_LOCK_COOKIE_NAME,
 } from "@/lib/auth/session";
-import { requireRole } from "@/lib/api/routeHelpers";
+import { readJson, requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 const ALL_PIN_ROLES = [
@@ -23,7 +23,9 @@ export async function POST(request: Request) {
   const cookieOpts = getSessionCookieOptions(request);
 
   try {
-    const { pin, action, demoVerified } = (await request.json()) as {
+    const data = await readJson(request, 4096);
+    if (!data) return NextResponse.json({ ok: false, error: "Permintaan PIN tidak valid." }, { status: 400 });
+    const { pin, action, demoVerified } = data as {
       pin?: string;
       action?: "verify" | "set" | "lock";
       demoVerified?: boolean;

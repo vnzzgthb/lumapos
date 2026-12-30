@@ -23,7 +23,7 @@ async function handle(request: Request) {
   if ("response" in auth) return auth.response;
   const id = s.userId,
     sid = s.sessionId;
-  const data = request.method === "GET" ? { action: "view" } : await readJson(request);
+  const data = request.method === "GET" ? { action: "view" } : await readJson(request, 16 * 1024);
   if (!data) return fail("Data tidak valid.");
   const action = data.action;
   const table = s.businessId ? "public.active_sessions" : "public.auth_devices";

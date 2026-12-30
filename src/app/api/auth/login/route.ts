@@ -6,6 +6,7 @@ import { markSessionRevoked, readJson } from "@/lib/api/routeHelpers";
 import {
   getSessionCookieOptions,
   LAST_ACTIVE_COOKIE_NAME,
+  signActivity,
   PIN_LOCK_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   signSessionToken,
@@ -56,7 +57,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const body = await readJson(request);
+  const body = await readJson(request, 16 * 1024);
   if (!body) return NextResponse.json({ error: "Payload login tidak valid." }, { status: 400 });
 
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
@@ -100,7 +101,7 @@ export async function POST(request: Request) {
 
   if (loginKind === "owner" && rawIdentifier === getPlatformAdminUsername()) {
     if (!verifyPlatformAdminCredentials(rawIdentifier, rawSecret)) return fail("Kredensial tidak sesuai.",401);
-    let adminSession:string|null=null;
+    let adminSession:string|null=demoMode ? "demo-admin" : null;
     if(!demoMode) {
       try {
         const result=await loginSession({id:PLATFORM_ID,email:rawIdentifier,ua,ip:clientIp,password:rawSecret,factor});
@@ -128,7 +129,7 @@ export async function POST(request: Request) {
       },
     });
     res.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
-    res.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
+    res.cookies.set(LAST_ACTIVE_COOKIE_NAME, await signActivity(payload.sessionId), cookieOpts);
     res.cookies.delete(PIN_LOCK_COOKIE_NAME);
     return res;
   }
@@ -170,7 +171,7 @@ export async function POST(request: Request) {
         data: { role: payload.role, fullName: payload.fullName, destination: "/owner" },
       });
       res.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
-      res.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
+      res.cookies.set(LAST_ACTIVE_COOKIE_NAME, await signActivity(payload.sessionId), cookieOpts);
       res.cookies.delete(PIN_LOCK_COOKIE_NAME);
       return res;
     }
@@ -200,7 +201,7 @@ export async function POST(request: Request) {
       data: { role: payload.role, fullName: payload.fullName, destination },
     });
     res.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
-    res.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
+    res.cookies.set(LAST_ACTIVE_COOKIE_NAME, await signActivity(payload.sessionId), cookieOpts);
     res.cookies.delete(PIN_LOCK_COOKIE_NAME);
     return res;
   }
@@ -383,7 +384,7 @@ export async function POST(request: Request) {
         data: { role, fullName: acc.full_name, destination },
       });
       response.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
-      response.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
+      response.cookies.set(LAST_ACTIVE_COOKIE_NAME, await signActivity(sessionId), cookieOpts);
       response.cookies.delete(PIN_LOCK_COOKIE_NAME);
       return response;
     } catch {
@@ -633,7 +634,7 @@ export async function POST(request: Request) {
       data: { role: acc.role, fullName: acc.full_name, destination },
     });
     response.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
-    response.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
+    response.cookies.set(LAST_ACTIVE_COOKIE_NAME, await signActivity(sessionId), cookieOpts);
     response.cookies.delete(PIN_LOCK_COOKIE_NAME);
     return response;
   } catch {

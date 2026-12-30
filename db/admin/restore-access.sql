@@ -29,4 +29,8 @@ REVOKE ALL ON public.auth_factors,public.auth_devices,public.auth_limits,public.
  DELETE FROM public.auth_resets;
  UPDATE public.auth_factors SET pending=NULL,pending_session=NULL,pending_until=NULL;
 END IF; END $clear$;
+DO $monitor$ BEGIN IF to_regclass('public.security_events') IS NOT NULL THEN
+REVOKE ALL ON public.security_events FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.capture_security_event() FROM PUBLIC;
+END IF; END $monitor$;
 COMMIT;

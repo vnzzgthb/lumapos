@@ -6,6 +6,7 @@ import {
   getServerSession,
   getSessionCookieOptions,
   LAST_ACTIVE_COOKIE_NAME,
+  signActivity,
   PIN_LOCK_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   signSessionToken,
@@ -26,7 +27,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const body = await readJson(request);
+  const body = await readJson(request, 16 * 1024);
   const currentPassword = typeof body?.currentPassword === "string" ? body.currentPassword : "";
   const newPassword = typeof body?.newPassword === "string" ? body.newPassword : "";
 
@@ -45,6 +46,7 @@ export async function POST(request: Request) {
          EXISTS (
            SELECT 1 FROM public.staff_memberships sm
            WHERE sm.user_id = u.id
+             AND sm.business_id = $3 AND sm.outlet_id IS NOT DISTINCT FROM $4::uuid
              AND sm.is_active = TRUE
              AND sm.pin_hash IS NOT NULL
              AND sm.pin_hash = crypt($2, sm.pin_hash)
@@ -52,7 +54,7 @@ export async function POST(request: Request) {
        FROM public.app_users u
        WHERE u.id = $1
        LIMIT 1`,
-      [session.userId, currentPassword], session.userId
+      [session.userId, currentPassword, session.businessId ?? null, session.outletId ?? null], session.userId
     );
     const uRow = userCheck.rows[0];
     const isStaffPinAccount =
@@ -105,8 +107,8 @@ export async function POST(request: Request) {
              pin_failed_attempts = 0,
              pin_locked_until = NULL,
              updated_at = NOW()
-         WHERE user_id = $2 AND business_id = $3 AND is_active = TRUE`,
-        [newPassword.trim(), session.userId, session.businessId], session.userId
+         WHERE user_id = $2 AND business_id = $3 AND outlet_id IS NOT DISTINCT FROM $4::uuid AND is_active = TRUE`,
+        [newPassword.trim(), session.userId, session.businessId, session.outletId ?? null], session.userId
       );
     } else {
       // Owner / Superadmin: perbarui HANYA app_users.password_hash (jangan timpa pin_hash 6 digit /pin-lock!)
@@ -140,7 +142,7 @@ export async function POST(request: Request) {
     const cookieOpts = getSessionCookieOptions(request);
     const res = NextResponse.json({ data: { ok: true, destination } });
     res.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
-    res.cookies.set(LAST_ACTIVE_COOKIE_NAME, String(Date.now()), cookieOpts);
+    res.cookies.set(LAST_ACTIVE_COOKIE_NAME, await signActivity(session.sessionId), cookieOpts);
     return res;
   } catch {
     console.error("POST /api/auth/change-password error");

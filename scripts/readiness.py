@@ -42,6 +42,10 @@ def check(root, backups, live, web, db):
     report(len(key) >= 32 and not key.lower().startswith(('ganti', 'dev_fallback')) and
            len(password) >= 16 and not password.lower().startswith(('ganti','superadmin123')) and key != password,
            'Periksa panjang, nilai contoh dan pemisahan AUTH_SECRET serta sandi Super Admin.')
+    credentials = [live.get(k, '').strip() for k in (
+        'AUTH_SECRET', 'AUTH_MFA_KEY', 'PLATFORM_ADMIN_PASSWORD', 'BILLING_MIDTRANS_SERVER_KEY',
+        'BILLING_RESEND_KEY', 'GEMINI_API_KEY') if live.get(k, '').strip()]
+    report(len(set(credentials)) == len(credentials), 'Gunakan kredensial berbeda untuk setiap layanan.')
     report(live.get('NEXT_PUBLIC_ENABLE_DEMO_PREVIEW', 'false') == 'false', 'Matikan mode demo.')
     report(not (root/'.env.local').stat().st_mode & 0o077, 'Batasi izin .env.local untuk pemilik.')
     for name, container in [('Web',web), ('PostgreSQL',db)]:
@@ -59,7 +63,7 @@ def check(root, backups, live, web, db):
     controls = sql(DB, (root/'db/admin/release-review.sql').read_text())
     need(re.fullmatch(r'[tf](?:\|[tf]){3}', controls), 'Hasil pemeriksaan akses dan tagihan tidak lengkap.')
     rls, grants, recent, billing = controls.split('|')
-    report(rls == 't', 'Periksa RLS pada 27 tabel inti, autentikasi dan platform.')
+    report(rls == 't', 'Periksa RLS pada 28 tabel inti, autentikasi dan platform.')
     enrolled = sql(DB, "SELECT EXISTS(SELECT 1 FROM public.auth_factors WHERE secret IS NOT NULL)")
     need(enrolled in ('t','f'), 'Status pemasangan Authenticator tidak terbaca.')
     mfa = live.get('AUTH_MFA_KEY','').strip()
