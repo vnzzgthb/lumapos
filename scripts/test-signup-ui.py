@@ -27,6 +27,14 @@ with sync_playwright() as pw:
             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.set_viewport_size({"width":360,"height":800})
         assert p.locator('#paket a[href^="/signup?paket="]').count() == 3
+        preview = p.get_by_role("group", name="Pratinjau fitur")
+        for view, content in [("QRIS", "Simulasi QRIS"), ("Stok", "Stok menipis"),
+                              ("Laporan", "52 nota"), ("Kasir", "Croissant")]:
+            button = preview.get_by_role("button", name=view, exact=True)
+            button.click()
+            p.get_by_text(content, exact=True).first.wait_for(state="visible")
+            assert button.get_attribute("aria-pressed") == "true"
+        assert p.get_by_role("link", name="Coba pembayaran di demo kasir").get_attribute("href") == "#demo"
         p.get_by_role("link", name="Coba kasir", exact=True).click()
         assert p.url.endswith("#demo")
         assert p.locator("#fitur article").count() == 6

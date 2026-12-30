@@ -6,6 +6,10 @@ Panduan memasang aplikasi kasir dan akuntansi LumaPOS dari [GitHub main](https:/
 
 **Sudah ada transaksi di VPS?** Langsung ke [Update VPS](#update-vps). Langkah instalasi di bawah hanya untuk sistem kosong. Jangan membuat ulang database, volume atau `.env.local` yang sudah digunakan.
 
+## Tahap 30
+
+Di layar Kedai Pagi, pilih **Kasir**, **QRIS**, **Stok** atau **Laporan** untuk melihat contoh penggunaan. Pilihan Anda tetap tampil hingga animasi diputar ulang. Tombol **Bayar** membuka latihan kasir. Semua angka dan status pembayaran di pratinjau adalah contoh. Simulasi tidak mengirim transaksi atau mengubah stok toko.
+
 ## Tahap 29
 
 Di beranda, pengunjung dapat mencoba kasir Kedai Pagi tanpa membuat akun atau memulai masa percobaan. Gunakan tombol jeda untuk menghentikan animasi maskot. Beranda juga mengikuti preferensi pengurangan gerakan di perangkat.

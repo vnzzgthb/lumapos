@@ -25,6 +25,7 @@
     linear-gradient(115deg, #f4e7f8aa, #fff 48%, #c3c7f455 83%, #f2dddcaa);
 }
 .hero {
+  --container: min(92%, 85rem);
   position: relative;
   isolation: isolate;
   overflow: clip;
@@ -110,10 +111,10 @@
 }
 .split {
   display: grid;
-  grid-template-columns: 1fr 1.02fr;
+  grid-template-columns: 41% minmax(0, 1fr);
   align-items: center;
   gap: 1rem;
-  padding: clamp(24px, 3.8vw, 70px) 0 clamp(42px, 5vw, 78px);
+  padding: clamp(22px, 2.45vw, 40px) 0 clamp(28px, 3vw, 48px);
 }
 .intro {
   padding-bottom: 1.4rem;
@@ -126,7 +127,7 @@
   line-height: 1.08;
 }
 .intro h1 {
-  font-size: clamp(3.1rem, 5.96vw, 5.15rem);
+  font-size: clamp(2.35rem, 5.2vw, 4.85rem);
   word-spacing: 0.035em;
 }
 .intro h1 span {
@@ -144,7 +145,7 @@
   line-height: 1.75;
 }
 .intro p {
-  max-width: 29rem;
+  max-width: min(82%, 25rem);
   margin-top: 1.3rem;
   font-size: clamp(1rem, 1.38vw, 1.15rem);
   text-wrap: pretty;
@@ -344,6 +345,36 @@
 .footer img {
   width: 28px;
 }
+@media (min-width: 801px) and (max-width: 1150px) {
+  .intro .actions {
+    gap: 0.6rem;
+  }
+  .intro .actions a {
+    padding: 0 0.95rem;
+    font-size: 0.88rem;
+    gap: 0.45rem;
+  }
+  .intro small {
+    max-width: 80%;
+  }
+}
+@media (min-width: 801px) and (max-width: 930px) {
+  .intro .actions a {
+    padding: 0 0.7rem;
+    min-height: 44px;
+    font-size: 0.8rem;
+  }
+  .intro p {
+    font-size: 0.94rem;
+    line-height: 1.55;
+  }
+  .intro .actions {
+    margin-top: 1.25rem;
+  }
+  .intro {
+    padding-bottom: 0;
+  }
+}
 @media (max-width: 960px) {
   .features {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -371,7 +402,7 @@
     padding-bottom: 1rem;
   }
   .split > div:last-child {
-    max-width: 29rem;
+    max-width: 36rem;
     margin: auto;
   }
   .intro {

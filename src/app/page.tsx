@@ -79,6 +79,10 @@ const questions = [
     "Pilih paket, verifikasi email, lalu lengkapi data usaha. Bayar dengan QRIS sesuai tagihan. Untuk memperpanjang, buka menu langganan di akun pemilik dan pilih durasi berikutnya. Tidak ada debit otomatis.",
   ],
   [
+    "Apa yang terjadi jika internet toko putus?",
+    "Buka shift saat masih terhubung. Jika koneksi terputus, kasir bisa mencatat transaksi tunai atau kasbon sesuai hak aksesnya. Saat internet kembali, buka kasir di perangkat dan browser yang sama untuk menyinkronkan nota. QRIS dan transfer memerlukan koneksi.",
+  ],
+  [
     "Di mana saya bisa mengatur QRIS toko?",
     "Masuk sebagai pemilik dan cari QRIS di dasbor. Buka Pengaturan QRIS toko, pilih cabang, lalu siapkan gambar dan rekening penerima. QRIS toko terpisah dari pembayaran langganan.",
   ],
@@ -124,10 +128,7 @@ export default async function HomePage() {
               <br />
               <span>Usaha tertata.</span>
             </h1>
-            <p>
-              Catat penjualan, pantau stok, dan lihat laba setiap cabang dari satu dasbor. Untuk toko, kedai,
-              dan usaha jasa.
-            </p>
+            <p>Catat penjualan, pantau stok, dan lihat laba setiap cabang dari satu dasbor.</p>
             <div className={styles.actions}>
               <a href="#demo" className={styles.primary}>
                 <Play size={17} strokeWidth={1.75} fill="currentColor" /> Coba kasir

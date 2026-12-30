@@ -1,155 +1,258 @@
 "use client";
 
+import Decimal from "decimal.js";
+import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Check, Pause, Play, Sparkle, Store } from "lucide-react";
-import { glassSurface } from "./glassSurface";
+import { Boxes, ChartNoAxesCombined, Check, Pause, Play, QrCode, ShoppingCart, Store } from "lucide-react";
+import { formatIDR } from "@/lib/utils";
 import styles from "./StorefrontPreview.module.css";
 
-function Mascot({ paused }: { paused: boolean }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const shell = useRef<HTMLDivElement>(null);
-  const clock = useRef(0);
-  useEffect(() => {
-    const element = shell.current!;
-    const target = canvas.current!;
-    let surface = glassSurface(target);
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let frame = 0,
-      last = 0,
-      x = 0,
-      y = 0,
-      aimX = 0,
-      aimY = 0;
-    let visible = false;
-    const draw = () => {
-      surface?.draw(clock.current, x, y);
-      element.toggleAttribute("data-glass", Boolean(surface));
-      element.style.setProperty("--gaze-x", String(x));
-      element.style.setProperty("--gaze-y", String(y));
-    };
-    function animate(now: number) {
-      if (!last || now - last >= 1000 / 32) {
-        clock.current += last ? Math.min(now - last, 80) / 1000 : 0;
-        last = now;
-        x += (aimX - x) * 0.13;
-        y += (aimY - y) * 0.13;
-        draw();
-      }
-      frame = requestAnimationFrame(animate);
-    }
-    function sync() {
-      cancelAnimationFrame(frame);
-      last = 0;
-      if (motion.matches) x = y = 0;
-      draw();
-      if (!paused && !motion.matches && visible && !document.hidden) frame = requestAnimationFrame(animate);
-    }
-    function point(event: PointerEvent) {
-      if (!visible || event.pointerType !== "mouse" || motion.matches || paused) return;
-      const rect = element.getBoundingClientRect();
-      aimX = Math.tanh((event.clientX - rect.left - rect.width / 2) / rect.width);
-      aimY = Math.tanh((event.clientY - rect.top - rect.height / 2) / rect.height);
-    }
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting;
-      sync();
-    });
-    observer.observe(element);
-    function lost(event: Event) {
-      event.preventDefault();
-      surface = undefined;
-      sync();
-    }
-    function restore() {
-      surface = glassSurface(target);
-      sync();
-    }
-    target.addEventListener("webglcontextlost", lost);
-    target.addEventListener("webglcontextrestored", restore);
-    motion.addEventListener("change", sync);
-    document.addEventListener("visibilitychange", sync);
-    window.addEventListener("pointermove", point);
-    sync();
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      target.removeEventListener("webglcontextlost", lost);
-      target.removeEventListener("webglcontextrestored", restore);
-      motion.removeEventListener("change", sync);
-      document.removeEventListener("visibilitychange", sync);
-      window.removeEventListener("pointermove", point);
-      surface?.dispose();
-    };
-  }, [paused]);
+const views = [
+  { name: "Kasir", icon: ShoppingCart },
+  { name: "QRIS", icon: QrCode },
+  { name: "Stok", icon: Boxes },
+  { name: "Laporan", icon: ChartNoAxesCombined },
+] as const;
+type View = (typeof views)[number]["name"];
 
+const products = ["Kopi susu", "Cappuccino", "Croissant", "Matcha", "Cheesecake", "Cookies"];
+const stock = [
+  ["Biji kopi", "4 kg", "Tersedia"],
+  ["Susu segar", "8 L", "Tersedia"],
+  ["Gula aren", "2 L", "Stok menipis"],
+];
+const order = [
+  ["Kopi susu", 18000],
+  ["Croissant", 12000],
+] as const;
+
+const total = order.reduce((sum, [, price]) => sum.plus(price), new Decimal(0)).toNumber();
+
+// This preview and its example receipt never connect to the store or payment APIs.
+function Receipt({ paid }: { paid: boolean }) {
   return (
-    <div className={styles.mascot} ref={shell}>
-      <canvas ref={canvas} width={560} height={560} />
-      <div className={styles.face}>
-        <i />
-        <i />
-        <svg viewBox="0 0 42 25" fill="none">
-          <path d="M5 6C12 20 29 20 37 6" stroke="currentColor" strokeLinecap="round" strokeWidth="6" />
-        </svg>
+    <div className={styles.receipt}>
+      <strong>
+        <ShoppingCart strokeWidth={1.75} />
+        Pesanan
+      </strong>
+      {order.map(([name, price]) => (
+        <div key={name}>
+          {name}
+          <span>{formatIDR(price)}</span>
+        </div>
+      ))}
+      <div className={styles.total}>
+        Total <b>{formatIDR(total)}</b>
       </div>
+      {paid ? (
+        <span className={styles.confirmed}>
+          <Check strokeWidth={1.75} /> Lunas
+        </span>
+      ) : (
+        <a href="#demo" aria-label="Coba pembayaran di demo kasir">
+          Bayar
+        </a>
+      )}
     </div>
   );
 }
 
-export function StorefrontPreview() {
-  const [paused, setPaused] = useState(false);
-  return (
-    <div className={styles.scene} data-paused={paused}>
-      <div
-        className={styles.stage + " tabular-nums"}
-        role="img"
-        aria-label="Maskot LumaPOS bersama contoh dasbor penjualan Kedai Pagi dan konfirmasi pembayaran QRIS."
-      >
-        <div className={styles.shadow} />
-        <Mascot paused={paused} />
-        <Sparkle className={styles.star} strokeWidth={1.75} />
-        <Sparkle className={styles.starSmall} strokeWidth={1.75} />
-        <div className={styles.report}>
-          <div className={styles.shop}>
-            <Store strokeWidth={1.75} /> Kedai Pagi <ArrowUpRight strokeWidth={1.75} />
+function Screen({ view }: { view: View }) {
+  switch (view) {
+    case "Kasir":
+      return (
+        <>
+          <div className={styles.products}>
+            {products.map((name, index) => (
+              <div key={name}>
+                <span
+                  style={{ backgroundPosition: (index % 3) * 50 + "% " + Math.floor(index / 3) * 100 + "%" }}
+                />
+                {name}
+              </div>
+            ))}
           </div>
-          <p>Penjualan hari ini</p>
-          <strong>Rp1.248.000</strong>
-          <svg viewBox="0 0 220 55" fill="none" aria-hidden>
+          <Receipt paid={false} />
+        </>
+      );
+    case "QRIS":
+      return (
+        <>
+          <div className={styles.payment}>
+            <QrCode strokeWidth={1.75} />
+            <b>Simulasi QRIS</b>
+            <strong>{formatIDR(total)}</strong>
+            <p>Kasir mengonfirmasi pembayaran di aplikasi merchant.</p>
+          </div>
+          <Receipt paid />
+        </>
+      );
+    case "Stok":
+      return (
+        <div className={styles.inventory}>
+          <strong>Stok bahan baku</strong>
+          {stock.map(([name, qty, status]) => (
+            <div key={name}>
+              <Boxes strokeWidth={1.75} />
+              <b>{name}</b>
+              <span>{qty}</span>
+              <span>{status}</span>
+            </div>
+          ))}
+        </div>
+      );
+    case "Laporan":
+      return (
+        <div className={styles.report}>
+          <div>
+            Penjualan hari ini<strong>{formatIDR(1248000)}</strong>
+          </div>
+          <div>
+            Transaksi<strong>52 nota</strong>
+          </div>
+          <svg viewBox="0 0 440 100" preserveAspectRatio="none" aria-hidden="true">
             <defs>
               <linearGradient id="revenue" x2="0" y2="1">
-                <stop stopColor="#7C5CBF" stopOpacity=".38" />
+                <stop stopColor="#7C5CBF" stopOpacity=".4" />
                 <stop offset="1" stopColor="#C8A8E9" stopOpacity="0" />
               </linearGradient>
             </defs>
             <path
-              d="M0 44Q16 45 30 36T58 32T87 24T116 22T145 17T174 16T202 10L218 3V55H0Z"
+              d="M0 84Q24 82 56 66T114 58T168 50T218 39T288 35T344 30T392 22L440 4V100H0Z"
               fill="url(#revenue)"
             />
             <path
               className={styles.line}
-              d="M0 44Q16 45 30 36T58 32T87 24T116 22T145 17T174 16T202 10L218 3"
+              d="M0 84Q24 82 56 66T114 58T168 50T218 39T288 35T344 30T392 22L440 4"
               stroke="#7C5CBF"
-              strokeWidth="3"
+              strokeWidth="4"
               strokeLinecap="round"
               pathLength="1"
+              fill="none"
             />
-            <circle cx="218" cy="3" r="4" fill="#7C5CBF" />
           </svg>
         </div>
-        <div className={styles.payment}>
-          <span>
-            <Check strokeWidth={1.75} />
-          </span>
-          <div>
-            QRIS diterima<strong>Rp30.000</strong>
+      );
+  }
+}
+
+export function StorefrontPreview() {
+  const [view, setView] = useState<View>("Kasir");
+  const [paused, setPaused] = useState(false);
+  const [reduced, setReduced] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const [manual, setManual] = useState(false);
+  const scene = useRef<HTMLDivElement>(null);
+  const eyes = useRef<SVGSVGElement>(null);
+  const animate = visible && !paused && !reduced;
+
+  useEffect(() => {
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setReduced(motion.matches);
+    sync();
+    motion.addEventListener("change", sync);
+    let inView = false;
+    const visibility = () => setVisible(inView && !document.hidden);
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting;
+      visibility();
+    });
+    observer.observe(scene.current!);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      motion.removeEventListener("change", sync);
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!animate || manual) return;
+    const next = window.setTimeout(
+      () => {
+        const index = views.findIndex((item) => item.name === view);
+        setView(views[(index + 1) % views.length].name);
+      },
+      view === "Kasir" ? 12000 : 5500,
+    );
+    return () => window.clearTimeout(next);
+  }, [animate, manual, view]);
+
+  useEffect(() => {
+    if (!animate || !window.matchMedia("(pointer: fine)").matches) return;
+    const face = eyes.current!;
+    function follow(e: PointerEvent) {
+      if (e.pointerType !== "mouse") return;
+      const x = (e.clientX / window.innerWidth - 0.5) * 16;
+      const y = (e.clientY / window.innerHeight - 0.5) * 22;
+      face.style.transform = "translate(" + x + "%," + y + "%)";
+    }
+    window.addEventListener("pointermove", follow);
+    return () => {
+      window.removeEventListener("pointermove", follow);
+      face.style.transform = "";
+    };
+  }, [animate]);
+
+  return (
+    <div ref={scene} className={styles.scene} data-animate={animate}>
+      <div className={styles.stand} aria-hidden="true" />
+      <div className={styles.monitor}>
+        <div className={styles.app}>
+          <div className={styles.bar}>
+            <span>
+              <Store strokeWidth={1.75} />
+              Kedai Pagi
+            </span>
+            <div role="group" aria-label="Pratinjau fitur">
+              {views.map(({ name, icon: Icon }) => (
+                <button
+                  key={name}
+                  type="button"
+                  aria-pressed={view === name}
+                  onClick={() => {
+                    setView(name);
+                    setManual(true);
+                  }}
+                >
+                  <Icon strokeWidth={1.75} />
+                  {name}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className={styles.content + " tabular-nums"} key={view} onFocus={() => setManual(true)}>
+            <Screen view={view} />
           </div>
         </div>
+      </div>
+      <div className={styles.robot} aria-hidden="true">
+        <Image
+          src="/landing/luma.webp"
+          alt=""
+          width={604}
+          height={661}
+          unoptimized
+          priority
+          draggable={false}
+        />
+        <svg ref={eyes} className={styles.eyes} viewBox="0 0 160 46" fill="none">
+          <path
+            d="M9 35C15 4 51 4 57 35M103 35C109 4 145 4 151 35"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeWidth="11"
+          />
+        </svg>
       </div>
       <button
         type="button"
         className={styles.pause}
-        onClick={() => setPaused(!paused)}
+        onClick={() => {
+          setPaused(!paused);
+          setManual(false);
+        }}
         aria-label={paused ? "Putar animasi" : "Jeda animasi"}
       >
         {paused ? <Play size={15} strokeWidth={1.75} /> : <Pause size={15} strokeWidth={1.75} />}
