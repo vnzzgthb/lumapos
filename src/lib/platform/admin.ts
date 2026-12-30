@@ -2,15 +2,20 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import type { PoolClient } from "pg";
 import { getServerSession, PIN_LOCK_COOKIE_NAME } from "@/lib/auth/session";
-import { isPlatformAdminEmail } from "@/lib/auth/platformAdmin";
+import { active } from "@/lib/auth/accounts";
 import type { LicenseEvent } from "./licenses";
 
 export async function requireSuperAdmin() {
   const session = await getServerSession();
-  if (!session || (!session.isPlatformAdmin && !isPlatformAdminEmail(session.email))) {
+  if (!session?.isPlatformAdmin || session.mustChangePassword || process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW==="true") {
     return {
       response: NextResponse.json({ error: "Forbidden: Khusus Super Admin." }, { status: 403 }),
     };
+  }
+  if (!(await active(session))) {
+    const response=NextResponse.json({error:"SESSION_REVOKED"},{status:401});
+    response.cookies.delete("lumapos_session");
+    return {response};
   }
   const cookieStore = await cookies();
   if (cookieStore.get(PIN_LOCK_COOKIE_NAME)?.value === "1") {

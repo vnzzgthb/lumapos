@@ -51,7 +51,7 @@ async function install() {
   );
   requireCheck(
     !Object.keys(process.env).some((k) =>
-      /^(POSTGRES_|COMPOSE_|LUMAPOS_|PLATFORM_|DATABASE_URL|AUTH_DATABASE_URL|APP_DATABASE_URL|AUTH_SECRET|NEXT_PUBLIC_|BILLING_)/.test(
+      /^(POSTGRES_|COMPOSE_|LUMAPOS_|PLATFORM_|DATABASE_URL|AUTH_DATABASE_URL|APP_DATABASE_URL|AUTH_SECRET|AUTH_MFA_KEY|NEXT_PUBLIC_|BILLING_)/.test(
         k,
       ),
     ),
@@ -91,6 +91,7 @@ async function install() {
     ADMIN_WEB: secret(),
   };
   let template = read(".env.example").replace(/GANTI_([A-Z_]+)/g, (match, name) => keys[name] ?? match);
+  template = template.replace(/^# AUTH_MFA_KEY=$/m,"AUTH_MFA_KEY="+secret());
   if (!docker)
     template = template
       .replace(/^POSTGRES_.*$/gm, "")
@@ -111,7 +112,7 @@ async function install() {
     }
   }
   requireCheck(
-    sql("SELECT to_regclass('public.platform_signups') IS NOT NULL;") === "t",
+    sql("SELECT to_regclass('public.platform_signups') IS NOT NULL AND to_regclass('public.auth_factors') IS NOT NULL;") === "t",
     "Skema belum lengkap.",
   );
   sql("ALTER DATABASE lumapos_db SET timezone TO 'Asia/Jakarta';");

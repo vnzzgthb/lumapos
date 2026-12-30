@@ -89,8 +89,15 @@ export async function authQuery<T extends QueryResultRow = QueryResultRow>(
   params?: unknown[],
   userId?: string
 ): Promise<QueryResult<T>> {
+  const pool = authPool();
+  return userId
+    ? withUserDbContext(userId, client => client.query<T>(text, params), pool)
+    : pool.query<T>(text, params);
+}
+
+function authPool(): Pool {
   const connectionString = runtimeUrl("AUTH_DATABASE_URL", "lumapos_auth");
-  if (!connectionString) return dbQuery<T>(text, params);
+  if (!connectionString) return getDbPool();
   globalForPg.__lumaposAuthPool ??= new Pool({
     connectionString,
     max: 5,
@@ -98,10 +105,11 @@ export async function authQuery<T extends QueryResultRow = QueryResultRow>(
     connectionTimeoutMillis: 5_000,
     statement_timeout: 15_000,
   });
-  const pool = globalForPg.__lumaposAuthPool;
-  return userId
-    ? withUserDbContext(userId, client => client.query<T>(text, params), pool)
-    : pool.query<T>(text, params);
+  return globalForPg.__lumaposAuthPool;
+}
+
+export function withAuthTransaction<T>(userId: string, fn: (client: PoolClient) => Promise<T>) {
+  return withUserDbContext(userId, fn, authPool());
 }
 
 // For verified platform administrators, scoped owner renewals and internal billing reconciliation.

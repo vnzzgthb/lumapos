@@ -26,7 +26,9 @@ export async function testRenewal({ base, db, cfg, request, owners, clerks }) {
   const ledger = async () => Number((await db.query("SELECT count(*) FROM journal_entries")).rows[0].count);
   const before = await ledger();
   await request(api, clerks[0].cookie, null, null, 403);
-  await request(api, admin, null, null, 401);
+  await request(api, "", null, null, 401);
+  // Superadmin has an authenticated device session but cannot renew as a tenant.
+  await request(api, admin, null, null, 403);
   assert.deepEqual((await mine()).plans, []);
   const settings = {
     daily: 2000,

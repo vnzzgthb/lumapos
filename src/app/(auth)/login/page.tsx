@@ -31,6 +31,7 @@ export default function LoginPage() {
   const [storeCode, setStoreCode] = useState(demoMode ? "DEMO01" : "");
   const [identifier, setIdentifier] = useState("");
   const [staffPin, setStaffPin] = useState("");
+  const [factor,setFactor]=useState<string|null>(null);
   const [adminPassword, setAdminPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -52,6 +53,7 @@ export default function LoginPage() {
   }, []);
 
   const switchTab = (next: LoginTab) => {
+    setFactor(null);
     setTab(next);
     setIdentifier("");
     setStaffPin("");
@@ -164,7 +166,9 @@ export default function LoginPage() {
         loginKind: "owner",
         identifier: cleanId,
         secret: adminPassword,
+        factor,
       });
+      if(res.factorRequired){setFactor("");return;}
       window.location.assign(res.destination);
     } catch (err) {
       setErrorMsg((err as Error).message || "Gagal masuk ke Dashboard Admin Utama.");
@@ -280,7 +284,7 @@ export default function LoginPage() {
               required
               autoComplete="username"
               value={identifier}
-              onChange={(e) => setIdentifier(e.target.value)}
+              onChange={(e) => {setFactor(null);setIdentifier(e.target.value);}}
               placeholder={tab === "staff" ? "Contoh: rina.kasir" : "Contoh: kopisenja"}
               className="h-11 w-full rounded-control border border-pastel-lilac bg-white px-3.5 text-xs font-medium text-ink-primary focus:border-accent-violet focus:outline-none"
             />
@@ -327,7 +331,7 @@ export default function LoginPage() {
                   maxLength={72}
                   autoComplete="current-password"
                   value={adminPassword}
-                  onChange={(e) => setAdminPassword(e.target.value)}
+                  onChange={(e) => {setFactor(null);setAdminPassword(e.target.value);}}
                   placeholder="Masukkan password Admin Utama"
                   className="h-11 w-full rounded-control border border-pastel-lilac bg-white pl-10 pr-10 text-xs font-medium text-ink-primary focus:border-accent-violet focus:outline-none"
                 />
@@ -347,6 +351,15 @@ export default function LoginPage() {
             </div>
           )}
 
+          {tab==="owner" && factor!==null && (
+            <label className="block text-sm font-bold">
+              Kode Authenticator atau pemulihan
+              <input autoFocus required autoComplete="one-time-code" autoCapitalize="none" maxLength={32}
+                value={factor} onChange={e=>setFactor(e.target.value)} placeholder="Kode 6 digit atau kode cadangan"
+                className="mt-2 h-12 w-full rounded-control border border-pastel-lavender px-3 text-base font-normal tabular-nums"/>
+              <span className="mt-1 block text-xs font-normal text-ink-secondary">Kode pemulihan hanya bisa dipakai sekali.</span>
+            </label>
+          )}
           <motion.button
             whileTap={{ scale: 0.985 }}
             type="submit"
@@ -359,7 +372,7 @@ export default function LoginPage() {
                 ? "Memverifikasi Akses..."
                 : tab === "staff"
                 ? "Masuk sebagai Pegawai / Kasir"
-                : "Masuk ke Dashboard Admin Utama"}
+                : factor!==null ? "Verifikasi dan masuk" : "Masuk ke Dashboard Admin Utama"}
             </span>
             <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
           </motion.button>
@@ -371,6 +384,7 @@ export default function LoginPage() {
               ? "Belum punya akun kasir? Minta Pemilik Usaha Anda membuatkan akun di menu SDM & Cabang."
               : "Masuk dengan email atau username dan kata sandi pemilik usaha."}
           </p>
+          {!demoMode && tab==="owner" && <Link className="inline-flex min-h-11 items-center text-sm font-semibold underline" href="/reset">Lupa kata sandi?</Link>}
           {!demoMode && <Link href="/signup" className="flex min-h-11 items-center justify-center rounded-control bg-pastel-lilac text-sm font-bold text-accent-violet">Daftar usaha baru</Link>}
           {adminWa && (
             <a

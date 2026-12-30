@@ -22,4 +22,11 @@ DO $restore$ BEGIN IF to_regprocedure('public.provision_signup(uuid)') IS NOT NU
 REVOKE ALL ON FUNCTION public.provision_signup(uuid) FROM PUBLIC;
 END IF; END $restore$;
 UPDATE public.active_sessions SET is_revoked=true, revoked_at=now() WHERE NOT is_revoked;
+DO $clear$ BEGIN IF to_regclass('public.auth_devices') IS NOT NULL THEN
+REVOKE ALL ON FUNCTION public.clear_auth_reset() FROM PUBLIC;
+REVOKE ALL ON public.auth_factors,public.auth_devices,public.auth_limits,public.auth_resets FROM PUBLIC;
+ DELETE FROM public.auth_devices;
+ DELETE FROM public.auth_resets;
+ UPDATE public.auth_factors SET pending=NULL,pending_session=NULL,pending_until=NULL;
+END IF; END $clear$;
 COMMIT;

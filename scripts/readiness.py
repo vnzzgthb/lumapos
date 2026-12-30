@@ -59,7 +59,20 @@ def check(root, backups, live, web, db):
     controls = sql(DB, (root/'db/admin/release-review.sql').read_text())
     need(re.fullmatch(r'[tf](?:\|[tf]){3}', controls), 'Hasil pemeriksaan akses dan tagihan tidak lengkap.')
     rls, grants, recent, billing = controls.split('|')
-    report(rls == 't', 'Periksa RLS pada 23 tabel inti dan platform.')
+    report(rls == 't', 'Periksa RLS pada 27 tabel inti, autentikasi dan platform.')
+    enrolled = sql(DB, "SELECT EXISTS(SELECT 1 FROM public.auth_factors WHERE secret IS NOT NULL)")
+    need(enrolled in ('t','f'), 'Status pemasangan Authenticator tidak terbaca.')
+    mfa = live.get('AUTH_MFA_KEY','').strip()
+    if enrolled == 't' or mfa:
+        report(bool(re.fullmatch(r'[0-9a-fA-F]{64}',mfa)) and mfa not in (key,password),
+               'Periksa kunci Authenticator asli dan pemisahannya dari sandi serta AUTH_SECRET.')
+    else:
+        print('TINJAU. Siapkan kunci Authenticator sebelum mengaktifkan 2FA.')
+    receiver = live.get('PLATFORM_SECURITY_EMAIL','').strip()
+    if receiver:
+        report(bool(re.fullmatch(r'[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+',receiver))
+               and bool(live.get('BILLING_RESEND_KEY') and live.get('BILLING_EMAIL_FROM')),
+               'Periksa penerima notifikasi Superadmin serta pengirim email.')
     report(grants == 't', 'Periksa hak akses identitas, transaksi, audit dan penagihan.')
     report(billing == 't', 'Cocokkan tagihan terbuka dengan paket, harga dan masa lisensi.')
     worker = live.get('LUMAPOS_BILLING_WORKER', 'false')

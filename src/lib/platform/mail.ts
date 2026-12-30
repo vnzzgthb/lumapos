@@ -21,15 +21,15 @@ type Message = {
   label: string;
   value: string;
   note: string;
-  action?: { text: string; path: "/login?owner=1" | "/renew" };
+  action?: { text: string; path: "/login?owner=1" | "/renew" | `/reset#${string}` };
 };
 
 function escapeHtml(s: string) {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
-function renderMail(message: Message) {
-  const config = snapConfig();
+function renderMail(message: Message, security=false) {
+  const config = security ? {site:securityOrigin(),mode:"security"} : snapConfig();
   if (!config) throw Error("Email unavailable");
   const { preview, title, intro, label, value, note, action } = message;
   const sandbox = config.mode === "sandbox";
@@ -90,8 +90,17 @@ export function sendOtp(to: string, otp: string, key: string) {
   );
 }
 
-async function sendMail(to: string, message: Message, key: string) {
-  const content = renderMail(message);
+function securityOrigin(){
+  const url=(process.env.BILLING_PUBLIC_URL || process.env.NEXT_PUBLIC_SITE_URL || "").trim().replace(/\/$/,"");
+  if(!/^https:\/\/[a-z0-9.-]+(:[0-9]+)?$/i.test(url)) throw Error("Invalid account site");
+  return url;
+}
+export function sendSecurityMail(to:string,message:Message,key:string){
+  if(!process.env.BILLING_RESEND_KEY?.trim() || !process.env.BILLING_EMAIL_FROM?.trim()) throw Error("Email unavailable");
+  return sendMail(to,message,key,true);
+}
+async function sendMail(to: string, message: Message, key: string,security=false) {
+  const content = renderMail(message,security);
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     redirect: "error",

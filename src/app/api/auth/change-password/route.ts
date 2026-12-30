@@ -1,3 +1,4 @@
+import { active as activeAccount } from "@/lib/auth/accounts";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { authQuery } from "@/lib/db/pool";
@@ -13,7 +14,7 @@ import { readJson } from "@/lib/api/routeHelpers";
 
 export async function POST(request: Request) {
   const session = await getServerSession();
-  if (!session) {
+  if (!session || (process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW!=="true" && !(await activeAccount(session)))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

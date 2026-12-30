@@ -14,7 +14,8 @@ export async function POST() {
 
   if (!demoMode && session?.sessionId && process.env.DATABASE_URL) {
     try {
-      await authQuery(
+      if(!session.businessId) await authQuery("UPDATE public.auth_devices SET revoked_at=now() WHERE id=$1 AND user_id=$2",[session.sessionId,session.userId]);
+      else await authQuery(
         `UPDATE public.active_sessions
          SET is_revoked = TRUE, revoked_at = NOW()
          WHERE id = $1`,

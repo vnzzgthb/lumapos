@@ -86,6 +86,16 @@ async function start() {
     execFileSync(process.execPath,["scripts/test-outlet-scope.mjs"],{env:fixtureEnv,stdio:"inherit",timeout:180000});
     return;
   }
+  if(security){
+    cfg.AUTH_MFA_KEY=secret();
+    cfg.PLATFORM_SECURITY_EMAIL="admin@example.invalid";
+    cfg.BILLING_PUBLIC_URL="https://example.invalid";
+    cfg.BILLING_RESEND_KEY=secret();
+    cfg.BILLING_EMAIL_FROM="test@example.invalid";
+    cfg.TEST_MAIL_FILE=join(dir,"mail");
+    cfg.TEST_STATUS_FILE=join(dir,"test-snap");
+    cfg.NODE_OPTIONS+=" --require ./scripts/mock-snap.cjs";
+  }
   if(renewal){
     cfg.BILLING_MIDTRANS_MODE="sandbox";
     cfg.BILLING_MIDTRANS_MERCHANT_ID=secret();
@@ -393,6 +403,8 @@ try {
     await seed();
     const {testSecurity}=await import("./test-security.mjs");
     await testSecurity({base,db,request,branches,clerks,until});
+    const {testAccounts}=await import("./test-accounts.mjs");
+    await testAccounts({base,db,cfg,request,owners,clerks,until});
   } else if(billing) {
     await seed();
     const {testBilling}=await import("./test-billing.mjs");

@@ -1,4 +1,5 @@
 'use client';
+import AccountSecurity from "@/components/AccountSecurity";
 
 import { RecordArchive } from "@/components/owner/RecordAction";
 import { useMemo, useState } from "react";
@@ -353,6 +354,7 @@ export default function OwnerSecurityPage() {
       animate="visible"
       className="flex flex-col gap-5"
     >
+      {!demoMode && me?.role==="owner" && <AccountSecurity />}
       {/* Top Security Posture Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <motion.div variants={bentoCardVariants} className="bento-card p-5">

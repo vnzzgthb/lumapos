@@ -1,4 +1,5 @@
 'use client';
+import AccountSecurity from "@/components/AccountSecurity";
 import Image from "next/image";
 
 import { useEffect, useRef, useState } from "react";
@@ -284,6 +285,7 @@ export default function SuperAdminPage() {
           </button>
         </div>
 
+        {process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW!=="true" && <AccountSecurity />}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {([
             ["valid", "Lisensi aktif", activeCount],

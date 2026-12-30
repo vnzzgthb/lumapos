@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { checkSessionRevokedStatus } from "@/lib/api/routeHelpers";
+import { active } from "@/lib/auth/accounts";
 import {
   getServerSession,
   getSessionCookieOptions,
@@ -20,8 +20,8 @@ export async function GET(request: Request) {
   }
 
   const demoMode = process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true";
-  if (!demoMode && session.sessionId && process.env.DATABASE_URL) {
-    const status = await checkSessionRevokedStatus(session.sessionId, session.userId);
+  if (!demoMode && process.env.DATABASE_URL) {
+    const status = await active(session).then(v=>v?"active":"revoked").catch(()=>"db_error");
     if (status === "revoked") {
       const res = NextResponse.json({ error: "SESSION_REVOKED" }, { status: 401 });
       res.cookies.delete(SESSION_COOKIE_NAME);

@@ -39,6 +39,7 @@ MIGRATIONS = (
     ("27-saas-billing.sql", "72c94756a7d83c0fc523437452464805be275a5e499774fb3bb6e30721921d6c"),
     ("28-flexible-billing.sql", "72c4e30f7dcf428e9de200adf5288f27c7d05708b4059bcce5c724f6f3c63224"),
     ("29-self-service.sql", "c2db6082240c49750b0fb9ec89255b3a019bd6ea6f3a48f15265615cb9556121"),
+    ("30-account-security.sql", "c958449e78da2f0ddad5a5e799174730feccf156609522660cd19f3da30b6083"),
 )
 LOCAL = 'http://127.0.0.1:3200'
 
@@ -334,6 +335,13 @@ def deploy(mode):
     elif mode!='rollback':
         target=check_config(info,web['Config']['Image'])
         verify(info,web['Image'])
+    if mode in ('check','update'):
+        mfa_key = (target.get('AUTH_MFA_KEY') or '').strip()
+        need(not mfa_key or bool(re.fullmatch('[0-9a-fA-F]{64}',mfa_key)), 'AUTH_MFA_KEY perlu 64 digit hex.')
+        need(not mfa_key or mfa_key not in (target.get('AUTH_SECRET'),target.get('PLATFORM_ADMIN_PASSWORD')),
+             'Gunakan kunci Authenticator yang berbeda dari sandi dan kunci sesi.')
+        need(not live.get('AUTH_MFA_KEY') or live['AUTH_MFA_KEY'].strip()==mfa_key,
+             'Kunci Authenticator berubah. Pertahankan AUTH_MFA_KEY lama agar akun tidak terkunci.')
     changed=env_config.changed_payments(target,live)
     if changed:
         print('Pengaturan belum aktif:', ', '.join(changed))

@@ -40,7 +40,7 @@ def supplement(original):
 
 def changed_payments(target, live):
     return [name for _, name in template_keys()
-            if name.startswith(('BILLING_', 'LUMAPOS_BILLING_'))
+            if (name.startswith(('BILLING_', 'LUMAPOS_BILLING_')) or name in ('AUTH_MFA_KEY','PLATFORM_SECURITY_EMAIL'))
             and (target.get(name) or '') != (live.get(name) or '')]
 
 

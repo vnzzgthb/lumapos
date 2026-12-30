@@ -50,4 +50,17 @@ CREATE POLICY identity_session ON public.active_sessions FOR INSERT TO lumapos_a
 DROP POLICY IF EXISTS identity_audit ON public.audit_logs;
 CREATE POLICY identity_audit ON public.audit_logs FOR INSERT TO lumapos_auth
   WITH CHECK (action IN ('STAFF_LOGIN_SUCCESS','STAFF_LOGIN_LOCKOUT'));
+DO $account$
+DECLARE t text;
+BEGIN
+ IF to_regclass('public.auth_factors') IS NOT NULL AND EXISTS (SELECT FROM pg_roles WHERE rolname='lumapos_auth') THEN
+   FOREACH t IN ARRAY ARRAY['auth_factors','auth_limits','auth_devices','auth_resets'] LOOP
+     EXECUTE format('DROP POLICY IF EXISTS identity_private ON public.%I',t);
+     EXECUTE format('CREATE POLICY identity_private ON public.%I TO lumapos_auth USING (true) WITH CHECK (true)',t);
+     EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON public.%I TO lumapos_auth',t);
+   END LOOP;
+   GRANT SELECT(device_name,created_at,revoked_at) ON public.active_sessions TO lumapos_auth;
+   GRANT SELECT(is_email_verified) ON public.app_users TO lumapos_auth;
+ END IF;
+END $account$;
 COMMIT;

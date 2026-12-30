@@ -1,3 +1,5 @@
+import { authQuery } from "@/lib/db/pool";
+import { active as activeAccount } from "@/lib/auth/accounts";
 import crypto from "crypto";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
@@ -55,10 +57,10 @@ function parseDecimalField(
 
 export async function POST(request: Request) {
   const session = await getServerSession();
-  if (!session) {
+  if (!session || (process.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW!=="true" && !(await activeAccount(session)))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (session.businessId) {
+  if (session.businessId || session.isPlatformAdmin) {
     return NextResponse.json(
       { error: "Akun Anda sudah terdaftar pada sebuah usaha." },
       { status: 409 }
@@ -267,6 +269,7 @@ export async function POST(request: Request) {
       );
     }
 
+    if(session.sessionId) await authQuery("UPDATE public.auth_devices SET revoked_at=now() WHERE id=$1 AND user_id=$2",[session.sessionId,session.userId]);
     const token = await signSessionToken({
       userId: session.userId,
       email: session.email,
@@ -275,7 +278,7 @@ export async function POST(request: Request) {
       businessId: result.businessId,
       outletId: result.outletId,
       sessionId: result.sessionId ?? session.sessionId ?? null,
-      isPlatformAdmin: session.isPlatformAdmin === true,
+      isPlatformAdmin: false,
     });
 
     const cookieOpts = getSessionCookieOptions(request);

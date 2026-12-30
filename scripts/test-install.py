@@ -58,7 +58,9 @@ esac
         self.assertIn('@lumapos-db:',pairs['DATABASE_URL'])
         self.assertNotIn('GANTI_',str(pairs))
         self.assertEqual(self.config.stat().st_mode & 0o777,0o600)
-        for key in ('PLATFORM_ADMIN_PASSWORD','POSTGRES_PASSWORD','AUTH_SECRET'):
+        self.assertRegex(pairs['AUTH_MFA_KEY'],r'^[0-9a-f]{64}$')
+        self.assertNotEqual(pairs['AUTH_MFA_KEY'],pairs['AUTH_SECRET'])
+        for key in ('PLATFORM_ADMIN_PASSWORD','POSTGRES_PASSWORD','AUTH_SECRET','AUTH_MFA_KEY'):
             self.assertNotIn(pairs[key],result.stdout+result.stderr)
         self.assertNotEqual(self.install().returncode,0)
         self.assertEqual(self.config.read_bytes(),original)

@@ -2,6 +2,10 @@
 
 Untuk VPS `lumapos.digitune.my.id` dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
 
+## Tahap 25A
+
+Pembaruan menerapkan [SQL 30](../db/init/30-account-security.sql). Baca [pengaturan kunci Authenticator, email dan pemulihan](TAHAP-25A.md). Jika sudah ada akun memakai 2FA, pertahankan `AUTH_MFA_KEY` dan jangan mengekspos versi lama yang tidak memeriksa 2FA ketika rollback.
+
 ## Aktivasi sekali
 
 Sebelum konfirmasi, tuntaskan sinkronisasi offline, tutup shift dan pengajuan, hentikan transaksi serta proses lain yang menulis ke database. Jeda pemulihan otomatis web. Siapkan ruang untuk image, backup dan uji pemulihan. Jika memakai HP, buka sesi dengan `tmux new -As lumamain`.

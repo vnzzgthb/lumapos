@@ -276,6 +276,7 @@ export const lumaposApi = {
       role: ApiSessionUser["role"];
       fullName: string;
       destination: string;
+      factorRequired?: boolean;
     }>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),

@@ -1,3 +1,5 @@
+import { allow, fail, loginSession } from "@/lib/auth/accounts";
+import { PLATFORM_ID } from "@/lib/auth/factors";
 import { NextResponse } from "next/server";
 import { authQuery } from "@/lib/db/pool";
 import { markSessionRevoked, readJson } from "@/lib/api/routeHelpers";
@@ -10,6 +12,7 @@ import {
   type SessionPayload,
 } from "@/lib/auth/session";
 import {
+  getPlatformAdminUsername,
   checkTenantAccessByBusinessId,
   isPlatformAdminEmail,
   normalizeOwnerLogin,
@@ -84,15 +87,35 @@ export async function POST(request: Request) {
       ? "owner"
       : "staff";
 
-  if (loginKind === "owner" && verifyPlatformAdminCredentials(rawIdentifier, rawSecret)) {
+  const factor=typeof body.factor==="string"?body.factor.trim().slice(0,64):"";
+  const ua = request.headers.get("user-agent") || "Terminal Browser";
+  if(!demoMode) {
+    const account=loginKind==="owner"?normalizeOwnerLogin(rawIdentifier):String(body.storeCode??"").trim().toUpperCase()+":"+normalizeStaffIdentifier(rawIdentifier);
+    try {
+      if(!(await allow("ip:"+(clientIp??"local"),120,300)) ||
+         !(await allow(loginKind+":"+account,loginKind==="owner"?12:15,300)))
+        return fail("Terlalu banyak percobaan. Tunggu lima menit.",429);
+    } catch {return fail("Verifikasi login belum tersedia. Hubungi pengelola.",503);}
+  }
+
+  if (loginKind === "owner" && rawIdentifier === getPlatformAdminUsername()) {
+    if (!verifyPlatformAdminCredentials(rawIdentifier, rawSecret)) return fail("Kredensial tidak sesuai.",401);
+    let adminSession:string|null=null;
+    if(!demoMode) {
+      try {
+        const result=await loginSession({id:PLATFORM_ID,email:rawIdentifier,ua,ip:clientIp,password:rawSecret,factor});
+        if(typeof result!=="string") return result;
+        adminSession=result;
+      } catch {return fail("Verifikasi akun tidak tersedia. Periksa konfigurasi keamanan.",503);}
+    }
     const payload: SessionPayload = {
-      userId: "00000000-0000-0000-0000-000000000001",
+      userId: PLATFORM_ID,
       email: `${rawIdentifier}@platform.lumapos.local`,
       fullName: "Super Admin (Pemilik Tools)",
       role: "owner",
       businessId: null,
       outletId: null,
-      sessionId: null,
+      sessionId: adminSession,
       isPlatformAdmin: true,
       mustChangePassword: false,
     };
@@ -186,8 +209,6 @@ export async function POST(request: Request) {
   if (!rawIdentifier) {
     return NextResponse.json({ error: "Username atau Email wajib diisi." }, { status: 400 });
   }
-
-  const ua = request.headers.get("user-agent") || "Terminal Browser";
 
   // 3A. Login Pemilik Usaha / Admin Utama (Username & Password dari Super Admin)
   if (loginKind === "owner") {
@@ -319,17 +340,14 @@ export async function POST(request: Request) {
 
       const matched = acc.has_password ? acc.password_matched : acc.legacy_pin_matched;
       if (!matched) {
-        const lockExpired = Boolean(
-          acc.locked_until && new Date(acc.locked_until).getTime() <= Date.now()
+        const failed = await authQuery<{failed_login_attempts:number}>(
+          `UPDATE public.app_users SET
+            failed_login_attempts=CASE WHEN locked_until IS NOT NULL THEN 1 ELSE failed_login_attempts+1 END,
+            locked_until=CASE WHEN locked_until IS NULL AND failed_login_attempts>=4 THEN now()+interval '15 minutes' END
+           WHERE id=$1 AND (locked_until IS NULL OR locked_until<=now()) RETURNING failed_login_attempts`,
+          [acc.user_id]
         );
-        const nextAttempts = (lockExpired ? 0 : acc.failed_login_attempts) + 1;
-        await authQuery(
-          `UPDATE public.app_users
-           SET failed_login_attempts = $1,
-               locked_until = CASE WHEN $1 >= 5 THEN NOW() + INTERVAL '15 minutes' ELSE NULL END
-           WHERE id = $2`,
-          [nextAttempts, acc.user_id]
-        );
+        const nextAttempts=failed.rows[0]?.failed_login_attempts ?? 5;
         const rem = Math.max(0, 5 - nextAttempts);
         return NextResponse.json(
           { error: `Password Admin Utama salah. Sisa percobaan: ${rem}x.` },
@@ -337,44 +355,9 @@ export async function POST(request: Request) {
         );
       }
 
-      await authQuery(
-        `UPDATE public.app_users
-         SET failed_login_attempts = 0, locked_until = NULL, last_login_at = NOW()
-         WHERE id = $1`,
-        [acc.user_id]
-      );
-
-      let sessionId: string | null = null;
-      if (acc.business_id) {
-        // Single-Session Enforcement (1 Akun = 1 Perangkat Aktif): cabut seluruh sesi lama user ini
-        const revokedOld = await authQuery<{ id: string }>(
-          `UPDATE public.active_sessions
-           SET is_revoked = TRUE
-           WHERE user_id = $1 AND is_revoked = FALSE
-           RETURNING id`,
-          [acc.user_id]
-        );
-        for (const r of revokedOld.rows) {
-          markSessionRevoked(r.id);
-        }
-
-        const sesRow = await authQuery<{ id: string }>(
-          `INSERT INTO public.active_sessions
-             (business_id, user_id, outlet_id, device_fingerprint, device_name, ip_address, user_agent)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id`,
-          [
-            acc.business_id,
-            acc.user_id,
-            acc.outlet_id,
-            `owner-${acc.user_id.slice(0, 8)}`,
-            ua.slice(0, 60),
-            clientIp,
-            ua,
-          ]
-        );
-        sessionId = sesRow.rows[0]?.id ?? null;
-      }
+      if(acc.user_id===PLATFORM_ID) return fail("Akun tidak tersedia.",403);
+      const sessionId=await loginSession({id:acc.user_id,business:acc.business_id,outlet:acc.outlet_id,ua,ip:clientIp,password:rawSecret,factor,email:acc.email});
+      if(typeof sessionId!=="string") return sessionId;
 
       const role: SessionPayload["role"] = acc.role ?? "owner";
       const token = await signSessionToken({
@@ -540,17 +523,15 @@ export async function POST(request: Request) {
     }
 
     if (!acc.pin_matched) {
-      const pinLockExpired = Boolean(
-        acc.pin_locked_until && new Date(acc.pin_locked_until).getTime() <= Date.now()
+      const failed=await authQuery<{pin_failed_attempts:number}>(
+        `UPDATE public.staff_memberships SET
+          pin_failed_attempts=CASE WHEN pin_locked_until IS NOT NULL THEN 1 ELSE pin_failed_attempts+1 END,
+          pin_locked_until=CASE WHEN pin_locked_until IS NULL AND pin_failed_attempts>=4 THEN now()+interval '15 minutes' END
+          WHERE id=$1 AND (pin_locked_until IS NULL OR pin_locked_until<=now()) RETURNING pin_failed_attempts`,
+        [acc.membership_id],acc.user_id
       );
-      const nextAttempts = (pinLockExpired ? 0 : acc.pin_failed_attempts) + 1;
-      await authQuery(
-        `UPDATE public.staff_memberships
-         SET pin_failed_attempts = $1,
-             pin_locked_until = CASE WHEN $1 >= 5 THEN NOW() + INTERVAL '15 minutes' ELSE NULL END
-         WHERE id = $2`,
-        [nextAttempts, acc.membership_id], acc.user_id
-      );
+      if (!failed.rowCount) return fail("PIN sementara terkunci.",429);
+      const nextAttempts=failed.rows[0].pin_failed_attempts;
       if (nextAttempts >= 5) {
         await authQuery(
           `INSERT INTO public.audit_logs (business_id, actor_id, actor_role, action, entity_name, entity_id, new_data)
@@ -571,12 +552,13 @@ export async function POST(request: Request) {
       );
     }
 
-    await authQuery(
+    const resetPin = await authQuery(
       `UPDATE public.staff_memberships
        SET pin_failed_attempts = 0, pin_locked_until = NULL
-       WHERE id = $1`,
+       WHERE id = $1 AND (pin_locked_until IS NULL OR pin_locked_until<=now())`,
       [acc.membership_id], acc.user_id
     );
+    if(!resetPin.rowCount) return fail("PIN sementara terkunci.",429);
     await authQuery("UPDATE public.app_users SET last_login_at = NOW() WHERE id = $1", [
       acc.user_id,
     ]);

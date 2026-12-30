@@ -37,9 +37,9 @@ class Readiness(unittest.TestCase):
         self.sha.write_text(ready.daily.manifest_text((self.db,self.uploads)))
         self.now=time.time()
 
-    def run_check(self,roles='t',ledger='0|0|0|0|9',gb=3,accounts='0|0',controls='t|t|f|t'):
+    def run_check(self,roles='t',ledger='0|0|0|0|9',gb=3,accounts='0|0',controls='t|t|f|t',enrolled='f'):
         with patch.dict(os.environ, BACKUP_DIR=''), patch('builtins.print') as output, \
-             patch.object(ready,'sql',side_effect=[roles, controls, ledger, accounts]), \
+             patch.object(ready,'sql',side_effect=[roles, controls, enrolled, ledger, accounts]), \
              patch.object(ready.shutil,'disk_usage',return_value=SimpleNamespace(free=gb*1024**3)):
             try:
                 ready.check(self.root,self.root,self.live,self.status,self.status)
@@ -47,6 +47,16 @@ class Readiness(unittest.TestCase):
                 self.assertNotIn(self.live['AUTH_SECRET'],str(output.call_args_list))
                 self.assertNotIn(self.live['PLATFORM_ADMIN_PASSWORD'],str(output.call_args_list))
         return str(output.call_args_list)
+
+    def test_authenticator(self):
+        with self.assertRaises(ready.Halt):
+            self.run_check(enrolled='t')
+        with patch.dict(self.live,AUTH_MFA_KEY='b'*64):
+            self.assertNotIn('b'*64,self.run_check(enrolled='t'))
+        with patch.dict(self.live,AUTH_MFA_KEY='invalid'), self.assertRaises(ready.Halt):
+            self.run_check()
+        with patch.dict(self.live,PLATFORM_SECURITY_EMAIL='invalid'), self.assertRaises(ready.Halt):
+            self.run_check()
 
     def test_legacy_qris_advisory(self):
         self.assertIn('TINJAU',self.run_check())
