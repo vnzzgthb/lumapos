@@ -28,6 +28,7 @@ import {
   type SupplierPayable,
 } from "@/stores/useFinanceStore";
 import { lumaposApi } from "@/lib/api/client";
+import Link from "next/link";
 import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
 import { formatIDR, formatSettlementIDR } from "@/lib/utils";
 import {
@@ -669,7 +670,7 @@ export default function OwnerFinancePage() {
         </div>
       )}
 
-      {/* Navigation Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex w-fit flex-wrap rounded-full border border-pastel-lilac bg-white/80 p-1">
         {[
           { id: "accounts" as const, label: beginner ? "Rekening & pencairan QRIS" : "Multi-Kas & Transfer" },
@@ -694,6 +695,12 @@ export default function OwnerFinancePage() {
             <span className="relative z-10">{t.label}</span>
           </button>
         ))}
+      </div>
+      {me?.role === "owner" && !demoMode && (
+        <Link href="/owner/commerce" className="inline-flex min-h-11 items-center rounded-control bg-pastel-lilac px-4 text-sm font-bold hover:underline">
+          Pengaturan QRIS toko
+        </Link>
+      )}
       </div>
 
       {/* TAB 1: MULTI-KAS & TRANSFER / PENCAIRAN QRIS */}

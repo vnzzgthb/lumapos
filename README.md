@@ -6,6 +6,10 @@ Panduan memasang aplikasi kasir dan akuntansi LumaPOS dari [GitHub main](https:/
 
 **Sudah ada transaksi di VPS?** Langsung ke [Update VPS](#update-vps). Langkah instalasi di bawah hanya untuk sistem kosong. Jangan membuat ulang database, volume atau `.env.local` yang sudah digunakan.
 
+## Tahap 28
+
+Halaman publik menampilkan contoh layar kasir, stok dan penjualan, enam fitur utama, latihan kasir dan paket yang tersedia. Di dasbor pemilik, ketik **QRIS** pada pencarian untuk membuka pengaturan toko. Pemilih cabang di halaman ini mengikuti filter dasbor. Pembaruan tampilan ini tidak memerlukan migrasi atau perubahan konfigurasi.
+
 ## Tahap 27
 
 [Halaman publik, latihan kasir dan validasi peluncuran](docs/TAHAP-27.md). Pengunjung dapat mencoba kasir dari `/` tanpa akun. Harga mengikuti paket aktif. Pemilik bisa mencetak bukti langganan dan Superadmin dapat memantau penerimaan di luar simulasi. Tinjau halaman privasi dan ketentuan sesuai operasional Anda sebelum peluncuran.
@@ -618,7 +622,9 @@ Untuk pendaftaran mandiri, OTP email, tarif harian, voucher dan perpanjangan via
 
 #### Pembayaran QRIS
 
-Di `/owner/finance` pilih cabang transaksi lalu buat rekening aktif **Settlement QRIS / Ojol (CoA 1104)** bertipe `qris_settlement`. Isi biaya MDR dan batas bebas MDR sesuai perjanjian dengan penyedia. Di **Bisnis & Kanal → pilih cabang → QRIS toko**, unggah gambar statis dan atur QRIS dinamis lokal. Cocokkan tujuan dan rekening sebelum menggunakan kasir.
+1. Masuk sebagai pemilik. Di `/owner/finance` pilih cabang transaksi, lalu buka **Rekening & pencairan QRIS** (Pemula) atau **Multi-Kas & Transfer** (Lanjutan). Buat rekening aktif **Settlement QRIS / Ojol (CoA 1104)** bertipe `qris_settlement`. Isi tarif MDR dan batas bebas MDR sesuai perjanjian dengan penyedia.
+2. Klik **Pengaturan QRIS toko** atau buka **Saran & pesanan** (Pemula) atau **Bisnis & Kanal** (Lanjutan) di `/owner/commerce`. Pilih satu cabang. Untuk QRIS statis, klik **Unggah gambar statis**.
+3. Untuk nominal otomatis, klik **Pilih gambar QRIS** atau **Baca gambar cabang**, lalu pilih rekening cabang. Periksa tujuan dan nominal uji sebelum memilih **Aktifkan di kasir**. Kasir tetap memeriksa pembayaran di aplikasi merchant. Pembayaran langganan LumaPOS diatur terpisah.
 
 Untuk [MDR per transaksi](docs/TAHAP-21.2.md), pemilik dapat memberi izin pada tombol **MDR** di kartu rekening. Potongan mengurangi penerimaan toko. Nominal QR pelanggan tetap sesuai porsi tagihan.
 

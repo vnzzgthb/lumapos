@@ -78,7 +78,12 @@ with sync_playwright() as pw:
         print('OK QR asing, nominal lama, CRC rusak, tag ganda, hak kasir dan rekening lintas cabang ditolak', flush=True)
 
         owner.goto(base+'/owner/commerce', wait_until='domcontentloaded')
-        owner.get_by_label('Filter Cabang', exact=True).select_option(value=v['outlet'])
+        branch_filter = owner.get_by_label('Filter Cabang', exact=True)
+        branch_filter.select_option(value="")
+        owner.get_by_label('Cari menu atau fitur').fill("QRIS")
+        owner.get_by_role("button", name=re.compile("^Pengaturan QRIS toko")).click()
+        owner.get_by_label("Cabang toko", exact=True).select_option(value=v['outlet'])
+        assert branch_filter.input_value() == v['outlet']
         owner.on("dialog", lambda dlg: dlg.accept())
         owner.get_by_label("Unggah gambar statis").set_input_files(png(qr()))
         owner.get_by_alt_text("QRIS statis cabang").wait_for()

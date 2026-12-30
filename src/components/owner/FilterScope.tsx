@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useOwnerFilterStore, useOwnerSession } from "@/hooks/useOwnerLiveData";
 import { lumaposApi } from "@/lib/api/client";
@@ -18,6 +18,9 @@ function read(key: string) {
     return {};
   }
 }
+
+const OutletDirectory = createContext<Awaited<ReturnType<typeof lumaposApi.getOutletDirectory>>["outlets"]>([]);
+export const useActiveOutlets = () => useContext(OutletDirectory);
 
 // Restore once per authenticated scope, before any dashboard or register query.
 export function FilterScope({ children }: { children: React.ReactNode }) {
@@ -62,5 +65,9 @@ export function FilterScope({ children }: { children: React.ReactNode }) {
   }, [storage, ready]);
 
   if (loading || ready !== storage) return <main role="status" className="p-5 text-sm text-ink-secondary">Memuat filter…</main>;
-  return children;
+  return (
+    <OutletDirectory.Provider value={outlets?.filter(o => o.is_active) ?? []}>
+      {children}
+    </OutletDirectory.Provider>
+  );
 }

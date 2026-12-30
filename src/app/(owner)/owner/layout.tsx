@@ -2,7 +2,7 @@
 import Image from "next/image";
 
 import { SubscriptionNotice } from "@/components/owner/SubscriptionNotice";
-import { FilterScope } from "@/components/owner/FilterScope";
+import { FilterScope, useActiveOutlets } from "@/components/owner/FilterScope";
 import { useCallback, useEffect, useState } from "react";
 import { BackToTop, useActiveRail } from "@/components/motion/ScrollControls";
 import Link from "next/link";
@@ -21,6 +21,7 @@ import {
   UserCheck,
   BarChart3,
   ShieldCheck,
+  QrCode,
   Sparkles,
   Search,
   Bell,
@@ -154,7 +155,17 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
   const query = quickSearch.trim().toLowerCase();
   // Search both familiar terms and accounting labels without exposing other roles' menus.
   const results = beginner ? [...visibleNavItems, ...OWNER_NAV_ITEMS.filter(item => !simplePages[item.href])] : visibleNavItems;
-  const matches = query ? results.filter(item => {
+  const resultsForSearch = [...results];
+  if (me?.role === "owner" && !demoMode && query.includes("qris")) {
+    // The first QRIS result opens store settings. Settlement remains under Finance.
+    resultsForSearch.splice(resultsForSearch.findIndex(item => item.href === "/owner/commerce"), 1);
+    resultsForSearch.unshift({
+      label: "Pengaturan QRIS toko", title: "QRIS statis dan dinamis per cabang",
+      subtitle: "Atur pembayaran QRIS kasir, unggah gambar dan aktifkan nominal otomatis",
+      href: "/owner/commerce", icon: QrCode,
+    });
+  }
+  const matches = query ? resultsForSearch.filter(item => {
     const full = OWNER_NAV_ITEMS.find(entry => entry.href === item.href);
     const keywords = [item.label, item.title, item.subtitle, full?.label, full?.title, full?.subtitle,
       ...(simplePages[item.href] ?? [])].join(" ").toLowerCase();
@@ -166,11 +177,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
     router.push(href);
   }
 
-  const staffQuery = useQuery({
-    queryKey: ["owner-staff", "directory", me?.businessId, me?.userId, me?.role, me?.outletId],
-    queryFn: () => lumaposApi.getOutletDirectory(),
-    enabled: !demoMode && Boolean(me?.businessId) && !isWarehouseStaff,
-  });
+  const liveOutlets = useActiveOutlets();
 
   const securityQuery = useQuery({
     queryKey: ["owner-security", me?.businessId, "pending", selectedOutletId, today],
@@ -210,7 +217,6 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
     onLiveAlert: handleLiveAlert,
   });
 
-  const liveOutlets = staffQuery.data?.outlets.filter(o => o.is_active) ?? [];
   const outletList = demoMode
     ? demoOutlets.map((o) => ({ id: o.id, name: o.name }))
     : liveOutlets.map((o) => ({ id: o.id, name: o.name }));
@@ -276,7 +282,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
   return (
     <div
       data-performance-mode={performanceMode}
-      className="min-h-screen p-3 sm:p-5 lg:px-10 lg:py-6"
+      className="min-h-screen p-3 sm:p-5 lg:px-6 lg:py-6"
     >
       <SessionIdleGuard />
       {/* Real-Time Owner Alert Toast (Approval, Shift, Petty Cash, Anti-Fraud) */}
@@ -330,7 +336,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
         )}
       </AnimatePresence>
 
-      <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-3rem)] max-w-[1320px] flex-col overflow-clip md:flex-row">
+      <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-3rem)] w-full max-w-[1680px] flex-col overflow-clip md:flex-row">
         <aside className="scroll-panel md:sticky md:top-5 md:self-start md:max-h-[calc(100dvh-2.5rem)] md:overflow-y-auto md:overscroll-contain flex w-full flex-col justify-between border-b border-white/70 bg-white/45 p-3 md:w-[196px] lg:w-[210px] md:shrink-0 md:border-b-0 md:border-r md:p-3.5">
           <div>
             <div className="mb-3 flex items-center justify-between gap-2 px-1 md:mb-4 md:px-2">
@@ -383,7 +389,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
               })}
             </nav>
             {modeKey && !isWarehouseStaff && (
-              <div className="mx-auto w-full max-w-48 space-y-1.5">
+              <div className="mx-auto mt-3 w-full max-w-48 space-y-1.5 md:mt-5">
                 <div role="group" aria-label="Mode tampilan" className="grid grid-cols-2 rounded-full border border-pastel-lavender/50 bg-pastel-lilac/80 p-0.5">
                   {[true, false].map(value => (
                     <button key={String(value)} type="button" aria-pressed={value === beginner}
@@ -686,7 +692,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
               adminWa={adminWa} expiryDays={expiryDaysLeft} />
           )}
 
-          <main className="flex-1 px-3.5 pt-3.5 pb-20 sm:px-4 sm:pt-4"><BeginnerContext.Provider value={beginner}>{children}</BeginnerContext.Provider></main>
+          <main className="min-w-0 flex-1 px-3.5 pt-3.5 pb-20 sm:px-4 sm:pt-4 md:pb-5"><BeginnerContext.Provider value={beginner}>{children}</BeginnerContext.Provider></main>
         </div>
       </div>
       <BackToTop className="bottom-5 left-5 md:hidden" />

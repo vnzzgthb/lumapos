@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QrCode, ScanLine } from "lucide-react";
@@ -155,11 +156,11 @@ export function NativeQrisPanel({ outletId, scope }: { outletId: string; scope: 
   }
 
   return (
-    <section className="bento-card mb-4 space-y-4 p-5 text-sm tabular-nums">
+    <section className="bento-card space-y-4 p-4 sm:p-5 text-sm tabular-nums">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-lg font-bold">
           <QrCode strokeWidth={1.75} />
-          QRIS toko
+          Pengaturan QRIS toko
         </h2>
         {branch && (
           <span className="rounded-full bg-pastel-lilac px-3 py-1 text-xs font-semibold">
@@ -168,105 +169,114 @@ export function NativeQrisPanel({ outletId, scope }: { outletId: string; scope: 
           </span>
         )}
       </div>
-      {branch && (
-        <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-pastel-lilac/50 p-4">
-          {branch.image && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={lumaposApi.getUploadUrl(branch.image)}
-              alt="QRIS statis cabang"
-              className="h-28 w-28 rounded-lg bg-white object-contain p-1"
-            />
-          )}
-          <div className="min-w-0 flex-1 basis-52 space-y-2">
-            <h3 className="font-bold">Statis · pelanggan mengisi nominal</h3>
-            <p className="text-xs leading-relaxed">
-              Gambar ini tampil saat QRIS dinamis nonaktif. Periksa tujuan pembayaran sebelum digunakan.
-              Mengganti gambar tidak mengubah QRIS dinamis yang aktif.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <label className={button + " flex cursor-pointer items-center focus-within:ring-2"}>
-                {branch.image ? "Ganti gambar statis" : "Unggah gambar statis"}
-                <input
-                  className="sr-only"
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  disabled={busy}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = "";
-                    if (f) void updateStatic(f);
-                  }}
-                />
-              </label>
-              {branch.image && (
-                <button className={button} disabled={busy} onClick={() => void updateStatic()}>
-                  Hapus gambar statis
-                </button>
-              )}
+      {query.isLoading && <p role="status">Memuat QRIS cabang.</p>}
+      <div className="grid gap-3 lg:grid-cols-2">
+        {branch && (
+          <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-pastel-lilac/50 p-4">
+            {branch.image && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={lumaposApi.getUploadUrl(branch.image)}
+                alt="QRIS statis cabang"
+                className="h-28 w-28 rounded-lg bg-white object-contain p-1"
+              />
+            )}
+            <div className="min-w-0 flex-1 basis-52 space-y-2">
+              <h3 className="font-bold">Statis · pelanggan mengisi nominal</h3>
+              <p className="text-xs leading-relaxed">
+                Gambar ini tampil saat QRIS dinamis nonaktif. Periksa tujuan pembayaran sebelum digunakan.
+                Mengganti gambar tidak mengubah QRIS dinamis yang aktif.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <label className={button + " flex cursor-pointer items-center focus-within:ring-2"}>
+                  {branch.image ? "Ganti gambar statis" : "Unggah gambar statis"}
+                  <input
+                    className="sr-only"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    disabled={busy}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) void updateStatic(f);
+                    }}
+                  />
+                </label>
+                {branch.image && (
+                  <button className={button} disabled={busy} onClick={() => void updateStatic()}>
+                    Hapus gambar statis
+                  </button>
+                )}
+              </div>
             </div>
           </div>
+        )}
+        <div className="min-w-0 space-y-3 rounded-2xl bg-pastel-periwinkle/20 p-4">
+          <h3 className="font-bold">Dinamis · nominal otomatis dari kasir</h3>
+          <p className="text-xs leading-relaxed">
+            Baca satu QRIS statis untuk memasukkan nominal belanja. Gambar diproses di perangkat. Kasir tetap
+            memeriksa pembayaran di aplikasi merchant.
+          </p>
+          {query.isError && (
+            <p role="alert">
+              Gagal memuat konfigurasi.{" "}
+              <button className="underline" onClick={() => void query.refetch()}>
+                Coba lagi
+              </button>
+            </p>
+          )}
+          {branch && (
+            <>
+              <div className="flex flex-wrap gap-2">
+                <label className={button + " flex cursor-pointer items-center gap-2 focus-within:ring-2"}>
+                  <ScanLine size={18} strokeWidth={1.75} />
+                  {busy ? "Memproses…" : "Pilih gambar QRIS"}
+                  <input
+                    className="sr-only"
+                    type="file"
+                    disabled={busy}
+                    accept="image/png,image/jpeg,image/webp"
+                    aria-label="Pilih gambar QRIS"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) void scan(f);
+                    }}
+                  />
+                </label>
+                {branch.image && (
+                  <button className={button} disabled={busy} onClick={() => void scan()}>
+                    Baca gambar cabang
+                  </button>
+                )}
+                {draft !== undefined && (
+                  <button
+                    className={button}
+                    disabled={busy}
+                    onClick={() => {
+                      setDraft(undefined);
+                      setNotice("");
+                      setAccount("");
+                      setAmount("");
+                    }}
+                  >
+                    Batal
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
-      )}
-      <h3 className="font-bold">Dinamis · nominal otomatis dari kasir</h3>
-      <p className="text-ink-secondary">
-        Baca satu QRIS statis untuk memasukkan nominal belanja. Gambar diproses di perangkat. Kasir tetap
-        memeriksa pembayaran di aplikasi merchant.
-      </p>
-      {query.isError && (
-        <p role="alert">
-          Gagal memuat konfigurasi.{" "}
-          <button className="underline" onClick={() => void query.refetch()}>
-            Coba lagi
-          </button>
-        </p>
-      )}
+      </div>
       {branch && (
         <>
-          <div className="flex flex-wrap gap-2">
-            <label className={button + " flex cursor-pointer items-center gap-2 focus-within:ring-2"}>
-              <ScanLine size={18} strokeWidth={1.75} />
-              {busy ? "Memproses…" : "Pilih gambar QRIS"}
-              <input
-                className="sr-only"
-                type="file"
-                disabled={busy}
-                accept="image/png,image/jpeg,image/webp"
-                aria-label="Pilih gambar QRIS"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = "";
-                  if (f) void scan(f);
-                }}
-              />
-            </label>
-            {branch.image && (
-              <button className={button} disabled={busy} onClick={() => void scan()}>
-                Baca gambar cabang
-              </button>
-            )}
-            {draft !== undefined && (
-              <button
-                className={button}
-                disabled={busy}
-                onClick={() => {
-                  setDraft(undefined);
-                  setNotice("");
-                  setAccount("");
-                  setAmount("");
-                }}
-              >
-                Batal
-              </button>
-            )}
-          </div>
           {notice && (
             <p role="status" className="rounded-xl bg-pastel-lilac/60 p-3">
               {notice}
             </p>
           )}
           {merchant && (
-            <div className="grid items-start gap-5 md:grid-cols-2">
+            <div className="grid gap-5 lg:grid-cols-2">
               <div className="min-w-0 space-y-3">
                 <div className="break-words rounded-xl bg-pastel-lilac/50 p-4">
                   <b>{merchant.merchant}</b>
@@ -291,7 +301,15 @@ export function NativeQrisPanel({ outletId, scope }: { outletId: string; scope: 
                     ))}
                   </select>
                 </label>
-                {!selected && <p>Gunakan rekening settlement QRIS 1104 aktif dari menu Keuangan.</p>}
+                {!selected && (
+                  <p>
+                    Gunakan rekening settlement QRIS 1104 aktif.{" "}
+                    <Link href="/owner/finance" className="font-semibold underline">
+                      Buka keuangan
+                    </Link>{" "}
+                    lalu pilih Rekening & pencairan QRIS atau Multi-Kas & Transfer.
+                  </p>
+                )}
                 <p className="text-xs text-ink-secondary">
                   Gunakan hanya QRIS usaha sendiri dengan persetujuan penyedia. Periksa nama penerima dan
                   nominal di aplikasi pembayar sebelum digunakan.

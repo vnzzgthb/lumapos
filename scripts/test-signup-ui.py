@@ -22,11 +22,14 @@ with sync_playwright() as pw:
         writes = []
         p.on("request", lambda r: writes.append(r.url) if r.method == "POST" else None)
         p.goto(base + "/")
-        for width in (320, 360, 1280):
+        for width in (320, 360, 768, 1280, 1920):
             p.set_viewport_size({"width": width, "height": 800})
             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.set_viewport_size({"width":360,"height":800})
         assert p.locator('#paket a[href^="/signup?paket="]').count() == 6
+        p.get_by_role("link", name="Coba kasir", exact=True).click()
+        assert p.url.endswith("#demo")
+        assert p.locator("#fitur article").count() == 6
         demo = p.get_by_role("region", name="Latihan kasir")
         demo.get_by_role("button", name="Tambah Kopi susu").click()
         demo.get_by_role("button", name="Tambah Roti mentega").click()
