@@ -301,13 +301,13 @@ export default function PosReceivablesPage() {
                     <p className="text-xs text-ink-secondary">{payTarget.customerName}</p>
                   </div>
                 </div>
-                <button
+                <button aria-label="Tutup pembayaran kasbon"
                   type="button"
                   onClick={() => {
                     setPayTarget(null);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>

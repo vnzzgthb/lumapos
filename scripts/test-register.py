@@ -195,8 +195,18 @@ with sync_playwright() as w:
         def check_mode():
             group = p.get_by_role('group', name='Mode tampilan').bounding_box()
             help_box = btn('Pusat bantuan').bounding_box()
-            assert group['height'] < 52 and help_box['y'] >= group['y'] + group['height']
+            assert group['height'] < 52
+            if p.viewport_size['width'] >= 768:
+                assert help_box['y'] >= group['y'] + group['height']
+            else:
+                assert help_box['x'] >= group['x'] + group['width']
+                assert help_box['x'] + help_box['width'] <= p.viewport_size['width']
         btn('Pemula').click()
+        old_viewport = p.viewport_size
+        for screen in [320, 390, 768, 1280]:
+            p.set_viewport_size({'width': screen, 'height': 820})
+            check_mode()
+        p.set_viewport_size(old_viewport)
         check_mode()
         btn('Pusat bantuan').click()
         btn('Latihan kasir · transaksi pertama').click()

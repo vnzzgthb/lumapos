@@ -6,6 +6,16 @@ Panduan memasang aplikasi kasir dan akuntansi LumaPOS dari [GitHub main](https:/
 
 **Sudah ada transaksi di VPS?** Langsung ke [Update VPS](#update-vps). Langkah instalasi di bawah hanya untuk sistem kosong. Jangan membuat ulang database, volume atau `.env.local` yang sudah digunakan.
 
+## Tahap 32
+
+Di bagian demo beranda atau melalui **Pusat bantuan → Latihan kasir**, pilih Kedai, Ritel, Laundry atau Bengkel. Ganti jenis usaha untuk mengosongkan keranjang latihan. Pindai di contoh ritel hanya mensimulasikan penambahan satu produk. Latihan terpisah dari stok, perangkat, pembayaran, antrean offline dan laporan toko. Galeri menampilkan layar kasir, katalog dan dasbor aplikasi dengan data contoh. Pilih **Perbesar** untuk melihat rinciannya.
+
+Pemilik baru bisa memeriksa kembali isian lewat langkah sebelumnya sebelum memilih **Buat usaha**. Untuk akun yang sudah memiliki cabang dari pendaftaran mandiri, mulai di **Beranda**. Bila ada beberapa cabang, pilih satu cabang dahulu. Panduan membaca kesiapan kas, produk, stok, shift dan transaksi cabang tersebut. Pilihan contoh produk hanya menyesuaikan petunjuk. Panduan otomatis ditutup setelah penjualan pertama tercatat. Membuat akun pegawai bersifat opsional.
+
+**Pemula** dan **Lanjutan** memakai data serta filter yang sama. Gunakan pencarian untuk membuka menu lanjutan dari mode Pemula. Bila kembali ke Pemula saat halaman khusus Lanjutan masih terbuka, halaman tersebut tetap tersedia sampai Anda berpindah menu.
+
+Tidak diperlukan pengaturan atau migrasi baru. Jalankan build ulang agar berkas aplikasi dan galeri diperbarui bersama.
+
 ## Tahap 31
 
 Atur bantuan di `.env.local` sebelum membangun web.

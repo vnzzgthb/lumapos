@@ -183,7 +183,7 @@ export default function Signup() {
       </header>
       <div className="grid items-start gap-3 rounded-[28px] border border-white/90 bg-white/40 p-1.5 shadow-bento sm:p-3 lg:grid-cols-[.78fr_1.22fr]">
         <section className="min-w-0 space-y-5 rounded-[22px] bg-white p-4 shadow-sm sm:p-8 lg:col-start-2">
-          <ol className="flex gap-2 text-[11px] font-bold sm:text-xs">
+          <ol aria-label="Progres pendaftaran" className="flex gap-2 text-xs font-bold">
             {[requested ? "OTP" : "Daftar", "Usaha", "QRIS", "Aktif"].map((label, i) => (
               <li
                 key={label}
@@ -219,7 +219,7 @@ export default function Signup() {
               <p>
                 {v.registered
                   ? "Gunakan akun Anda untuk masuk."
-                  : "Toko Anda siap digunakan. Masuk dengan email dan kata sandi yang tadi Anda buat."}
+                  : "Masuk dengan email dan kata sandi yang tadi Anda buat. Di Beranda, ikuti panduan untuk menambah produk dan membuka shift pertama."}
               </p>
               {order?.receipt && <Receipt bill={order.receipt} />}
               {login}

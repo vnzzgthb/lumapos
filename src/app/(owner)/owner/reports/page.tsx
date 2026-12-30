@@ -1309,7 +1309,7 @@ export default function OwnerReportsPage() {
             <p className="mt-3 text-xs text-ink-secondary">{activePayload.subtitle} Total dan ekspor mencakup seluruh periode.</p>
           )}
           {preview.controls}
-          <div key={preview.page} className="mt-4 min-h-0 flex-1 overflow-auto">
+          <div key={preview.page} role="region" aria-label="Pratinjau laporan" tabIndex={0} className="mt-4 min-h-0 min-w-0 flex-1 overflow-auto">
             {activeQueryError ? null : loadingPeriod ? (
               <p className="text-xs text-ink-secondary">Memuat periode laporan…</p>
             ) : activePayload.rows.length === 0 ? (

@@ -467,12 +467,12 @@ export default function PosTablesPage() {
                     </p>
                   </div>
                 </div>
-                <button
+                <button aria-label="Tutup detail meja"
                   onClick={() => {
                     setSelected(null);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -694,10 +694,10 @@ export default function PosTablesPage() {
             >
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-bold text-ink-primary">Tambah Meja Cabang</h2>
-                <button
+                <button aria-label="Tutup formulir meja"
                   type="button"
                   onClick={() => setCreateOpen(false)}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>

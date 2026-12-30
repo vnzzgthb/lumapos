@@ -147,14 +147,15 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
   const modeKey = demoMode ? "demo" : me?.businessId && me.role === "owner" ? me.businessId + ":" + me.userId : "";
   const [simple, setSimple] = usePreference(modeKey ? "lumapos:beginner:" + modeKey : "", true);
   const beginner = Boolean(modeKey) && simple && !isWarehouseStaff;
+  const advancedPage = beginner && !simpleNav.some(i => i.href === pathname) ? OWNER_NAV_ITEMS.find(i => i.href === pathname) : undefined;
   const visibleNavItems = isWarehouseStaff
     ? OWNER_NAV_ITEMS.filter((i) => i.href === "/owner/inventory" || i.href === "/owner/purchases")
-    : beginner ? simpleNav : OWNER_NAV_ITEMS;
+    : advancedPage ? [...simpleNav, advancedPage] : beginner ? simpleNav : OWNER_NAV_ITEMS;
 
   const navRef = useActiveRail(pathname, calendarReady ? visibleNavItems.length : 0);
   const query = quickSearch.trim().toLowerCase();
   // Search both familiar terms and accounting labels without exposing other roles' menus.
-  const results = beginner ? [...visibleNavItems, ...OWNER_NAV_ITEMS.filter(item => !simplePages[item.href])] : visibleNavItems;
+  const results = beginner ? [...simpleNav, ...OWNER_NAV_ITEMS.filter(item => !simplePages[item.href])] : visibleNavItems;
   const resultsForSearch = [...results];
   if (me?.role === "owner" && !demoMode && query.includes("qris")) {
     // The first QRIS result opens store settings. Settlement remains under Finance.
@@ -283,8 +284,9 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
   return (
     <div
       data-performance-mode={performanceMode}
-      className="min-h-screen p-3 sm:p-5 lg:px-6 lg:py-6"
+      className="min-h-screen p-1.5 sm:p-4 lg:px-6 lg:py-6"
     >
+      <a href="#owner-content" className="sr-only focus:not-sr-only focus:block focus:bg-white focus:p-3">Lewati navigasi</a>
       <SessionIdleGuard />
       {/* Real-Time Owner Alert Toast (Approval, Shift, Petty Cash, Anti-Fraud) */}
       <AnimatePresence>
@@ -340,16 +342,19 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
       <div className="glass-app-shell mx-auto flex min-h-[calc(100vh-3rem)] w-full max-w-[1680px] flex-col overflow-clip md:flex-row">
         <aside className="scroll-panel md:sticky md:top-5 md:self-start md:max-h-[calc(100dvh-2.5rem)] md:overflow-y-auto md:overscroll-contain flex w-full flex-col justify-between border-b border-white/70 bg-white/45 p-3 md:w-[196px] lg:w-[210px] md:shrink-0 md:border-b-0 md:border-r md:p-3.5">
           <div>
-            <div className="mb-3 flex items-center justify-between gap-2 px-1 md:mb-4 md:px-2">
+            <div className="mb-2 flex items-center justify-between gap-2 px-1 md:mb-4 md:px-2">
               <Link href="/owner" className="flex items-center gap-2">
                 <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-lilac text-accent-violet">
                   <Image src="/icon.svg" width={36} height={36} alt="LumaPOS" />
                 </div>
                 <span className="text-base font-bold tracking-tight text-ink-primary">LumaPOS</span>
               </Link>
-
+              {canOpenPos && (
+                <Link href="/pos" className="cta-pastel-gradient inline-flex min-h-10 items-center justify-center gap-1 rounded-full px-4 text-xs font-bold md:hidden">
+                  Kasir POS <ChevronRight className="size-4" strokeWidth={1.75} />
+                </Link>
+              )}
             </div>
-
             <nav ref={navRef} aria-label="Menu pengelola" className="scroll-panel flex gap-1 overflow-x-auto pb-1.5 md:flex-col md:overflow-visible md:pb-0">
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
@@ -360,7 +365,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
 
                 return (
                   <Link
-                    key={item.label}
+                    key={item.href}
                     href={item.href}
                     aria-current={isActive ? "page" : undefined}
                     className={`relative flex shrink-0 items-center justify-between gap-2 rounded-control px-3 py-2 text-[13px] font-medium transition-colors ${
@@ -390,30 +395,22 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
               })}
             </nav>
             {modeKey && !isWarehouseStaff && (
-              <div className="mx-auto mt-3 w-full max-w-48 space-y-1.5 md:mt-5">
-                <div role="group" aria-label="Mode tampilan" className="grid grid-cols-2 rounded-full border border-pastel-lavender/50 bg-pastel-lilac/80 p-0.5">
+              <div className="mx-auto mt-1 flex w-full items-center gap-2 md:mt-3 md:max-w-48 md:flex-col md:border-t md:border-pastel-lilac md:pt-3">
+                <div role="group" aria-label="Mode tampilan" aria-describedby="mode-help" className="grid flex-1 grid-cols-2 md:w-full rounded-full border border-pastel-lavender/50 bg-pastel-lilac/80 p-0.5">
                   {[true, false].map(value => (
                     <button key={String(value)} type="button" aria-pressed={value === beginner}
-                      className={`min-h-10 rounded-full px-1 text-xs font-semibold text-ink-primary transition-colors focus-visible:outline-offset-2 md:min-h-9 ${value === beginner ? "bg-white shadow-sm" : "hover:bg-white/40"}`}
+                      className={`min-h-10 rounded-full px-1.5 text-xs font-semibold text-ink-primary transition-colors focus-visible:outline-offset-2 md:min-h-9 ${value === beginner ? "bg-white shadow-sm" : "hover:bg-white/40"}`}
                       onClick={() => setSimple(value)}>{value ? "Pemula" : "Lanjutan"}</button>
                   ))}
                 </div>
+                <p id="mode-help" className="sr-only">Pemula menampilkan menu utama. Lanjutan menampilkan semua menu. Data usaha dan pilihan cabang tetap sama.</p>
                 <HelpCenter />
               </div>
             )}
-              {canOpenPos && (
-                <Link
-                  href="/pos"
-                  className="cta-pastel-gradient inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-full px-3 text-[11px] font-bold md:hidden"
-                >
-                  <span>Kasir POS</span>
-                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
-                </Link>
-              )}
 
           </div>
 
-          <div className="mt-4 hidden flex-col gap-3 md:flex">
+          <div className="mt-2 hidden flex-col gap-2 md:flex">
             {canOpenPos && (
               <div className="rounded-card border border-white/90 bg-white/80 p-4 shadow-bento">
                 <div className="mb-2 flex h-8 w-8 items-center justify-center rounded-xl bg-pastel-periwinkle/35 text-accent-periwinkle">
@@ -476,12 +473,12 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
         </aside>
 
         <div className="flex flex-1 flex-col min-w-0">
-          <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/60 px-4 py-3 sm:px-5">
+          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/60 px-3 py-2 md:gap-3 md:px-5 md:py-3">
             <div>
               <h1 className="text-xl font-bold tracking-tight text-ink-primary">
                 {activeMeta.title}
               </h1>
-              <p className="text-[11px] text-ink-secondary">{activeMeta.subtitle}</p>
+              <p className="hidden text-xs text-ink-secondary sm:block">{activeMeta.subtitle}</p>
             </div>
 
             <div className="flex min-w-0 w-full flex-wrap items-center gap-2 sm:w-auto">
@@ -492,7 +489,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                   <Sparkles size={17} strokeWidth={1.75} />
                 </button>
               )}
-              <div className="relative flex min-w-0 flex-1 basis-4/5 items-center sm:flex-none sm:basis-auto">
+              <div className="relative flex min-w-0 flex-1 basis-[calc(100%-3rem)] items-center sm:flex-none sm:basis-auto">
                 <Search
                   className="pointer-events-none absolute left-3.5 h-4 w-4 text-ink-muted"
                   strokeWidth={1.75}
@@ -506,7 +503,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                       setQuickSearch("");
                       return;
                     }
-                    if (e.key === "Enter" && matches[0] && (!beginner || simplePages[matches[0].href])) {
+                    if (e.key === "Enter" && matches[0] && !e.nativeEvent.isComposing) {
                       openResult(matches[0].href);
                     }
                   }}
@@ -542,7 +539,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                 )}
               </div>
 
-              <div className="relative flex h-10 min-w-0 flex-1 items-center rounded-full sm:max-w-56 sm:flex-initial border border-white/90 bg-white/80 px-3 text-xs font-medium text-ink-primary transition hover:border-pastel-lavender">
+              <div className="relative flex h-10 min-w-[9.5rem] flex-1 items-center rounded-full sm:max-w-56 sm:flex-initial border border-white/90 bg-white/80 px-3 text-xs font-medium text-ink-primary transition hover:border-pastel-lavender">
                 <Store className="hidden min-[360px]:block mr-1.5 h-3.5 w-3.5 shrink-0 text-accent-violet" strokeWidth={1.75} />
                 <select
                   aria-label="Filter Cabang"
@@ -561,6 +558,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
 
               <button
                 type="button"
+                aria-label="Mode Cepat"
                 aria-pressed={performanceMode === "lite"}
                 onClick={() =>
                   setPerformanceMode(performanceMode === "full" ? "lite" : "full")
@@ -595,11 +593,12 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                 )}
               </Link>
 
-              <div className="relative w-auto">
+              <div className="relative w-auto" onKeyDown={event => { if (event.key === "Escape") setDateOpen(false); }}>
                 <button
                   type="button"
                   aria-expanded={dateOpen}
                   onClick={() => setDateOpen((v) => !v)}
+                  aria-label={"Periode laporan " + startDate + " sampai " + endDate}
                   className="flex h-10 items-center gap-1.5 rounded-full border border-white/90 bg-white/80 px-2 text-[11px] sm:text-xs font-medium text-ink-primary transition hover:border-pastel-lavender"
                 >
                   <Calendar className="h-3.5 w-3.5 text-accent-violet" strokeWidth={1.75} />
@@ -649,7 +648,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                       <div>
                         <label className="mb-1 block font-semibold text-ink-secondary">Mulai</label>
                         <input
-                          type="date"
+                          type="date" aria-label="Mulai"
                           value={startDate}
                           onChange={(e) => {
                             const nextStart = e.target.value;
@@ -662,7 +661,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                       <div>
                         <label className="mb-1 block font-semibold text-ink-secondary">Sampai</label>
                         <input
-                          type="date"
+                          type="date" aria-label="Sampai"
                           value={endDate}
                           onChange={(e) => {
                             const nextEnd = e.target.value;
@@ -680,7 +679,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => void handleLogout()}
-                title="Keluar Sesi"
+                title="Keluar Sesi" aria-label="Keluar Sesi"
                 className="flex h-10 w-10 items-center justify-center rounded-full border border-white/90 bg-white/80 text-ink-secondary transition hover:text-semantic-down lg:hidden"
               >
                 <LogOut className="h-4 w-4" strokeWidth={1.75} />
@@ -693,7 +692,14 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
               data={member} expiryDays={expiryDaysLeft} />
           )}
 
-          <main className="min-w-0 flex-1 px-3.5 pt-3.5 pb-20 sm:px-4 sm:pt-4 md:pb-5"><BeginnerContext.Provider value={beginner}>{children}</BeginnerContext.Provider></main>
+          <main id="owner-content" tabIndex={-1} className="min-w-0 flex-1 px-3 pt-3 pb-20 sm:px-4 sm:pt-4 md:pb-5">
+            {advancedPage && (
+              <p role="status" className="mb-3 rounded-xl bg-pastel-lilac/70 px-3 py-2 text-xs leading-relaxed">
+                {advancedPage.label} tetap terbuka. Pilih Lanjutan untuk melihat semua menu.
+              </p>
+            )}
+            <BeginnerContext.Provider value={beginner}>{children}</BeginnerContext.Provider>
+          </main>
         </div>
       </div>
       <BackToTop className="bottom-5 left-5 md:hidden" />

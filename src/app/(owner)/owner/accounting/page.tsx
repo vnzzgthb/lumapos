@@ -685,7 +685,7 @@ export default function OwnerAccountingPage() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold text-ink-primary">Input Jurnal Manual (Double-Entry)</h3>
-                <button type="button" onClick={() => setManualOpen(false)} className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary">
+                <button aria-label="Tutup jurnal manual" type="button" onClick={() => setManualOpen(false)} className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary">
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
               </div>

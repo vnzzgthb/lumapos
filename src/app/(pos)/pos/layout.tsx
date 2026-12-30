@@ -144,7 +144,7 @@ function PosShell({ children }: { children: React.ReactNode }) {
         </p>
       )}
       <div className="glass-app-shell mx-auto flex min-h-[calc(100dvh-0.75rem)] sm:min-h-[calc(100dvh-1.5rem)] md:min-h-0 max-w-[1360px] flex-col overflow-hidden md:h-[calc(100dvh-1.5rem)] md:flex-row lg:h-[calc(100dvh-2rem)]">
-        <aside className="scroll-panel flex flex-col items-center justify-between gap-1.5 border-b border-white/70 bg-white/45 px-2 py-2 md:w-[64px] md:shrink-0 md:overflow-y-auto md:overscroll-contain md:border-b-0 md:border-r md:py-3">
+        <aside className="scroll-panel flex flex-col items-center justify-between gap-1.5 border-b border-white/70 bg-white/45 px-2 py-2 md:w-[74px] md:shrink-0 md:overflow-y-auto md:overscroll-contain md:border-b-0 md:border-r md:py-3">
           <div className="flex w-full shrink-0 items-center md:flex-col md:gap-2">
             <Link
               href="/pos"
@@ -186,7 +186,7 @@ function PosShell({ children }: { children: React.ReactNode }) {
                     aria-current={isActive ? "page" : undefined}
                     aria-label={badgeCount > 0 ? `${item.label} (${badgeCount} aktif)` : item.label}
                     title={badgeCount > 0 ? `${item.label} (${badgeCount} aktif)` : item.label}
-                    className={`relative flex h-12 min-w-14 flex-1 flex-col items-center justify-center gap-0.5 rounded-control transition-colors md:h-11 md:w-11 md:min-w-0 md:flex-none ${
+                    className={`relative flex h-12 min-w-14 flex-1 flex-col items-center justify-center gap-0.5 rounded-control transition-colors md:h-14 md:w-full md:min-w-0 md:flex-none ${
                       isActive
                         ? "text-accent-violet"
                         : "text-ink-secondary hover:text-ink-primary"
@@ -200,7 +200,7 @@ function PosShell({ children }: { children: React.ReactNode }) {
                       />
                     )}
                     <Icon className="relative z-10 h-5 w-5" strokeWidth={1.75} />
-                    <span className="relative text-[10px] font-semibold md:hidden">{item.short}</span>
+                    <span className="relative max-w-full truncate text-[10px] font-semibold">{item.short}</span>
                     {badgeCount > 0 && (
                       <span className="absolute right-1 top-1 z-20 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-semantic-down px-1 text-[9px] font-bold text-white tabular-nums shadow-sm">
                         {badgeCount > 99 ? "99+" : badgeCount}

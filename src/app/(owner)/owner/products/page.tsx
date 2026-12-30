@@ -1220,13 +1220,13 @@ export default function OwnerProductsPage() {
                         ? ` · Stok ${Number(targetBalance?.qty_on_hand ?? 0)}` : ""}
                   </p>
                 </div>
-                <button
+                <button aria-label="Tutup penambahan stok"
                   type="button"
                   onClick={() => {
                     setRestockTarget(null);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -1362,13 +1362,13 @@ export default function OwnerProductsPage() {
                     Tambahkan kategori di sini agar muncul di dropdown saat tambah produk
                   </p>
                 </div>
-                <button
+                <button aria-label="Tutup pengaturan kategori"
                   type="button"
                   onClick={() => {
                     setCatModalOpen(false);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -1901,7 +1901,7 @@ export default function OwnerProductsPage() {
                           />
                         </div>
                         <div className="col-span-1 flex justify-end">
-                          <button
+                          <button aria-label={`Hapus varian nomor ${idx + 1}`}
                             type="button"
                             onClick={() =>
                               setEditing({
@@ -1909,7 +1909,7 @@ export default function OwnerProductsPage() {
                                 variants: (editing.variants ?? []).filter((_, i) => i !== idx),
                               })
                             }
-                            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
+                            className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
                           >
                             <Trash2 className="h-4 w-4" strokeWidth={1.75} />
                           </button>
@@ -2047,7 +2047,7 @@ export default function OwnerProductsPage() {
                                 }`}
                                 title={demoMode ? "HPP per Satuan" : "HPP diambil otomatis dari stok bahan baku"}
                               />
-                              <button
+                              <button aria-label={`Hapus bahan dari resep nomor ${idx + 1}`}
                                 type="button"
                                 onClick={() =>
                                   setEditing({
@@ -2055,7 +2055,7 @@ export default function OwnerProductsPage() {
                                     bomItems: editing.bomItems.filter((x) => x.id !== b.id),
                                   })
                                 }
-                                className="col-span-1 flex h-9 items-center justify-center text-ink-muted hover:text-semantic-down"
+                                className="col-span-1 flex h-10 items-center justify-center text-ink-muted hover:text-semantic-down"
                               >
                                 <Trash2 className="h-4 w-4" strokeWidth={1.75} />
                               </button>
@@ -2203,7 +2203,7 @@ export default function OwnerProductsPage() {
                           />
                         </div>
                         <div className="col-span-1 flex justify-end">
-                          <button
+                          <button aria-label={`Hapus konversi satuan nomor ${idx + 1}`}
                             type="button"
                             onClick={() =>
                               setEditing({
@@ -2211,7 +2211,7 @@ export default function OwnerProductsPage() {
                                 uomConversions: editing.uomConversions.filter((_, i) => i !== idx),
                               })
                             }
-                            className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
+                            className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
                           >
                             <Trash2 className="h-4 w-4" strokeWidth={1.75} />
                           </button>

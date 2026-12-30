@@ -47,6 +47,30 @@ with sync_playwright() as pw:
         demo.get_by_text("Lunas · DEMO-001").wait_for()
         demo.get_by_role("button", name="Ulangi latihan").click()
         assert demo.get_by_role("button",name="Bayar tunai").is_disabled()
+        for business, items, total, change, receipt in [
+            ("Ritel", ["Simulasikan pindai susu", "Tambah Sereal"], "40.000", "10.000", "DEMO-002"),
+            ("Laundry", ["Tambah Cuci lipat", "Tambah Cuci lipat"], "16.000", "34.000", "DEMO-003"),
+            ("Bengkel", ["Tambah Jasa servis", "Tambah Oli mesin"], "80.000", "20.000", "DEMO-004"),
+        ]:
+            demo.get_by_role("button", name=business, exact=True).click()
+            assert demo.get_by_role("button", name="Bayar tunai").is_disabled()
+            for item in items:
+                demo.get_by_role("button", name=item, exact=True).click()
+            assert total in demo.locator('[aria-live="polite"]').inner_text()
+            demo.get_by_role("button", name="Bayar tunai").click()
+            assert change in demo.inner_text()
+            demo.get_by_role("button", name="Konfirmasi simulasi").click()
+            assert receipt in demo.inner_text()
+        gallery = p.locator("#galeri")
+        for name in ["Kasir", "Produk", "Dasbor"]:
+            gallery.get_by_role("button", name=name, exact=True).click()
+            zoom = gallery.get_by_role("button", name="Perbesar tampilan " + name)
+            zoom.click()
+            modal = gallery.get_by_role("dialog")
+            modal.locator("img").evaluate("img => img.decode()")
+            p.keyboard.press("Escape")
+            modal.wait_for(state="hidden")
+            assert zoom.evaluate("el => document.activeElement === el")
         assert not writes
         for link in ("Kebijakan privasi","Ketentuan layanan"):
             p.get_by_role("link", name=link, exact=True).click()

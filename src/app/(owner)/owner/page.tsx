@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Term, useBeginner } from "@/components/owner/Beginner";
+import { useActiveOutlets } from "@/components/owner/FilterScope";
 import { StartGuide, type SetupStatus } from "@/components/owner/StartGuide";
 import Decimal from "decimal.js";
 import Link from "next/link";
@@ -137,7 +138,8 @@ export default function OwnerOverviewPage() {
   const [activeCardIdx, setActiveCardIdx] = useState(0);
 
   const { demoMode, me, meLoading } = useOwnerSession();
-  const { selectedOutletId, startDate, endDate } = useOwnerFilterStore();
+  const { selectedOutletId, startDate, endDate, setSelectedOutletId } = useOwnerFilterStore();
+  const outlets = useActiveOutlets();
 
   const overviewQuery = useQuery({
     queryKey: ["owner-overview", me?.businessId, selectedOutletId, startDate, endDate, me?.userId],
@@ -155,8 +157,15 @@ export default function OwnerOverviewPage() {
   const setup = overviewQuery.data?.setup;
   const guide = !demoMode && me?.role === "owner" && (setup
     ? <StartGuide key={setup.outlet_id} status={setup} scope={me.businessId + ":" + me.userId} />
-    : !selectedOutletId && overviewQuery.isSuccess && beginner
-      ? <p className="text-xs text-ink-secondary">Pilih satu cabang untuk melihat panduan awal.</p>
+    : !selectedOutletId && overviewQuery.isSuccess && beginner && outlets.length > 1
+      ? <details className="rounded-2xl border border-pastel-lilac bg-white/70 px-4 text-sm">
+          <summary className="cursor-pointer py-3 font-semibold">Panduan awal per cabang</summary>
+          <p className="pb-2 text-xs leading-relaxed">Pilih cabang untuk melihat progres dan memfilter dasbor. Panduan selesai setelah penjualan pertama.</p>
+          <div className="flex flex-wrap gap-2 pb-3">
+            {outlets.map(o => <button key={o.id} type="button" onClick={() => setSelectedOutletId(o.id)}
+              className="min-h-11 max-w-full break-words rounded-xl bg-pastel-lilac px-3 font-semibold">{o.name}</button>)}
+          </div>
+        </details>
       : null);
 
   const data = useMemo(() => {
@@ -353,13 +362,13 @@ export default function OwnerOverviewPage() {
     );
   }
 
-  if (beginner) {
-    if (!demoMode && overviewQuery.isError) return (
+  if (!demoMode && overviewQuery.isError) return (
       <div role="alert" className="bento-card p-5 text-sm">
         Ringkasan belum bisa dimuat. Periksa koneksi dan cabang.
         <button type="button" className="ml-2 min-h-10 font-bold underline" onClick={() => void overviewQuery.refetch()}>Coba lagi</button>
       </div>
     );
+  if (beginner) {
     return <div className="flex flex-col gap-4 text-ink-primary">
       {guide}
       <div className="grid gap-3 sm:grid-cols-3">
@@ -409,22 +418,11 @@ export default function OwnerOverviewPage() {
       animate="visible"
       className="flex flex-col gap-3.5"
     >
-      {!demoMode && overviewQuery.isError && (
-        <div
-          role="alert"
-          className="flex items-center gap-2 rounded-control border border-semantic-down/30 bg-semantic-downBg px-3.5 py-2.5 text-xs font-semibold text-semantic-down"
-        >
-          <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-          <span>
-            {(overviewQuery.error as Error)?.message || "Gagal memuat ringkasan dashboard dari server."}
-          </span>
-        </div>
-      )}
       {/* Panduan Mulai Cepat untuk UMKM baru yang belum memiliki transaksi */}
       {guide}
 
       {/* ROW 1: 5 KPI Summary Cards */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+      <div className="owner-metrics grid min-w-0 grid-cols-1 gap-3 min-[440px]:grid-cols-2 lg:grid-cols-6 xl:grid-cols-5">
         {kpiCards.map((kpi) => {
           const Icon = kpi.icon;
           const isExpenseCard = kpi.label === "Total HPP & OPEX";
@@ -447,14 +445,14 @@ export default function OwnerOverviewPage() {
                   <p className="truncate text-[11px] font-medium leading-tight text-ink-secondary">
                     {kpi.label}
                   </p>
-                  <p className="mt-1 whitespace-nowrap text-[14px] xl:text-[15px] font-bold tracking-tight text-ink-primary tabular-nums">
+                  <p className="mt-1 break-words text-[14px] xl:text-[15px] font-bold tracking-tight text-ink-primary tabular-nums">
                     <AnimatedNumber value={kpi.value} />
                   </p>
                 </div>
               </div>
               <div className="mt-3.5 flex items-center gap-1.5 text-[11px] font-semibold">
                 <span
-                  className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 tabular-nums ${
+                  className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full px-2 py-0.5 tabular-nums ${
                     isPositive
                       ? "bg-semantic-upBg text-semantic-up"
                       : "bg-semantic-downBg text-semantic-down"

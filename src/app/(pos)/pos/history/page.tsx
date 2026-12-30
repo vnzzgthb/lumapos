@@ -370,9 +370,9 @@ export default function PosHistoryPage() {
             >
               <div className="mb-4 flex items-center justify-between">
                 <h2 className="text-base font-bold text-ink-primary">Pratinjau Cetak Ulang</h2>
-                <button
+                <button aria-label="Tutup cetak ulang"
                   onClick={closeReprintModal}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -457,10 +457,10 @@ export default function PosHistoryPage() {
                     </p>
                   </div>
                 </div>
-                <button
+                <button aria-label="Tutup pembatalan transaksi"
                   type="button"
                   onClick={closeVoidModal}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>

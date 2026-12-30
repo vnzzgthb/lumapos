@@ -233,3 +233,36 @@ html:has(.cart-sheet, .pos-dialog, dialog[open]) {
   }
   :is(button, a, summary) { touch-action: manipulation; }
 }
+
+/* Keep controls readable at the intermediate widths between rail and desktop. */
+@media (min-width: 440px) and (max-width: 1023px) {
+  .owner-metrics > :last-child { grid-column: span 2; }
+}
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .owner-metrics > * { grid-column: span 2; }
+  .owner-metrics > :nth-last-child(-n+2) { grid-column: span 3; }
+}
+.owner-metrics > * { min-width: 0; }
+.setup-progress {
+  appearance: none;
+  border: 0;
+  border-radius: 1rem;
+  overflow: hidden;
+  background: var(--pastel-lilac-cloud);
+}
+.setup-progress::-webkit-progress-bar { background: var(--pastel-lilac-cloud); }
+.setup-progress::-webkit-progress-value { background: var(--accent-violet); }
+.setup-progress::-moz-progress-bar { background: var(--accent-violet); }
+@media (prefers-reduced-motion: no-preference) {
+  .setup-form > section, #demo > [role="status"] {
+    animation: cart-enter 240ms var(--ease-silky);
+  }
+  :where(.glass-app-shell) :where(button, a, summary) {
+    transition: background-color 160ms, color 160ms, border-color 160ms;
+  }
+}
+@media (max-width: 767px) {
+  .glass-app-shell :where(input, select, textarea) { max-width: 100%; }
+  .glass-app-shell :where(h1, h2, h3, [role="alert"]) { overflow-wrap: anywhere; }
+  .glass-app-shell :where([aria-current="page"]) { scroll-margin-inline: 0.75rem; }
+}

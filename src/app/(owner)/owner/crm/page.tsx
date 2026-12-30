@@ -638,13 +638,13 @@ export default function OwnerCrmPage() {
                   <Users className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
                   <h3 className="text-base font-bold text-ink-primary">Daftar Member CRM Baru</h3>
                 </div>
-                <button
+                <button aria-label="Tutup formulir pelanggan"
                   type="button"
                   onClick={() => {
                     setCustModal(false);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -702,13 +702,13 @@ export default function OwnerCrmPage() {
                   <Gift className="h-5 w-5 text-accent-violet" strokeWidth={1.75} />
                   <h3 className="text-base font-bold text-ink-primary">Buat Kode Voucher Baru</h3>
                 </div>
-                <button
+                <button aria-label="Tutup formulir voucher"
                   type="button"
                   onClick={() => {
                     setVoucherModal(false);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>

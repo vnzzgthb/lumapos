@@ -190,7 +190,7 @@ export default function CommercePage() {
                 </p>
               </div>
               {outlets.length ? (
-                <label className="min-w-0 grow basis-48 font-semibold lg:max-w-xs">
+                <label className="min-w-0 grow basis-48 font-semibold lg:max-w-sm">
                   Cabang toko
                   <select
                     className="mt-1 block min-h-11 w-full rounded-control border border-pastel-lavender bg-pastel-lilac/50 px-3"
@@ -249,7 +249,7 @@ export default function CommercePage() {
             ))}
             {!data.branches.length && <p>Belum ada cabang aktif.</p>}
           </section>
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid items-start gap-4 lg:grid-cols-2">
             <section className="bento-card flex min-w-0 flex-col gap-3 p-5">
               <h2 className={heading}>
                 <Boxes strokeWidth={1.75} />

@@ -72,7 +72,7 @@ export default function OnboardingPage() {
   function goTo(next: number) {
     setStage(next);
     setErrorText(null);
-    heading.current?.focus();
+    requestAnimationFrame(() => heading.current?.focus());
   }
   const [user, setUser] = useState<ActiveUser | null>(null);
   const [businessName, setBusinessName] = useState("");
@@ -162,12 +162,12 @@ export default function OnboardingPage() {
   };
 
   return (
-    <main className="flex min-h-screen items-center justify-center p-4 sm:p-8">
+    <main className="flex min-h-screen items-center justify-center p-2 sm:p-8">
       <motion.div
         initial={{ opacity: 0, y: 12, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.36, ease: SILKY_EASE }}
-        className="glass-app-shell w-full max-w-2xl p-6 sm:p-10"
+        className="glass-app-shell w-full min-w-0 max-w-2xl p-4 sm:p-9"
       >
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -190,9 +190,17 @@ export default function OnboardingPage() {
 
         <div className="mb-6">
           <p className="mb-2 text-xs font-semibold text-ink-secondary tabular-nums">Langkah {stage + 1} dari 3</p>
-          <div aria-hidden="true" className="mb-4 flex gap-2">
-            {stages.map((name, i) => <span key={name} className={cn("h-1.5 flex-1 rounded-full", i <= stage ? "bg-accent-violet" : "bg-pastel-lilac")} />)}
-          </div>
+          <ol aria-label="Persiapan usaha" className="mb-4 grid grid-cols-3 gap-2 text-xs font-semibold">
+            {stages.map((name, i) => (
+              <li key={name} aria-current={i === stage ? "step" : undefined}
+                className={cn("border-t-4 pt-1.5 transition-colors", i <= stage ? "border-accent-violet text-ink-primary" : "border-pastel-lilac text-ink-secondary")}>
+                {i < stage ? (
+                  <button type="button" disabled={submitting} className="min-h-10 text-left underline underline-offset-4"
+                    aria-label={"Ubah " + name} onClick={() => goTo(i)}>{name}</button>
+                ) : <span className="flex min-h-10 items-center">{name}</span>}
+              </li>
+            ))}
+          </ol>
           <h2 ref={heading} tabIndex={-1} aria-live="polite" className="text-2xl font-bold tracking-tight text-ink-primary">
             {stages[stage]}
           </h2>
@@ -203,7 +211,7 @@ export default function OnboardingPage() {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} className="setup-form space-y-5">
           {stage === 0 && (
           <section key="profile" className="bento-card space-y-4 p-5">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
@@ -233,7 +241,7 @@ export default function OnboardingPage() {
               <span className="mb-1.5 block text-xs font-semibold text-ink-secondary">
                 Pilih template usaha
               </span>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <div role="group" aria-label="Jenis usaha" className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 {BUSINESS_TYPE_OPTIONS.map(({ value, label, Icon }) => {
                   const active = businessType === value;
                   return (
@@ -244,7 +252,7 @@ export default function OnboardingPage() {
                       aria-pressed={active}
                       onClick={() => setBusinessType(value)}
                       className={cn(
-                        "flex flex-col items-center justify-center gap-1.5 rounded-control border px-2 py-2.5 text-xs font-semibold transition",
+                        "flex flex-col items-center justify-center gap-1.5 rounded-control border px-2 py-2.5 text-xs font-semibold transition max-sm:last:col-span-2",
                         active
                           ? "border-accent-violet bg-pastel-lilac/80 text-accent-violet shadow-bento"
                           : "border-pastel-lilac bg-white/80 text-ink-secondary hover:border-pastel-lavender hover:text-ink-primary"
@@ -396,7 +404,7 @@ export default function OnboardingPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
                 <Wallet className="h-4 w-4 text-accent-violet" strokeWidth={1.75} />
-                <span>Saldo Awal Kas &amp; Bank</span>
+                <span>Saldo awal kas &amp; bank</span>
               </div>
               <span className="rounded-full bg-pastel-lilac/80 px-3 py-1 text-xs font-semibold text-accent-violet tabular-nums">
                 Modal Awal: {formatIDR(totalCapital.toNumber())}
@@ -453,8 +461,9 @@ export default function OnboardingPage() {
           <div className="rounded-2xl border border-pastel-lilac bg-white/80 p-4">
             <div className="flex items-start gap-3">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent-violet" strokeWidth={1.75} />
-              <p className="text-xs leading-relaxed text-ink-secondary">
+              <p className="min-w-0 text-xs leading-relaxed text-ink-secondary">
                 <strong className="block break-words text-ink-primary">{businessName} · {outletName} ({outletCode})</strong>
+                <span className="my-1 block">Pemilik {taxEntityType === "individual" ? "pribadi" : "badan usaha"} · Persediaan {costingMethod === "fifo" ? "FIFO" : "rata-rata"}</span>
                 {BUSINESS_TYPE_OPTIONS.find(t => t.value === businessType)?.label} · Pajak <span className="tabular-nums">{taxRate || "0"}%</span>. Kas laci, rekening bank dan akun QRIS dibuat otomatis. Periksa pengaturan QRIS sebelum menerima pembayaran.
               </p>
             </div>
@@ -472,14 +481,14 @@ export default function OnboardingPage() {
             </div>
           )}
 
-          <div className="flex gap-3">
+          <div className="flex gap-2">
           {stage > 0 && <button type="button" disabled={submitting} onClick={() => goTo(stage - 1)}
             className="rounded-control bg-white px-4 text-sm font-semibold text-ink-primary">Kembali</button>}
           <motion.button
             type="submit"
             whileTap={{ scale: 0.985 }}
             disabled={submitting}
-            className="cta-pastel-gradient flex h-12 w-full items-center justify-center gap-2.5 rounded-control text-sm font-semibold shadow-bento disabled:opacity-60"
+            className="cta-pastel-gradient flex min-h-12 min-w-0 flex-1 items-center justify-center gap-2 rounded-control text-sm font-semibold shadow-bento disabled:opacity-60"
           >
             <span>{submitting ? "Menyiapkan usaha…" : stage === 2 ? "Buat usaha" : "Lanjut"}</span>
             <ArrowRight className="h-4 w-4" strokeWidth={1.75} />

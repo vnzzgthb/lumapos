@@ -1558,10 +1558,10 @@ export default function OwnerStaffPage() {
                 <h3 className="text-sm font-bold text-ink-primary">
                   Ubah Password Login Admin Utama
                 </h3>
-                <button
+                <button aria-label="Tutup pengaturan kata sandi"
                   type="button"
                   onClick={() => setOwnerPassModal(false)}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -1619,13 +1619,13 @@ export default function OwnerStaffPage() {
                 <h3 className="text-sm font-bold text-ink-primary">
                   Reset PIN Login: {resetTarget.fullName}
                 </h3>
-                <button
+                <button aria-label="Tutup pengaturan ulang akses"
                   type="button"
                   onClick={() => {
                     setResetTarget(null);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -1683,13 +1683,13 @@ export default function OwnerStaffPage() {
                     Cabang {editOutlet.code} • Perubahan langsung berlaku di Panel Kasir
                   </p>
                 </div>
-                <button
+                <button aria-label="Tutup pengaturan cabang"
                   type="button"
                   onClick={() => {
                     setEditOutlet(null);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -2068,13 +2068,13 @@ export default function OwnerStaffPage() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold text-ink-primary">Tambah Cabang Baru</h3>
-                <button
+                <button aria-label="Tutup formulir cabang"
                   type="button"
                   onClick={() => {
                     setOutletModalOpen(false);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -2151,13 +2151,13 @@ export default function OwnerStaffPage() {
                     {adjModalStaff.fullName} • Periode {payrollMonth}
                   </p>
                 </div>
-                <button
+                <button aria-label="Tutup penyesuaian pegawai"
                   type="button"
                   onClick={() => {
                     setAdjModalStaff(null);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -2233,10 +2233,10 @@ export default function OwnerStaffPage() {
                   <h3 className="text-sm font-bold text-ink-primary">Selfie Check-In: {selfiePreview.name}</h3>
                   <p className="text-[11px] text-ink-secondary">{selfiePreview.subtitle}</p>
                 </div>
-                <button
+                <button aria-label="Tutup foto"
                   type="button"
                   onClick={() => setSelfiePreview(null)}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -2271,13 +2271,13 @@ export default function OwnerStaffPage() {
             >
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="text-sm font-bold text-semantic-down">Hapus Akun Pegawai?</h2>
-                <button
+                <button aria-label="Tutup konfirmasi penghapusan"
                   type="button"
                   onClick={() => {
                     setDeleteTarget(null);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary hover:text-ink-primary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary hover:text-ink-primary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>

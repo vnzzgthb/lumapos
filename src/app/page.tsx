@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import styles from "./landing.module.css";
 import { StorefrontPreview } from "@/components/StorefrontPreview";
+import Gallery from "./Gallery";
 import RegisterPractice from "@/components/RegisterPractice";
 import { formatIDR } from "@/lib/utils";
 import { platformQuery } from "@/lib/db/pool";
@@ -107,6 +108,7 @@ export default async function HomePage() {
           <nav aria-label="Navigasi utama">
             <a href="#fitur">Fitur</a>
             <a href="#demo">Demo kasir</a>
+            <a href="#galeri">Galeri</a>
             <a href="#paket">Harga</a>
             <a href="#faq">FAQ</a>
           </nav>
@@ -154,18 +156,13 @@ export default async function HomePage() {
         </section>
         <div className={styles.practice}>
           <div>
-            <h2 className={styles.title}>
-              Coba satu transaksi
-              <br /> di Kedai Pagi.
-            </h2>
-            <p>
-              Tambahkan kopi dan roti ke pesanan. Pilih bayar tunai, periksa kembalian, lalu konfirmasi untuk
-              melihat nota contoh.
-            </p>
-            <p>Anda bisa mengulang latihan ini sesering yang Anda mau tanpa uang asli.</p>
+            <h2 className={styles.title}>Coba kasir untuk usaha Anda.</h2>
+            <p>Pilih jenis usaha dan buat pesanan. Periksa total, hitung kembalian, lalu lihat nota contoh.</p>
+            <p>Ganti jenis usaha untuk memulai latihan baru. Semua transaksi di sini hanya simulasi.</p>
           </div>
           <RegisterPractice />
         </div>
+        <Gallery />
         <section id="paket" className={styles.pricing}>
           <h2 className={styles.title}>Pilih masa langganan</h2>
           {plans.length ? (

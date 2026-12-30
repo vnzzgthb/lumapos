@@ -70,8 +70,8 @@ export function HelpCenter() {
   const articles = topics.filter(([title, body]) => matches(title + " " + body));
   const terms = (Object.keys(definitions) as (keyof typeof definitions)[]).filter(k => matches(k + " " + definitions[k]));
   return <>
-    <button type="button" onClick={() => dialog.current?.showModal()} className="mb-2 flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-white/70 text-xs font-semibold text-ink-primary hover:bg-white">
-      <CircleHelp size={16} strokeWidth={1.75} /> Pusat bantuan
+    <button type="button" aria-label="Pusat bantuan" onClick={() => dialog.current?.showModal()} className="flex min-h-10 shrink-0 items-center justify-center gap-1.5 px-2 md:w-full rounded-xl bg-white/70 text-xs font-semibold text-ink-primary hover:bg-white">
+      <CircleHelp size={16} strokeWidth={1.75} /> <span className="hidden min-[380px]:inline">Pusat bantuan</span><span className="min-[380px]:hidden">Bantuan</span>
     </button>
     <dialog ref={dialog} aria-labelledby="help-title" onClose={() => { setQuery(""); setWatching(false); setPractice(false); }}
       className="m-auto max-h-[85dvh] w-[92vw] max-w-lg rounded-card bg-white p-5 text-ink-primary shadow-shell backdrop:bg-ink-primary/35">

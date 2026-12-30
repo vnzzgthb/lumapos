@@ -553,13 +553,13 @@ export default function OwnerPurchasesPage() {
                     <p className="text-xs text-ink-secondary">{receiveTarget.supplierName}</p>
                   </div>
                 </div>
-                <button
+                <button aria-label="Tutup penerimaan barang"
                   type="button"
                   onClick={() => {
                     setReceiveTarget(null);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -687,13 +687,13 @@ export default function OwnerPurchasesPage() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold text-ink-primary">Buat Purchase Order Baru</h3>
-                <button
+                <button aria-label="Tutup formulir pembelian"
                   type="button"
                   onClick={() => {
                     setCreateOpen(false);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -778,13 +778,13 @@ export default function OwnerPurchasesPage() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold text-ink-primary">Tambah Supplier Baru</h3>
-                <button
+                <button aria-label="Tutup formulir pemasok"
                   type="button"
                   onClick={() => {
                     setSupplierModalOpen(false);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>

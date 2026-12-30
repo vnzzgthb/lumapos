@@ -1217,13 +1217,13 @@ export default function OwnerFinancePage() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold text-ink-primary">Tambah Akun Kas / Bank</h3>
-                <button
+                <button aria-label="Tutup formulir rekening"
                   type="button"
                   onClick={() => {
                     setAccModalOpen(false);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -1349,13 +1349,13 @@ export default function OwnerFinancePage() {
                     MDR dihitung dari seluruh nominal metode ini jika melewati batas gratis.
                   </p>
                 </div>
-                <button
+                <button aria-label="Tutup pengaturan MDR"
                   type="button"
                   onClick={() => {
                     setMdrEditTarget(null);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -1446,13 +1446,13 @@ export default function OwnerFinancePage() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold text-ink-primary">Catat Pembelian Aset Tetap</h3>
-                <button
+                <button aria-label="Tutup formulir aset"
                   type="button"
                   onClick={() => {
                     setAssetModalOpen(false);
                     setErrorMsg(null);
                   }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink-secondary"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-ink-secondary"
                 >
                   <X className="h-4 w-4" strokeWidth={1.75} />
                 </button>

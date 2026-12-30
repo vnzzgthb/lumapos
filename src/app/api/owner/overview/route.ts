@@ -149,7 +149,7 @@ export async function GET(request: Request) {
       // setup tasks from different outlets when the dashboard covers all branches.
       const setup = session.role === "owner" ? await client.query(
         `WITH branches AS (
-           SELECT id, name FROM public.outlets
+           SELECT id, name, enabled_modes FROM public.outlets
            WHERE business_id = $1 AND is_active AND ($2::uuid IS NULL OR id = $2)
            LIMIT 2
          ), branch AS (
@@ -159,7 +159,7 @@ export async function GET(request: Request) {
            JOIN branch b ON public.product_at_outlet(p.outlet_overrides, b.id)
            WHERE p.business_id = $1 AND p.is_active AND p.is_sellable
          )
-         SELECT b.id AS outlet_id, b.name,
+         SELECT b.id AS outlet_id, b.name, b.enabled_modes,
            EXISTS (SELECT FROM public.financial_accounts WHERE business_id = $1 AND outlet_id = b.id
                    AND is_active AND account_type = 'cash_drawer') AS payment,
            EXISTS (SELECT FROM catalog) AS product,
