@@ -112,7 +112,7 @@ async function install() {
     }
   }
   requireCheck(
-    sql("SELECT to_regclass('public.platform_signups') IS NOT NULL AND to_regclass('public.auth_factors') IS NOT NULL AND to_regclass('public.security_events') IS NOT NULL;") === "t",
+    sql("SELECT to_regclass('public.platform_signups') IS NOT NULL AND to_regclass('public.auth_factors') IS NOT NULL AND to_regclass('public.security_events') IS NOT NULL AND strpos(pg_get_functiondef('public.process_pos_checkout(jsonb)'::regprocedure),'FOR invoice_attempt IN 1..3 LOOP') > 0;") === "t",
     "Skema belum lengkap.",
   );
   sql("ALTER DATABASE lumapos_db SET timezone TO 'Asia/Jakarta';");

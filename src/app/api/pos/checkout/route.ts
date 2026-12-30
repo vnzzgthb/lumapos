@@ -1,9 +1,24 @@
+import type { PoolClient } from "pg";
 import Decimal from "decimal.js";
 import { NextResponse } from "next/server";
-import { pgErrorResponse, readJson, requireRole } from "@/lib/api/routeHelpers";
+import { isUuid, pgErrorResponse, readJson, requireRole } from "@/lib/api/routeHelpers";
 import { withUserDbContext } from "@/lib/db/pool";
 
 class CheckoutConflict extends Error {}
+
+// Retry only PostgreSQL transaction aborts. Each attempt uses a fresh transaction
+// with the same user, payload and key. A lost connection has an unknown outcome.
+async function runCheckout<T>(userId: string, work: (client: PoolClient) => Promise<T>) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await withUserDbContext(userId, work);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (attempt >= 3 || (code !== "40P01" && code !== "40001")) throw err;
+      await new Promise(resolve => setTimeout(resolve, 20 * attempt + Math.random() * 30));
+    }
+  }
+}
 
 const CHECKOUT_ROLES = ["owner", "outlet_manager", "cashier"] as const;
 
@@ -13,7 +28,11 @@ export async function POST(request: Request) {
   const { session } = auth;
   try {
     const payload = await readJson(request);
-    if (!payload) return NextResponse.json({ error: "Data transaksi tidak valid." }, { status: 400 });
+    if (!payload || !isUuid(payload.idempotency_key) || !isUuid(payload.shift_id) ||
+        !Array.isArray(payload.items) || !payload.items.length ||
+        !Array.isArray(payload.payments) || !payload.payments.length) {
+      return NextResponse.json({ error: "Data transaksi tidak lengkap. Periksa keranjang dan pembayaran." }, { status: 400 });
+    }
     // Metadata rekonsiliasi tidak boleh mengubah fingerprint pesanan asli.
     const check = payload.offline_check as {cashier_id?: unknown; verify_only?: boolean; net_amount: string | number} | undefined;
     if (check != null && (typeof check !== "object" || Array.isArray(check) ||
@@ -45,20 +64,29 @@ export async function POST(request: Request) {
         });
       }
     }
-    const result = await withUserDbContext(session.userId, async (client) => {
-      if (check?.verify_only) {
-        // An interrupted electronic payment may only retrieve an existing order.
-        const existing = await client.query(
+    if (!isUuid(payload.outlet_id)) return NextResponse.json({ error: "Cabang tidak valid." }, { status: 400 });
+    const payments = payload.payments as Record<string, unknown>[];
+    const qr = payments.filter(p => p?.method === "qris");
+    const native = payload.native_qris_revision;
+    const result = await runCheckout(session.userId, async (client) => {
+      let existing = false;
+      if (check?.verify_only || qr.length || native) {
+        // Same key and transaction lock as process_pos_checkout. A separate query
+        // after the wait sees the originating transaction's committed receipt.
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,0))", [payload.idempotency_key]);
+        const prior = await client.query(
           `SELECT 1 FROM public.orders WHERE idempotency_key=$1 AND business_id=$2
             AND outlet_id=$3 AND cashier_id=$4 AND shift_id=$5`,
           [payload.idempotency_key, session.businessId, payload.outlet_id, session.userId, payload.shift_id]
         );
-        if (!existing.rowCount) throw new CheckoutConflict("Nota belum ditemukan. Periksa mutasi pembayaran dan riwayat sebelum memproses ulang.");
+        existing = prior.rowCount === 1;
+        if (check?.verify_only && !existing) {
+          throw new CheckoutConflict("Nota belum ditemukan. Periksa mutasi pembayaran dan riwayat sebelum memproses ulang.");
+        }
       }
-      const payments: Record<string, unknown>[] = Array.isArray(payload?.payments) ? payload.payments : [];
-      const qr = payments.filter(p => p?.method === "qris");
-      const native = payload?.native_qris_revision;
-      if (!check?.verify_only && (qr.length || native)) {
+      // A replay still has to pass the original fingerprint check in PostgreSQL.
+      if (!existing && (qr.length || native)) {
+        await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('native-qris:' || $1::uuid::text,0))", [payload.outlet_id]);
         const { rows: [config] } = await client.query(
           `SELECT revision,account_id FROM public.native_qris
            WHERE business_id=$1 AND outlet_id=$2`,
@@ -77,11 +105,14 @@ export async function POST(request: Request) {
         JSON.stringify(payload),
       ]);
       const checkoutResult = res.rows[0]?.result as
-        | { net_amount?: number | string; invoice_number?: string; idempotent_replay?: boolean }
+        | { net_amount?: number | string; invoice_number?: string; idempotent_replay?: boolean; status?: string }
         | undefined;
 
-      if (!checkoutResult?.invoice_number || (check?.verify_only && !checkoutResult.idempotent_replay)) {
+      if (!checkoutResult?.invoice_number || (existing && !checkoutResult.idempotent_replay)) {
         throw new CheckoutConflict("Konfirmasi nota belum tersedia.");
+      }
+      if (checkoutResult.status !== "completed") {
+        throw new CheckoutConflict("Nota telah dibatalkan atau direfund. Periksa riwayat transaksi.");
       }
       if (native && !check?.verify_only) {
         const paid = payments.reduce((sum, p) => sum.plus(String(p.amount)), new Decimal(0));
@@ -112,7 +143,7 @@ export async function POST(request: Request) {
         }>(
           `SELECT id, status, active_held_order_id FROM public.outlet_tables
            WHERE business_id = $1 AND outlet_id = $2 AND LOWER(table_number) = LOWER($3)
-           LIMIT 1`,
+           LIMIT 1 FOR UPDATE`,
           [payload.business_id, payload.outlet_id, tableNum]
         );
         const tbl = tblRes.rows[0];

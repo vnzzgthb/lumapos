@@ -18,6 +18,7 @@ const env = {PATH:process.env.PATH, TZ:"Asia/Jakarta", LANG:"C"};
 const cli = (bin,args) => execFileSync(bin,args,{env,encoding:"utf8",timeout:60000});
 const standalone = ".next/standalone";
 const integration=process.argv[2]==="--integration";
+const reliability=process.argv[2]==="--checkout";
 const security=process.argv[2]==="--security";
 const stress=process.argv[2]==="--stress";
 const clerkCount=stress ? 20 : 16;
@@ -26,7 +27,7 @@ const billing=process.argv[2]==="--billing";
 const qris=process.argv[2]==="--qris";
 const commerce=process.argv[2]==="--commerce";
 const register=process.argv[2]==="--register";
-assert.equal(process.argv.length,integration || security || stress || register || commerce || billing || renewal || qris ? 3 : 2,"Uji lokal tidak menerima alamat target.");
+assert.equal(process.argv.length,integration || reliability || security || stress || register || commerce || billing || renewal || qris ? 3 : 2,"Uji lokal tidak menerima alamat target.");
 assert.notEqual(process.getuid?.(),0,"Jalankan sebagai pengguna biasa pada mesin uji.");
 assert.match(cli("initdb",["--version"]),/PostgreSQL\) 16\./);
 if(stress) for(const tool of ["pg_dump","pg_restore"]) assert.match(cli(tool,["--version"]),/PostgreSQL\) 16\./);
@@ -399,6 +400,10 @@ try {
     await seed();
     const {testRenewal}=await import("./test-renewal.mjs");
     await testRenewal({base,db,cfg,request,owners,clerks});
+  } else if(reliability) {
+    await seed();
+    const {testCheckout}=await import("./test-checkout.mjs");
+    await testCheckout({base,db,request,clerks,payload,price,initial,until});
   } else if(security) {
     await seed();
     const {testSecurity}=await import("./test-security.mjs");

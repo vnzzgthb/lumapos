@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import uuid
 
 import qrcode
 import zxingcpp
@@ -155,7 +156,11 @@ with sync_playwright() as pw:
         confirm.click()
         check_code(screen,'QRIS nominal pelanggan',5000)
         cashier.once('dialog',lambda d:d.accept())
-        confirm.click()
+        checkout = base + '/api/pos/checkout'
+        with cashier.expect_response(lambda r: r.url == checkout and r.request.method == "POST") as sent:
+            confirm.click()
+        original = sent.value.request.post_data_json
+        receipt = sent.value.json()['data']
         btn(cashier,'Transaksi Baru').wait_for()
         screen.get_by_text('Transaksi tercatat',exact=True).wait_for()
         assert not screen.locator('svg').count()
@@ -171,6 +176,14 @@ with sync_playwright() as pw:
         btn(owner,'Nonaktifkan QRIS nominal').click()
         owner.get_by_text('QRIS nominal dinonaktifkan.',exact=False).wait_for()
         assert owner.request.get(endpoint+'?outletId='+v['outlet']).json()['data']['payload'] is None
+        # A retry can recover the committed receipt after the store changes
+        # configuration. The old QRIS revision cannot authorize a new sale.
+        replay = cashier.request.post(checkout, data=original, headers=headers)
+        assert replay.ok and replay.json()['data']['idempotent_replay']
+        assert replay.json()['data']['order_id'] == receipt['order_id']
+        stale = dict(original, idempotency_key=str(uuid.uuid4()))
+        assert cashier.request.post(checkout, data=stale, headers=headers).status == 400
+        print('OK Nota QRIS lama pulih sekali, konfigurasi lama ditolak untuk pembayaran baru')
         owner.get_by_text('Statis aktif',exact=False).first.wait_for()
         btn(owner,'Hapus gambar statis').click()
         owner.get_by_text('Belum diatur',exact=False).first.wait_for()

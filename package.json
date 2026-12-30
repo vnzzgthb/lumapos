@@ -15,6 +15,7 @@
     "test:billing": "node scripts/test-load.mjs --billing",
     "audit:deps": "npm audit --audit-level=high",
     "test:release": "bash scripts/test-release.sh",
+    "test:checkout": "node scripts/test-load.mjs --checkout",
     "test:security": "node scripts/test-load.mjs --security",
     "test:stress": "node scripts/test-load.mjs --stress",
     "test:load": "node scripts/test-load.mjs",

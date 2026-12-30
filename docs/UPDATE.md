@@ -2,6 +2,10 @@
 
 Untuk VPS `lumapos.digitune.my.id` dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
 
+## Tahap 26A
+
+[Keandalan checkout dan pemulihan nota](TAHAP-26A.md) memakai SQL 32 setelah SQL 31. Nomor nota baru memiliki akhiran 12 karakter. Nomor lama tetap berlaku. Pertahankan `.env.local` dan selesaikan antrean sebelum pembaruan.
+
 ## Tahap 25B + 25C
 
 [Isolasi data, konfirmasi Super Admin dan pemantauan](TAHAP-25BC.md) memerlukan SQL 31 setelah SQL 30. Tidak ada variabel wajib baru. Selesaikan sinkronisasi offline dan tutup shift sebelum memperbarui. Semua pengguna perlu masuk ulang sekali.

@@ -41,6 +41,7 @@ MIGRATIONS = (
     ("29-self-service.sql", "c2db6082240c49750b0fb9ec89255b3a019bd6ea6f3a48f15265615cb9556121"),
     ("30-account-security.sql", "c958449e78da2f0ddad5a5e799174730feccf156609522660cd19f3da30b6083"),
     ("31-security-events.sql", "e6b6481aac65ef1f2ef914296c6e81d1f229de13e28571e5c6a3925abc650e16"),
+    ("32-checkout-reliability.sql", "b8eb906aaf8618b095e7e6a8d0535c0c6c496c6aeee4e5b5d458dc3afafd7979"),
 )
 LOCAL = 'http://127.0.0.1:3200'
 
