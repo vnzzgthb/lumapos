@@ -1,3 +1,4 @@
+import { memberWhatsApp } from "@/lib/platform/memberSupport";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { getServerSession, PIN_LOCK_COOKIE_NAME } from "@/lib/auth/session";
@@ -75,6 +76,7 @@ async function handle(body: Record<string, unknown>) {
         version,
         history,
         restricted: !!session.renewalOnly,
+        adminWa: memberWhatsApp(w.expires_at, !!session.renewalOnly),
         mode: config?.mode ?? null,
         bill: bill
           ? {

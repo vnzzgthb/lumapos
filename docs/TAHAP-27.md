@@ -11,7 +11,7 @@
 
 ## Pembaruan
 
-Dari 26C, ikuti [panduan pembaruan](UPDATE.md). Tidak ada migrasi tambahan setelah SQL 32. Pertahankan konfigurasi yang ada. Periksa nomor bantuan publik `NEXT_PUBLIC_ADMIN_WHATSAPP` dan [pengaturan pendaftaran](TAHAP-23.2.md). Gunakan basis data uji terpisah untuk simulasi.
+Dari 26C, ikuti [panduan pembaruan](UPDATE.md). Tidak ada migrasi tambahan setelah SQL 32. Pertahankan konfigurasi yang ada. Periksa email bantuan publik `NEXT_PUBLIC_SUPPORT_EMAIL` dan [pengaturan pendaftaran](TAHAP-23.2.md). Gunakan basis data uji terpisah untuk simulasi.
 
 ## Pemeriksaan sebelum peluncuran
 

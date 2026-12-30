@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { SupportEmail } from "@/components/SupportEmail";
 import Link from "next/link";
 import { Brand } from "@/components/Subscription";
 import { apiFetch } from "@/lib/api/client";
@@ -117,6 +118,7 @@ export default function Recovery() {
             Minta tautan baru
           </a>
         )}
+        <SupportEmail topic="Pemulihan akun" className="text-accent-violet" />
         <Link className="block py-2 font-semibold text-accent-violet underline" href="/login?owner=1">
           Kembali ke halaman masuk
         </Link>

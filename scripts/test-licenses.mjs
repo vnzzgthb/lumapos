@@ -71,3 +71,32 @@ test("Profil lama tanpa kontak tetap valid, nilai tidak valid ditolak", () => {
   for (const body of [{contactPhone:"abc"}, {contactPhone:12345678}, {planName:"a".repeat(61)},
     {notes:"a".repeat(301)}, {businessLabel:"a".repeat(121)}]) assert.equal(validProfile(body), false);
 });
+
+function contactWith(env) {
+  const contact = {};
+  const source = readFileSync(new URL("../src/lib/platform/memberSupport.ts", import.meta.url), "utf8");
+  new Function("exports", "process", ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText)(contact, { env });
+  return contact.memberWhatsApp;
+}
+
+test("Kontak member mensyaratkan lisensi berlaku dan sesi tanpa pembatasan", () => {
+  const number = "6280000000000";
+  const contact = contactWith({ ADMIN_WHATSAPP: "+" + number });
+  assert.equal(contact(null, false), number);
+  assert.equal(contact(new Date(Date.now() + 86400000), false), number);
+  assert.equal(contact(new Date(0).toISOString(), false), null);
+  assert.equal(contact("invalid", false), null);
+  assert.equal(contact(undefined, false), null);
+  assert.equal(contact(null, true), null);
+  assert.equal(contactWith({ ADMIN_WHATSAPP: number, NEXT_PUBLIC_ENABLE_DEMO_PREVIEW: "true" })(null, false), null);
+});
+
+test("Nomor bantuan lama hanya dipakai jika konfigurasi server baru belum disetel", () => {
+  const legacy = { NEXT_PUBLIC_ADMIN_WHATSAPP: "6280000000000" };
+  assert.equal(contactWith(legacy)(null, false), legacy.NEXT_PUBLIC_ADMIN_WHATSAPP);
+  assert.equal(contactWith({ ...legacy, ADMIN_WHATSAPP: "" })(null, false), null);
+  assert.equal(contactWith({ ADMIN_WHATSAPP: "123?text=test" })(null, false), null);
+  assert.equal(contactWith({})(null, false), null);
+});

@@ -1,3 +1,4 @@
+import { SupportEmail } from "@/components/SupportEmail";
 import Image from "next/image";
 import {
   ArrowDown,
@@ -98,7 +99,6 @@ function Brand() {
 
 export default async function HomePage() {
   const plans = await availablePlans();
-  const support = (process.env.NEXT_PUBLIC_ADMIN_WHATSAPP ?? "").replace(/\D/g, "");
   return (
     <main id="beranda" className={styles.home}>
       <div className={styles.hero}>
@@ -235,7 +235,7 @@ export default async function HomePage() {
         <Brand />
         <a href="/privasi">Kebijakan privasi</a>
         <a href="/ketentuan">Ketentuan layanan</a>
-        {support && <a href={`https://wa.me/${support}`}>Hubungi pengelola</a>}
+        <SupportEmail topic="Informasi produk dan paket" />
       </footer>
     </main>
   );

@@ -367,7 +367,7 @@ export default function Signup() {
                     [
                       ["name", "Nama lengkap", "text", "name"],
                       ["shop", "Nama usaha", "text", "organization"],
-                      ["phone", "Nomor WhatsApp", "tel", "tel"],
+                      ["phone", "Nomor ponsel", "tel", "tel"],
                       ["password", "Kata sandi", "password", "new-password"],
                       ["repeat", "Ulangi kata sandi", "password", "new-password"],
                     ] as const

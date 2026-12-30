@@ -5,6 +5,7 @@ import Decimal from "decimal.js";
 import { storefrontNames, type Plan } from "@/lib/platform/pricing";
 import { formatIDR } from "@/lib/utils";
 import { dateWIB, invoiceNumber } from "@/lib/platform/billing";
+import { SupportEmail } from "@/components/SupportEmail";
 import Image from "next/image";
 
 export function Brand() {
@@ -125,7 +126,6 @@ export function Plans({
 }
 
 export function SignupInfo() {
-  const contact = (process.env.NEXT_PUBLIC_ADMIN_WHATSAPP ?? "").replace(/\D/g, "");
   return (
     <aside className="space-y-6 p-4 lg:sticky lg:top-8 lg:row-start-1 lg:self-start lg:p-8">
       <div className="hidden lg:block">
@@ -167,7 +167,7 @@ export function SignupInfo() {
           ],
           [
             "Privasi data",
-            "LumaPOS memakai nama, email, nomor WhatsApp dan data usaha untuk akun serta dukungan. Penyedia email mengirim kode verifikasi dan pemberitahuan akun. Penyedia pembayaran memproses transaksi QRIS. Hubungi pengelola untuk koreksi data.",
+            "LumaPOS memakai nama, email, nomor ponsel dan data usaha untuk akun serta dukungan. Penyedia email mengirim kode verifikasi dan pemberitahuan akun. Penyedia pembayaran memproses transaksi QRIS. Hubungi pengelola untuk koreksi data.",
           ],
           [
             "Ketentuan langganan",
@@ -182,16 +182,7 @@ export function SignupInfo() {
             <p className="pb-3">{body}</p>
           </details>
         ))}
-        {contact && (
-          <a
-            className="block py-3 font-semibold underline"
-            href={"https://wa.me/" + contact}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Hubungi admin via WhatsApp
-          </a>
-        )}
+        <SupportEmail topic="Bantuan pendaftaran" className="text-accent-violet" />
       </section>
     </aside>
   );

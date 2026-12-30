@@ -11,15 +11,19 @@ import { DAY } from "@/lib/platform/licenses";
 
 const PaymentHistory = dynamic(() => import("@/components/Subscription").then(m => m.PaymentHistory));
 
-type Props = { businessId: string; owner: boolean; overview: boolean; adminWa: string; expiryDays: number | null };
-type Subscription = { expires_at: string | null; invoices: Statement[] };
+type Props = { businessId: string; owner: boolean; overview: boolean; data?: Subscription | null; expiryDays: number | null };
+type Subscription = { adminWa: string | null; expires_at: string | null; invoices: Statement[] };
 
-export function SubscriptionNotice({ businessId, owner, overview, adminWa, expiryDays }: Props) {
-  const { data } = useQuery({
+export function useOwnerSubscription(businessId: string | null | undefined, owner: boolean) {
+  return useQuery({
     queryKey: ["subscription", businessId, owner],
     queryFn: () => apiFetch<Subscription | null>("/api/owner/subscription"),
-    enabled: owner, refetchInterval: 60000, retry: 1,
+    enabled: !!businessId && owner, refetchInterval: 60000, retry: 1, gcTime: 0,
   });
+}
+
+export function SubscriptionNotice({ businessId, owner, overview, data, expiryDays }: Props) {
+  const adminWa = owner && data?.adminWa;
   const bill = data?.invoices.find(i => i.status === "open");
   const [expanded, setExpanded] = useState(false);
   const history = useQuery({

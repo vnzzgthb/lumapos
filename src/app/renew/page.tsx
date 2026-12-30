@@ -1,4 +1,5 @@
 "use client";
+import { SupportEmail } from "@/components/SupportEmail";
 import QrPayment from "@/components/QrPayment";
 import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -28,6 +29,7 @@ type Details = {
   bill: Bill | null;
   mode: string | null;
   restricted: boolean;
+  adminWa?: string | null;
   history: PaidBill[];
 };
 const path = "/api/renew";
@@ -36,7 +38,6 @@ const btn =
 const primary =
   "min-h-12 w-full rounded-control bg-accent-violet px-4 text-sm font-bold text-white disabled:opacity-50";
 const field = "mt-1 block h-12 w-full rounded-control border border-pastel-lavender bg-white px-3 text-base";
-const contact = (process.env.NEXT_PUBLIC_ADMIN_WHATSAPP ?? "").replace(/\D/g, "");
 const post = (body: object) =>
   apiFetch<{ url?: string; state?: string; amount?: number }>(path, {
     method: "POST",
@@ -277,10 +278,12 @@ export default function Renew() {
               {notice}
             </p>
           )}
-          {contact && (
-            <a href={"https://wa.me/" + contact} target="_blank" rel="noreferrer" className={btn}>
-              Hubungi admin
+          {data.adminWa && (active || data.expires === null) && !data.restricted ? (
+            <a href={"https://wa.me/" + data.adminWa} target="_blank" rel="noreferrer" className={btn}>
+              Hubungi pengelola via WhatsApp
             </a>
+          ) : (
+            <SupportEmail topic="Perpanjangan langganan" className="text-accent-violet" />
           )}
           {data.history.length > 0 && (
             <section className="bento-card space-y-3 p-5">

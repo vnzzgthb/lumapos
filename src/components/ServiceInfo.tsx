@@ -1,8 +1,8 @@
+import { hasSupportEmail, SupportEmail } from "@/components/SupportEmail";
 import Link from "next/link";
 import Image from "next/image";
 
 export function ServiceInfo({ title, sections }: { title: string; sections: [string, string][] }) {
-  const contact = (process.env.NEXT_PUBLIC_ADMIN_WHATSAPP ?? "").replace(/\D/g, "");
   return (
     <main className="mx-auto max-w-3xl px-4 py-8">
       <Link prefetch={false} href="/" className="inline-flex items-center gap-2 text-lg font-bold">
@@ -20,10 +20,8 @@ export function ServiceInfo({ title, sections }: { title: string; sections: [str
         <section>
           <h2 className="mb-1 font-bold">Kontak pengelola</h2>
           <p className="text-sm leading-7">
-            {contact ? (
-              <a className="font-bold underline" href={`https://wa.me/${contact}`}>
-                Hubungi pengelola lewat WhatsApp
-              </a>
+            {hasSupportEmail ? (
+              <SupportEmail topic={title} />
             ) : (
               "Hubungi pengelola layanan melalui kanal tempat Anda memperoleh akses LumaPOS."
             )}{" "}

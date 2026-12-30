@@ -1,4 +1,5 @@
 'use client';
+import { SupportEmail } from "@/components/SupportEmail";
 import Image from "next/image";
 
 import { InstallApp } from "@/components/Subscription";
@@ -14,7 +15,6 @@ import {
   AlertTriangle,
   Eye,
   EyeOff,
-  MessageCircle,
 } from "lucide-react";
 import { lumaposApi } from "@/lib/api/client";
 import { useAdminStore } from "@/stores/useAdminStore";
@@ -37,7 +37,6 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const adminWa = (process.env.NEXT_PUBLIC_ADMIN_WHATSAPP ?? "").replace(/\D/g, "");
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -387,19 +386,7 @@ export default function LoginPage() {
           {!demoMode && tab==="owner" && <Link className="inline-flex min-h-11 items-center text-sm font-semibold underline" href="/reset">Lupa kata sandi?</Link>}
           {!demoMode && <Link prefetch={false} href="/" className="block py-2 text-center text-sm font-semibold underline">Lihat paket dan demo kasir</Link>}
           {!demoMode && <Link href="/signup" className="flex min-h-11 items-center justify-center rounded-control bg-pastel-lilac text-sm font-bold text-accent-violet">Daftar usaha baru</Link>}
-          {adminWa && (
-            <a
-              href={`https://wa.me/${adminWa}?text=${encodeURIComponent(
-                "Halo Admin LumaPOS, saya ingin mendaftar akun usaha LumaPOS."
-              )}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-control border border-semantic-up/30 bg-semantic-upBg px-3 text-xs font-bold text-semantic-up transition hover:brightness-95"
-            >
-              <MessageCircle className="h-4 w-4" strokeWidth={1.75} />
-              <span>Hubungi WhatsApp Admin / Pemilik</span>
-            </a>
-          )}
+          <SupportEmail topic="Bantuan masuk akun" className="w-full justify-center rounded-control border border-pastel-lilac bg-white px-3 text-sm text-accent-violet" />
         </div>
 
         {demoMode && (

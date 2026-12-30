@@ -40,7 +40,8 @@ const QUICK_PROMPTS = [
   "Cek shift & selisih kasir",
 ];
 
-export function OwnerAiAssistant({ demoMode, open, setOpen }: {
+export function OwnerAiAssistant({ adminWa, demoMode, open, setOpen }: {
+  adminWa?: string | null;
   demoMode: boolean;
   open: boolean;
   setOpen: (value: boolean) => void;
@@ -62,7 +63,6 @@ export function OwnerAiAssistant({ demoMode, open, setOpen }: {
     },
   ]);
 
-  const adminWa = (process.env.NEXT_PUBLIC_ADMIN_WHATSAPP ?? "").replace(/\D/g, "");
 
   const sendMessage = async (text: string) => {
     const clean = text.trim();

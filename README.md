@@ -6,6 +6,14 @@ Panduan memasang aplikasi kasir dan akuntansi LumaPOS dari [GitHub main](https:/
 
 **Sudah ada transaksi di VPS?** Langsung ke [Update VPS](#update-vps). Langkah instalasi di bawah hanya untuk sistem kosong. Jangan membuat ulang database, volume atau `.env.local` yang sudah digunakan.
 
+## Tahap 31
+
+Atur bantuan di `.env.local` sebelum membangun web.
+
+- `NEXT_PUBLIC_SUPPORT_EMAIL` menampilkan alamat email di beranda, pendaftaran, login, pemulihan akun, privasi dan ketentuan. Tautan membuka aplikasi email dengan subjek sesuai halaman. Kosongkan untuk menyembunyikannya. Jalankan build ulang setiap kali mengubah alamat.
+- `ADMIN_WHATSAPP` adalah nomor bantuan khusus pemilik dengan langganan aktif, termasuk Lifetime. Gunakan format internasional berawalan 62 tanpa spasi. Pengaturan ini dibaca server saat berjalan. Buat ulang container web setelah menggantinya. Pemilik dengan akses khusus perpanjangan hanya melihat email jika tersedia.
+- Saat memperbarui, pindahkan nilai `NEXT_PUBLIC_ADMIN_WHATSAPP` ke `ADMIN_WHATSAPP` lalu hapus kunci lama. Server masih membaca kunci lama bila kunci baru belum ada. Untuk mematikan WhatsApp, isi `ADMIN_WHATSAPP=`. Bangun ulang web untuk mengganti versi lama yang memuat nomor publik. Tidak ada migrasi basis data.
+
 ## Tahap 30
 
 Di layar Kedai Pagi, pilih **Kasir**, **QRIS**, **Stok** atau **Laporan** untuk melihat contoh penggunaan. Pilihan Anda tetap tampil hingga animasi diputar ulang. Tombol **Bayar** membuka latihan kasir. Semua angka dan status pembayaran di pratinjau adalah contoh. Simulasi tidak mengirim transaksi atau mengubah stok toko.
@@ -193,7 +201,7 @@ NEXT_PUBLIC_SITE_URL=http://localhost:3200
 | C dan E | Hapus tiga baris `POSTGRES_USER`, `POSTGRES_DB` dan `POSTGRES_PASSWORD` dari konfigurasi web. Ganti `@lumapos-db:5432` dengan `@127.0.0.1:5432` pada keempat URL. Tambahkan `UPLOAD_DIR=./uploads` atau lokasi absolut yang persisten dan dapat ditulis akun aplikasi. |
 | Semua server publik | Isi `NEXT_PUBLIC_SITE_URL` dengan URL HTTPS sebenarnya, misalnya `https://pos.example.com`. Untuk akses hanya di komputer sendiri, pertahankan `http://localhost:3200`. |
 
-Ganti semua placeholder. Gunakan `AUTH_SECRET` minimal 32 karakter. Di Windows, simpan sebagai teks UTF-8 dengan nama `.env.local` tanpa akhiran `.txt`. Aplikasi membaca [tiga koneksi terbatas](src/lib/db/pool.ts). Jangan menambahkan parameter kueri ke URL saat RLS ketat aktif. Atur nomor kontak publik di `NEXT_PUBLIC_ADMIN_WHATSAPP` jika dipakai. Perubahan `NEXT_PUBLIC_*` memerlukan build ulang. Jangan unggah `.env.local`, keluaran `docker inspect` atau `docker compose config` ke GitHub.
+Ganti semua placeholder. Gunakan `AUTH_SECRET` minimal 32 karakter. Di Windows, simpan sebagai teks UTF-8 dengan nama `.env.local` tanpa akhiran `.txt`. Aplikasi membaca [tiga koneksi terbatas](src/lib/db/pool.ts). Jangan menambahkan parameter kueri ke URL saat RLS ketat aktif. Atur email bantuan publik di `NEXT_PUBLIC_SUPPORT_EMAIL` dan nomor bantuan member di `ADMIN_WHATSAPP` jika dipakai. Perubahan `NEXT_PUBLIC_*` memerlukan build ulang. Jangan unggah `.env.local`, keluaran `docker inspect` atau `docker compose config` ke GitHub.
 
 ## 4. Siapkan database kosong
 

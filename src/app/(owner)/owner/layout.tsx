@@ -1,7 +1,7 @@
 'use client';
 import Image from "next/image";
 
-import { SubscriptionNotice } from "@/components/owner/SubscriptionNotice";
+import { SubscriptionNotice, useOwnerSubscription } from "@/components/owner/SubscriptionNotice";
 import { FilterScope, useActiveOutlets } from "@/components/owner/FilterScope";
 import { useCallback, useEffect, useState } from "react";
 import { BackToTop, useActiveRail } from "@/components/motion/ScrollControls";
@@ -229,7 +229,8 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
   const activeMeta =
     visibleNavItems.find(i => i.href === pathname) ?? OWNER_NAV_ITEMS.find((i) => i.href === pathname) ?? OWNER_NAV_ITEMS[0];
 
-  const adminWa = (process.env.NEXT_PUBLIC_ADMIN_WHATSAPP ?? "").replace(/\D/g, "");
+  const subscription = useOwnerSubscription(me?.businessId, !demoMode && me?.role === "owner");
+  const member = !demoMode && me?.role === "owner" && !subscription.isError ? subscription.data : null;
   const expiryDaysLeft = (() => {
     if (demoMode || !me?.licenseExpiresAt) return null;
     const diff = new Date(me.licenseExpiresAt).getTime() - Date.now();
@@ -689,14 +690,14 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
 
           {!demoMode && me?.businessId && (
             <SubscriptionNotice owner={me.role === "owner"} businessId={me.businessId} overview={pathname === "/owner"}
-              adminWa={adminWa} expiryDays={expiryDaysLeft} />
+              data={member} expiryDays={expiryDaysLeft} />
           )}
 
           <main className="min-w-0 flex-1 px-3.5 pt-3.5 pb-20 sm:px-4 sm:pt-4 md:pb-5"><BeginnerContext.Provider value={beginner}>{children}</BeginnerContext.Provider></main>
         </div>
       </div>
       <BackToTop className="bottom-5 left-5 md:hidden" />
-      {!isWarehouseStaff && <OwnerAiAssistant demoMode={demoMode} open={assistantOpen} setOpen={setAssistantOpen} />}
+      {!isWarehouseStaff && <OwnerAiAssistant adminWa={member?.adminWa} demoMode={demoMode} open={assistantOpen} setOpen={setAssistantOpen} />}
     </div>
   );
 }
