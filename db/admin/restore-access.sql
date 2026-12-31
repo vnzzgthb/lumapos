@@ -36,4 +36,8 @@ END IF; END $monitor$;
 DO $tickets$ BEGIN IF to_regclass('public.platform_tickets') IS NOT NULL THEN
 REVOKE ALL ON public.platform_tickets FROM PUBLIC;
 END IF; END $tickets$;
+DO $subscriber$ BEGIN
+IF to_regclass('public.platform_email_jobs') IS NOT NULL THEN
+REVOKE ALL ON public.platform_promo_preferences,public.platform_campaigns,public.platform_email_jobs FROM PUBLIC;
+END IF; END $subscriber$;
 COMMIT;

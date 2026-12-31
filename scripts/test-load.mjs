@@ -341,12 +341,15 @@ async function restoreStressSnapshot(){
   await restored.connect();
   try{
     // Simulate an overly broad default grant on the restored copy only.
-    await restored.query("GRANT SELECT ON public.platform_tickets TO PUBLIC");
+    const privateTables = ["platform_tickets", "platform_promo_preferences", "platform_campaigns", "platform_email_jobs"];
+    for (const table of privateTables) await restored.query("GRANT SELECT ON public." + table + " TO PUBLIC");
     for(const script of ["restore-access","auth-role","runtime-roles"]){
       await restored.query(readFileSync("db/admin/"+script+".sql","utf8"));
       if(script==="restore-access"){
-        const grants=await restored.query("SELECT has_table_privilege('lumapos_auth','public.platform_tickets','SELECT') AS exposed");
-        assert.equal(grants.rows[0].exposed,false);
+        for (const table of privateTables) {
+          const grants=await restored.query("SELECT has_table_privilege('lumapos_auth',$1::text,'SELECT') AS exposed",["public."+table]);
+          assert.equal(grants.rows[0].exposed,false,table);
+        }
       }
     }
     assert.equal((await restored.query("SELECT 1 FROM active_sessions WHERE NOT is_revoked")).rowCount,0);

@@ -5,6 +5,15 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/linux-ops.yml'
+      - 'db/admin/restore-access.sql'
+      - 'db/init/34-subscriber-email.sql'
+      - 'src/lib/platform/mail.ts'
+      - 'src/lib/platform/worker.ts'
+      - 'src/app/api/superadmin/email/**'
+      - 'src/app/api/owner/email/**'
+      - 'src/app/api/unsubscribe/**'
+      - 'scripts/test-subscriber.mjs'
+      - 'scripts/test-load.mjs'
 permissions:
   contents: read
 jobs:
