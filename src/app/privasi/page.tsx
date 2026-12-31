@@ -16,6 +16,10 @@ export default function Privacy() {
           "Produk, stok, transaksi, informasi pegawai dan data pelanggan yang Anda masukkan digunakan untuk kegiatan kasir dan pelaporan. Pemilik mengatur akses staf. Masukkan hanya informasi yang dibutuhkan untuk kegiatan usaha.",
         ],
         [
+          "Bantuan dan referral",
+          "Pengelola dapat membaca tiket dan balasan untuk menangani kendala. Jangan cantumkan PIN, kata sandi, OTP atau data pelanggan. Jika Anda memakai kode referral, pemilik kode hanya melihat jumlah pendaftaran yang lunas, tanpa identitas Anda.",
+        ],
+        [
           "Penyimpanan di perangkat",
           "Cookie menjaga sesi masuk. Browser menyimpan preferensi dan dapat menyimpan keranjang serta nota tertunda. Pada perangkat bersama, selesaikan sinkronisasi dan keluar sebelum menyerahkan perangkat.",
         ],

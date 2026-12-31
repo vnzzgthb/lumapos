@@ -56,6 +56,10 @@ export default function Signup() {
   const requested = v?.pending;
   const [days, setDays] = useState<number | null>(null);
   const [code, setCode] = useState("");
+  useEffect(() => {
+    const ref = new URLSearchParams(window.location.search).get("ref")?.toUpperCase();
+    if (ref && /^[A-Z0-9_-]{3,24}$/.test(ref)) setCode(ref);
+  }, []);
   const [promo, setPromo] = useState<{ key: string; amount: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -391,7 +395,7 @@ export default function Signup() {
                     <Plans plans={plans} days={duration} onChange={selectDays} />
                     <div className="flex gap-2 items-end">
                       <label className="min-w-0 flex-1 font-semibold">
-                        Voucher (opsional)
+                        Voucher atau referral (opsional)
                         <input
                           className={input}
                           maxLength={24}
@@ -420,7 +424,7 @@ export default function Signup() {
                       <p>
                         {promo?.key === key
                           ? "Voucher berlaku. Diskon terbesar digunakan."
-                          : "Terapkan atau hapus kode voucher."}
+                          : "Pilih Terapkan untuk memeriksa diskon atau hapus kode."}
                       </p>
                     )}
                   </div>

@@ -37,6 +37,21 @@ export async function GET(request: Request) {
         coalesce(sum(amount) FILTER (WHERE this_month AND closed_by='midtrans:sandbox'),0) AS month_simulated,
         count(DISTINCT license_id) FILTER (WHERE this_month AND closed_by<>'midtrans:sandbox')::int AS month_payers
         FROM bills`);
+      const customers = await platformQuery(`WITH payers AS (
+        SELECT license_id,min(closed_at) AS first_paid,max(closed_at) AS last_paid
+        FROM public.platform_invoices WHERE status='paid' AND closed_by<>'midtrans:sandbox'
+        AND closed_at<=now() GROUP BY license_id
+      ), period AS (SELECT date_trunc('month',now() AT TIME ZONE 'Asia/Jakarta')
+        AT TIME ZONE 'Asia/Jakarta' AS start_at)
+      SELECT count(*) FILTER (WHERE first_paid>=start_at)::int AS acquired,
+        count(*) FILTER (WHERE first_paid<start_at AND last_paid>=start_at)::int AS returning,
+        (SELECT count(*)::int FROM public.platform_owner_whitelist WHERE deleted_at IS NULL
+          AND status='active' AND expires_at>now() AND expires_at<=now()+interval '7 days') AS expiring
+      FROM payers CROSS JOIN period`);
+      const referrals = await platformQuery(`SELECT pricing_snapshot->>'code' AS code,
+        pricing_snapshot->>'referrer' AS referrer,count(DISTINCT license_id)::int AS paid
+        FROM public.platform_invoices WHERE status='paid' AND closed_by='midtrans:production'
+        AND pricing_snapshot->>'referrer' IS NOT NULL GROUP BY 1,2 ORDER BY paid DESC,1,2`);
       const runs = await platformQuery("SELECT * FROM public.platform_billing_runs");
       const pricing = await platformQuery(
         "SELECT settings, revision,signup_open FROM public.platform_pricing",
@@ -64,6 +79,8 @@ export async function GET(request: Request) {
        coalesce(sum(amount) FILTER (WHERE closed_by='midtrans:sandbox'),0) AS sandbox
        FROM public.platform_invoices WHERE status='paid' GROUP BY 1 ORDER BY 1 DESC LIMIT 12`);
       return ok({
+        customers: customers.rows[0],
+        referrals: referrals.rows,
         ready: registrationReady(),
         signups: signups.rows,
         callbacks: callbacks.rows,
@@ -125,13 +142,24 @@ export async function POST(request: Request) {
       const rates = body.settings as Rates;
       if (!validRates(rates) || !Number.isInteger(body.revision))
         return fail("Periksa harga, batas hari, diskon berurutan dan kode voucher.");
-      const changed = await platformQuery(
-        `UPDATE public.platform_pricing SET settings=$1,revision=revision+1,changed_by=$2,changed_at=now(),
-        signup_open=signup_open AND ($1::jsonb->>'daily')::int>0
-        WHERE revision=$3`,
-        [JSON.stringify(rates), actor, body.revision],
-      );
-      return changed.rowCount ? ok({ saved: true }) : stale();
+      const refs = [...new Set(rates.vouchers.flatMap(v => v.referrer === undefined ? [] : [v.referrer]))];
+      if (!refs.every(id => isUuid(id) && id === id.toLowerCase())) return fail("Rujukan tidak valid.");
+      return await withPlatformTransaction(auth.session.userId, async client => {
+        if (refs.length) {
+          const eligible = await client.query(
+            `SELECT id FROM public.platform_owner_whitelist WHERE id=ANY($1::uuid[])
+             AND status='active' AND deleted_at IS NULL AND user_id IS NOT NULL
+             AND (expires_at IS NULL OR expires_at>now()) FOR SHARE`, [refs]);
+          if (eligible.rowCount !== refs.length) return fail("Pilih pemilik aktif untuk setiap referral.");
+        }
+        const changed = await client.query(
+          `UPDATE public.platform_pricing SET settings=$1,revision=revision+1,changed_by=$2,changed_at=now(),
+          signup_open=signup_open AND ($1::jsonb->>'daily')::int>0
+          WHERE revision=$3`,
+          [JSON.stringify(rates), actor, body.revision],
+        );
+        return changed.rowCount ? ok({ saved: true }) : stale();
+      });
     }
     if (action === "sync" && isUuid(body.snapId)) {
       return ok({ state: await syncSnap(body.snapId) });

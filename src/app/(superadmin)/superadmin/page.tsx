@@ -1,5 +1,6 @@
 'use client';
 import { SecurityMonitor, useAdminConfirmation } from "@/components/AdminSecurity";
+import SupportDesk from "@/components/SupportDesk";
 import AccountSecurity from "@/components/AccountSecurity";
 import Image from "next/image";
 
@@ -60,6 +61,7 @@ export default function SuperAdminPage() {
   const [deleteTarget, setDeleteTarget] = useState<PlatformTenantRow | null>(null);
   const [confirmation, setConfirmation] = useState("");
 
+  const [desk,setDesk] = useState(false);
   const [billing, setBilling] = useState<PlatformTenantRow | null>(null);
   const [selected, setSelected] = useState<PlatformTenantRow | null>(null);
   const [search, setSearch] = useState("");
@@ -307,6 +309,12 @@ export default function SuperAdminPage() {
             </button>
           ))}
         </div>
+        {tenantsQuery.data && <section className="bento-card p-4">
+          <button type="button" aria-expanded={desk} className="min-h-11 w-full text-left text-sm font-bold" onClick={()=>setDesk(!desk)}>
+            {desk ? "Tutup daftar tiket" : "Buka tiket bantuan member"}
+          </button>
+          {desk && <SupportDesk admin scope="superadmin"/>}
+        </section>}
         <BillingSummary tenants={tenants} onOpen={setBilling} />
         {/* Kartu Kredensial Sekali Salin */}
         {issuedCred && (

@@ -176,6 +176,25 @@ export async function GET(request: Request) {
         [session.businessId, outletId, session.userId]
       ) : null;
 
+      const health = await client.query(
+        `WITH period AS (
+           SELECT $3::date::timestamp AT TIME ZONE 'Asia/Jakarta' AS beginning,
+                  ($4::date+1)::timestamp AT TIME ZONE 'Asia/Jakarta' AS ending
+         )
+         SELECT (SELECT count(*)::int FROM public.cashier_shifts s, period
+            WHERE s.business_id=$1 AND ($2::uuid IS NULL OR s.outlet_id=$2)
+              AND s.closed_at>=beginning AND s.closed_at<ending AND s.status='closed'
+              AND s.cash_variance<>0 AND (s.variance_resolution->>'action'='review'
+                OR (s.variance_resolution IS NULL AND NOT coalesce(s.variance_waived,false)))) AS discrepancies,
+           coalesce(sum(n),0)::int AS reversals,
+           count(*) FILTER (WHERE n>1)::int AS repeated
+         FROM (SELECT count(*) AS n FROM public.orders o, period
+            WHERE o.business_id=$1 AND ($2::uuid IS NULL OR o.outlet_id=$2)
+              AND o.created_at>=beginning AND o.created_at<ending
+              AND o.status IN ('voided','refunded_partial','refunded_full')
+            GROUP BY o.shift_id) AS per_shift`,
+        [session.businessId, outletId, startDate, endDate]
+      );
       const overview = (ovRes.rows[0]?.overview ?? {}) as Record<string, unknown>;
       const kdsOrders = kdsRes.rows;
       const serviceJobs = jobsRes.rows;
@@ -186,6 +205,7 @@ export async function GET(request: Request) {
 
       return {
         ...overview,
+        health: health.rows[0],
         setup: setup?.rows[0] ?? null,
         abc_products: abcProductsRes.rows,
         active_shifts: activeShiftsRes.rows,

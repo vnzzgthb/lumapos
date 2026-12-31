@@ -104,6 +104,7 @@ async function handle(body: Record<string, unknown>) {
     if (body.action === "quote" || body.action === "create") {
       const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
       const promo = vouchers.find((v) => v.code === code);
+      if (promo?.referrer) return fail("Kode referral hanya untuk pendaftaran baru.");
       if (code && !promo) return fail("Kode voucher tidak berlaku.");
       const quote = price(rates, Number.isInteger(body.days) ? Number(body.days) : 0, promo?.percent);
       if (!quote) return fail("Paket ini tidak tersedia.");

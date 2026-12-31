@@ -13,7 +13,7 @@ export type Rates = {
   monthly: number;
   quarterly: number;
   annual: number;
-  vouchers: { code: string; percent: number }[];
+  vouchers: { code: string; percent: number; referrer?: string }[];
 };
 export function validMoney(n: unknown): n is number {
   return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 2000000;

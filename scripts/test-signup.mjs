@@ -22,20 +22,32 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   await request(path, "", challenge, null, 403);
   await request("/api/superadmin/billing", owner, { action: "registration", enabled: true }, null, 403);
   const current = (await summary()).pricing;
+  const support = () => request("/api/owner/support",owner);
+  const referrer = (await db.query("SELECT id FROM platform_owner_whitelist WHERE email='owner0@owner.lumapos.local'")).rows[0].id;
+  const promo = { code:"HEMAT",percent:20,referrer };
+  await save({ action:"pricing",revision:current.revision,
+    settings:{...current.settings,vouchers:[{...promo,referrer:randomUUID()}]} },400);
   await save({
     action: "pricing",
     revision: current.revision,
     settings: {
       ...current.settings,
+      vouchers:[promo],
       packages: { 7: 14000, 15: 28000, 30: 50000, 60: 95000, 90: 135000, 365: 480000 },
     },
   });
   // Simulate an installation upgraded with the legacy free-duration option enabled.
   await db.query(`UPDATE platform_pricing SET settings=settings || '{"custom":true}'::jsonb`);
   await toggle(true);
+  assert.deepEqual((await support()).codes,[{code:"HEMAT",percent:20}]);
+  const renewalView = await request("/api/renew",owner);
+  await request("/api/renew",owner,{action:"quote",code:"HEMAT",days:30,version:renewalView.version,
+    previous:renewalView.bill?.id ?? null},null,400);
   const publicHtml = await landing();
+  assert(!publicHtml.includes(referrer));
   assert.match(publicHtml, /signup\?paket=365/);
   const info = await request(path);
+  assert(!JSON.stringify(info).includes(referrer));
   assert(info.open && !JSON.stringify(info).includes("HEMAT"));
   const resp = await fetch(base + path, {
     method: "POST",
@@ -76,6 +88,7 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.deepEqual(quote, { days: 15, amount: 22400 });
   const form = {
     ...plan,
+    referrer: randomUUID(),
     action: "create",
     amount: quote.amount,
     name: "Pemilik Uji",
@@ -129,6 +142,13 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.equal((await view()).order.receipt.sandbox, true);
   const report = await summary();
   assert.equal(report.signups.length, 0);
+  assert.equal(report.customers.acquired,1);
+  assert.equal(report.customers.returning,0);
+  assert.deepEqual(report.referrals,[]);
+  assert.equal((await support()).paid,0);
+  assert.deepEqual((await support()).codes,[]);
+  const snapshots = await db.query("SELECT pricing_snapshot FROM platform_invoices WHERE issued_by=$1",[email]);
+  assert.equal(snapshots.rows[0].pricing_snapshot.referrer,referrer);
   assert.equal(report.callbacks.find((c) => "LP-" + c.id === second.order).notifications, 6);
   const account = (await request("/api/superadmin/tenants", admin)).tenants.find((t) => t.email === email);
   assert(account.business_id && account.store_code && !account.must_change_password);
@@ -165,11 +185,20 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
     await toggle(true);
     status("pending");
     execFileSync("python3", ["scripts/test-signup-ui.py"], {
-      input: JSON.stringify({ base, mail: cfg.TEST_MAIL_FILE, status: cfg.TEST_STATUS_FILE, login, admin }),
+      input: JSON.stringify({ base, mail: cfg.TEST_MAIL_FILE, status: cfg.TEST_STATUS_FILE, login, admin, owner, referrer }),
       stdio: ["pipe", "inherit", "inherit"],
       timeout: 55000,
     });
   }
+  // Disposable data only. Exercise the production filter without any provider requests.
+  await db.query(`INSERT INTO platform_invoices(license_id,amount,days,due_at,issued_by,status,closed_at,closed_by,
+    payment_ref,renewed_until,pricing_snapshot)
+    VALUES($1,22400,15,now(),'fixture','paid',now(),'midtrans:production','FIXTURE-33',now(),$2)`,
+    [account.id,snapshots.rows[0].pricing_snapshot]);
+  assert.equal((await support()).paid,1);
+  assert.deepEqual((await summary()).referrals,[{referrer,code:"HEMAT",paid:1}]);
+  assert.equal((await request("/api/owner/support",login)).paid,0);
+  console.log("OK Referral terikat pemilik, pendaftaran saja, simulasi dikecualikan dan atribusi privat");
 }
 async function testMail(cfg, db, license) {
   const mail = {};

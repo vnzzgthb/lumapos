@@ -42,6 +42,7 @@ MIGRATIONS = (
     ("30-account-security.sql", "c958449e78da2f0ddad5a5e799174730feccf156609522660cd19f3da30b6083"),
     ("31-security-events.sql", "e6b6481aac65ef1f2ef914296c6e81d1f229de13e28571e5c6a3925abc650e16"),
     ("32-checkout-reliability.sql", "b8eb906aaf8618b095e7e6a8d0535c0c6c496c6aeee4e5b5d458dc3afafd7979"),
+    ("33-member-care.sql", "11d868722e6e4ac136ac791a77be07dbbf86fe36c8a0c902d6377c81a0c7b586"),
 )
 LOCAL = 'http://127.0.0.1:3200'
 
@@ -121,7 +122,7 @@ def check_config(info, image):
     if 'docker-compose.traefik.yml' in files:
         labels = svc['labels']
         need(labels.get('traefik.docker.network') in web['NetworkSettings']['Networks'] and
-             all(labels.get('traefik.http.routers.' + name + '.rule') == 'Host(`lumapos.digitune.my.id`)'
+             all(labels.get('traefik.http.routers.' + name + '.rule') == f'Host(`{urlsplit(SITE).hostname}`)'
                  for name in ('lumapos','lumapos-tls')), 'Routing Traefik berbeda.')
     for service, dest, old in ((WEB,'/app/uploads',web),(DB,'/var/lib/postgresql/data',db)):
         names = [v['source'] for v in cfg['services'][service]['volumes']

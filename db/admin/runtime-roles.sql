@@ -85,6 +85,12 @@ BEGIN
    GRANT EXECUTE ON FUNCTION public.post_stock_receipt(uuid,bigint,text,boolean) TO lumapos_app;
    GRANT SELECT ON public.inventory_valued TO lumapos_app;
  END IF;
+ IF to_regclass('public.platform_tickets') IS NOT NULL THEN
+   DROP POLICY IF EXISTS ticket_scope ON public.platform_tickets;
+   CREATE POLICY ticket_scope ON public.platform_tickets TO lumapos_platform
+     USING (current_setting('app.ticket_scope',true) IN ('admin',license_id::text));
+   GRANT SELECT,INSERT,UPDATE(state,version,messages,updated_at) ON public.platform_tickets TO lumapos_platform;
+ END IF;
  IF to_regclass('public.platform_signups') IS NOT NULL AND EXISTS(SELECT FROM pg_roles WHERE rolname='lumapos_platform') THEN
    DROP POLICY IF EXISTS signup_admin ON public.platform_signups;
    CREATE POLICY signup_admin ON public.platform_signups TO lumapos_platform USING(true) WITH CHECK(true);

@@ -5,6 +5,8 @@ import {execFileSync} from "node:child_process";
 export async function testBilling({base,db,cfg,request,branches,clerks}) {
   const admin=await request("/api/auth/login","",{identifier:"superadmin",secret:cfg.PLATFORM_ADMIN_PASSWORD,loginKind:"owner"});
   const owner=branches[0].owner.cookie, other=branches[2].owner.cookie;
+  const { testSupport } = await import("./test-support.mjs");
+  await testSupport({db, request, owner, other, admin, clerk:clerks[0].cookie});
   const api="/api/superadmin/billing", mine="/api/owner/subscription";
   const get=(id)=>request(id ? api+"?id="+id : api,admin);
   const post=(body,expected)=>request(api,admin,body,null,expected);
@@ -87,6 +89,7 @@ export async function testBilling({base,db,cfg,request,branches,clerks}) {
   assert.equal((await get(b)).billing_enabled,false);
   console.log("OK Verifikasi nominal, sekali perpanjangan, referensi unik, pembatalan dan jeda");
   await db.query("UPDATE platform_owner_whitelist SET expires_at=now()-interval '5 days' WHERE id=$1",[b]);
+  await request("/api/owner/support",other,null,null,403);
   assert.equal((await run()).created,0);
   await post(await config(b));
   assert.equal((await run()).created,1);

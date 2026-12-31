@@ -15,6 +15,8 @@ const primary =
 const input =
   "mt-1 h-11 w-full rounded-control border border-pastel-lavender bg-white px-3 text-sm tabular-nums";
 type Summary = {
+  customers: { acquired: number; returning: number; expiring: number };
+  referrals: { referrer: string; code: string; paid: number }[];
   ready: boolean;
   signups: {
     email: string;
@@ -132,6 +134,27 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
                 <strong className="block break-words text-base tabular-nums">{value}</strong>
               </div>
             ))}
+          </div>
+          <div className="space-y-2 border-t border-pastel-lilac pt-3 tabular-nums">
+            <h3 className="text-sm font-bold">Pelanggan LumaPOS · bulan ini (WIB)</h3>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {[
+                ["Pertama membayar", data.customers.acquired],
+                ["Kembali membayar", data.customers.returning],
+                ["Berakhir dalam 7 hari", data.customers.expiring],
+                ["Referral lunas · total", data.referrals.reduce((n,r) => n+r.paid,0)],
+              ].map(([label,value]) => <div key={label}>
+                <span className="text-ink-secondary">{label}</span>
+                <strong className="block text-base">{value}</strong>
+              </div>)}
+            </div>
+            <p>Setiap lisensi dihitung sekali per bulan. Pelanggan kembali sudah membayar sebelum bulan ini. Pembayaran simulasi dikecualikan.</p>
+            {!!data.referrals.length && <details>
+              <summary className="cursor-pointer py-2 font-semibold">Hasil referral sejak awal</summary>
+              {data.referrals.map(r => <p className="break-words py-1" key={r.referrer+r.code}>
+                {r.code} · {byId.get(r.referrer)?.username ?? "Akun lama"} · {r.paid} pendaftaran lunas
+              </p>)}
+            </details>}
           </div>
           <div className="space-y-2 rounded-2xl bg-pastel-lilac/50 p-4 tabular-nums">
             <h3 className="text-sm font-bold">Kesehatan layanan</h3>
@@ -337,7 +360,8 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
                   .filter(Boolean)
                   .map((line) => {
                     const [code, ...rest] = line.trim().toUpperCase().split(/\s+/);
-                    return { code, percent: Number(rest.join(" ")) };
+                    const referrer = f.get("ref-" + code);
+                    return { code, percent: Number(rest.join(" ")), referrer: referrer || undefined };
                   });
                 run.mutate({
                   action: "pricing",
@@ -439,8 +463,24 @@ export function BillingSummary({ tenants, onOpen }: { tenants: Tenant[]; onOpen:
                     .join("\n")}
                 />
               </label>
+              <fieldset className="space-y-2 rounded-xl bg-pastel-lilac/40 p-3">
+                <legend className="font-bold">Referral member</legend>
+                <p>Simpan voucher baru dahulu. Pilih pemilik aktif untuk mengubahnya menjadi kode khusus pendaftaran. Simpan kembali agar tautan tersedia di Pusat bantuan pemilik saat pendaftaran dibuka.</p>
+                {data.pricing.settings.vouchers.map(v => (
+                  <label key={v.code} className="block break-words">{v.code} · {v.percent}%
+                    <select className={input} name={"ref-" + v.code} defaultValue={v.referrer ?? ""}>
+                      <option value="">Voucher biasa</option>
+                      {v.referrer && !byId.has(v.referrer) && <option value={v.referrer}>Akun lama · pilih ulang</option>}
+                      {tenants.map(t => <option key={t.id} value={t.id}
+                        disabled={t.id !== v.referrer && (t.status !== "active" || (!!t.expires_at && Date.parse(t.expires_at)<=Date.now()))}>
+                        {t.username}
+                      </option>)}
+                    </select>
+                  </label>
+                ))}
+              </fieldset>
               <p>
-                Harga 0 menonaktifkan tarif umum. Voucher berlaku berulang sampai dihapus. Diskon terbesar
+                Harga 0 menonaktifkan tarif umum. Voucher biasa berlaku berulang sampai dihapus. Hapus kode untuk menghentikan promosi. Diskon terbesar
                 dipakai. Tagihan terbit tetap memakai harga lama.
               </p>
               <button disabled={run.isPending} className={primary}>

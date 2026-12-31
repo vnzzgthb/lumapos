@@ -46,6 +46,7 @@ const DONUT_SWATCHES = ["#7C5CBF", "#C8A8E9", "#C3C7F4", "#E3AADD", "#F6BCBA"];
 const WATCHLIST_SWATCHES = ["#C8A8E9", "#E3AADD", "#C3C7F4", "#F6BCBA", "#F2DDDC"];
 
 interface RawOverviewResponse {
+  health?: { discrepancies: number; reversals: number; repeated: number };
   setup?: SetupStatus | null;
   kpis?: {
     total_balance?: number | string;
@@ -368,9 +369,41 @@ export default function OwnerOverviewPage() {
         <button type="button" className="ml-2 min-h-10 font-bold underline" onClick={() => void overviewQuery.refetch()}>Coba lagi</button>
       </div>
     );
+  const indicators = !demoMode && overviewQuery.data?.health;
+  const low = data.low_stock[0];
+  const sales = data.kpis.net_sales_delta;
+  const health = indicators && (
+    <section className="bento-card space-y-3 p-4 text-ink-primary" aria-labelledby="health-title">
+      <h2 className="flex items-center gap-2 text-sm font-bold" id="health-title">
+        <Activity size={18} strokeWidth={1.75} /> Kesehatan bisnis
+      </h2>
+      <div className="grid gap-2 text-xs tabular-nums sm:grid-cols-2 xl:grid-cols-4" aria-live="polite">
+        {[
+          { href: "/owner/reports", flag: sales < 0,
+            label: sales ? `Penjualan ${sales < 0 ? "turun" : "naik"} ${Math.abs(sales).toLocaleString("id-ID")}%` : "Penjualan bersih",
+            advice: sales < 0 ? "Bandingkan produk terlaris dan diskon dengan periode sebelumnya."
+              : sales > 0 ? "Cek margin dan ketersediaan produk terlaris dibanding periode sebelumnya."
+              : data.kpis.net_sales > 0 ? "Lihat kontribusi tiap produk di laporan penjualan." : "Cek periode, cabang dan nota yang selesai." },
+          { href: "/owner/inventory", flag: !!low, label: low ? "Stok menipis" : "Stok saat ini",
+            advice: low ? `${low.name} · ${low.sub}. Cek pesanan masuk sebelum restok.` : "Belum ada stok tercatat di batas pemesanan ulang." },
+          { href: "/owner/staff", flag: indicators.discrepancies>0, label: `${indicators.discrepancies} shift berselisih`,
+            advice: indicators.discrepancies ? "Cocokkan hitungan laci dengan riwayat shift sebelum menyelesaikan selisih." : "Tidak ada selisih shift yang masih perlu ditinjau." },
+          { href: "/owner/reports", flag: indicators.repeated>0, label: `${indicators.reversals} nota batal atau retur`,
+            advice: indicators.repeated ? `${indicators.repeated} shift dengan lebih dari satu kejadian. Tinjau alasan di Laporan Audit & Anti-Fraud.`
+              : indicators.reversals ? "Periksa alasan dan bukti pengembalian di Laporan Audit & Anti-Fraud." : "Tidak ada pembatalan atau retur pada nota periode ini." },
+        ].map(item => <Link key={item.label} href={item.href} prefetch={false}
+          className={`min-w-0 rounded-xl p-3 leading-relaxed transition-colors hover:bg-pastel-lavender/40 ${item.flag ? "bg-pastel-peach/30" : "bg-pastel-periwinkle/20"}`}>
+          <strong className="flex items-center justify-between gap-2">{item.label}<ArrowUpRight size={15} strokeWidth={1.75}/></strong>
+          <span className="mt-1 block break-words">{item.advice}</span>
+        </Link>)}
+      </div>
+      <p className="text-xs text-ink-secondary">Mengikuti filter cabang dan periode WIB. Stok memakai saldo terbaru.</p>
+    </section>
+  );
   if (beginner) {
     return <div className="flex flex-col gap-4 text-ink-primary">
       {guide}
+      {health}
       <div className="grid gap-3 sm:grid-cols-3">
         {[
           { label: "Penjualan bersih", value: data.kpis.net_sales, hint: "Penjualan setelah diskon dan retur" },
@@ -420,6 +453,7 @@ export default function OwnerOverviewPage() {
     >
       {/* Panduan Mulai Cepat untuk UMKM baru yang belum memiliki transaksi */}
       {guide}
+      {health}
 
       {/* ROW 1: 5 KPI Summary Cards */}
       <div className="owner-metrics grid min-w-0 grid-cols-1 gap-3 min-[440px]:grid-cols-2 lg:grid-cols-6 xl:grid-cols-5">

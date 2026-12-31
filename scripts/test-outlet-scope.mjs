@@ -69,6 +69,11 @@ const b = await business(owner), b2 = await business(other);
 const a = await outlet(b,"A"), z = await outlet(b,"B"), x = await outlet(b2,"X");
 const clerk = await bind(b,a,"cashier"), manager = await bind(b,z,"outlet_manager");
 const warehouse = await bind(b,z,"warehouse_staff"), finance = await bind(b,null,"co_owner_finance");
+const sampleShift = await id(`INSERT INTO cashier_shifts(business_id,outlet_id,cashier_id,status,cash_variance,closed_at)
+  VALUES($1,$2,$3,'closed',500,'2020-01-01 00:00:00+07')`,[b,a,owner]);
+await dbQuery(`INSERT INTO orders(business_id,outlet_id,cashier_id,shift_id,idempotency_key,invoice_number,status,created_at)
+  SELECT $1,$2,$3,$4,gen_random_uuid(),'UJI-'||i,'voided','2020-01-01 00:00:00+07'::timestamptz + i*interval '1 day'
+  FROM generate_series(0,2) i`,[b,a,owner,sampleShift]);
 const draw = await account(b,a), drawB = await account(b,z);
 await account(b,null);
 const drawerX = await account(b2,x);
@@ -268,15 +273,20 @@ try {
     pgErrorResponse: err => { throw err; },
   };
   const overview = loadTs("../app/api/owner/overview/route",resolve);
-  const progress = async (outletId) => {
+  const dashboard = async (outletId) => {
     const url = new URL("http://localhost/api/owner/overview");
     url.searchParams.set("startDate","2020-01-01");
     url.searchParams.set("endDate","2020-01-02");
     if (outletId) url.searchParams.set("outletId",outletId);
     const response = await overview.GET(new Request(url));
     assert.equal(response.status,200);
-    return (await response.json()).data.setup;
+    return (await response.json()).data;
   };
+  const progress = async outletId => (await dashboard(outletId)).setup;
+  assert.deepEqual((await dashboard(a)).health,{discrepancies:1,reversals:2,repeated:1});
+  assert.deepEqual((await dashboard(z)).health,{discrepancies:0,reversals:0,repeated:0});
+  await query(owner,"SELECT resolve_shift_variance($1,$2,'keep','Bukti uji',500)",[b,sampleShift]);
+  assert.equal((await dashboard(a)).health.discrepancies,0);
   assert.equal(await progress(),null, "jangan gabungkan progres beberapa cabang");
   const branchA = await progress(a);
   assert.equal(branchA.cashier,true);
@@ -288,7 +298,7 @@ try {
   const originalSession = { ...admin };
   Object.assign(admin,{businessId:b2,userId:other,outletId:emptyBranch});
   assert.deepEqual(await progress(emptyBranch),{
-    name:"BARU",outlet_id:emptyBranch,payment:false,product:false,stock:false,cashier:false,shift:false,sale:false,
+    name:"BARU",enabled_modes:["retail"],outlet_id:emptyBranch,payment:false,product:false,stock:false,cashier:false,shift:false,sale:false,
   });
   await query(other,"INSERT INTO financial_accounts(business_id,outlet_id,name,account_type,coa_code) VALUES ($1,$2,'Laci','cash_drawer','1101')",[b2,emptyBranch]);
   const [{id:itemId}] = await query(other,`INSERT INTO products(business_id,sku,name,sell_price,track_inventory,outlet_overrides)

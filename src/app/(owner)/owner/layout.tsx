@@ -404,7 +404,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                   ))}
                 </div>
                 <p id="mode-help" className="sr-only">Pemula menampilkan menu utama. Lanjutan menampilkan semua menu. Data usaha dan pilihan cabang tetap sama.</p>
-                <HelpCenter />
+                <HelpCenter scope={member ? modeKey : undefined} />
               </div>
             )}
 

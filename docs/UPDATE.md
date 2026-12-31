@@ -1,6 +1,10 @@
 # Memperbarui LumaPOS dari GitHub
 
-Untuk VPS `lumapos.digitune.my.id` dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
+Untuk VPS yang sesuai dengan konstanta `SITE` di `scripts/lumapos_10b.py`, dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
+
+## Tahap 33
+
+[Dasbor, tiket dan referral](TAHAP-33.md) memerlukan [SQL 33](../db/init/33-member-care.sql). Jalankan pembaruan saat transaksi berhenti agar pembuatan indeks tidak mengganggu penjualan. Tidak ada variabel wajib baru. Setelah build, uji tiket dengan akun pemilik dan Superadmin. Referral tetap nonaktif sampai voucher dikaitkan dengan pemilik.
 
 ## Tahap 26A
 

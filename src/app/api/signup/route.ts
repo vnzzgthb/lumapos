@@ -179,6 +179,10 @@ async function handle(request: Request, body: Record<string, unknown>) {
   const code = clean(body.code).toUpperCase();
   const promo = vouchers.find((v) => v.code === code);
   if (code && !promo) return fail("Voucher tidak berlaku.");
+  const eligible = `SELECT 1 FROM public.platform_owner_whitelist WHERE id=$1 AND lower(email)<>lower($2)
+    AND status='active' AND deleted_at IS NULL AND user_id IS NOT NULL AND (expires_at IS NULL OR expires_at>now())`;
+  if (promo?.referrer && !(await platformQuery(eligible,[promo.referrer,email])).rowCount)
+    return fail("Kode referral sudah tidak berlaku.");
   const quote = price(rates, Number.isInteger(body.days) ? Number(body.days) : 0, promo?.percent);
   if (!quote || body.revision !== p.revision)
     return fail("Paket tidak tersedia atau harga berubah. Muat ulang halaman.", 409);
@@ -206,6 +210,7 @@ async function handle(request: Request, body: Record<string, unknown>) {
           [p.revision],
         )
       ).rowCount ||
+      (promo?.referrer && !(await client.query(eligible+" FOR SHARE",[promo.referrer,email])).rowCount) ||
       (await client.query(existing, [email])).rowCount ||
       (await client.query("SELECT 1 FROM public.platform_signups WHERE email=$1 AND active", [email]))
         .rowCount
@@ -222,7 +227,7 @@ async function handle(request: Request, body: Record<string, unknown>) {
         shop,
         phone,
         password,
-        JSON.stringify({ ...quote, code, revision: p.revision }),
+        JSON.stringify({ ...quote, code, referrer: promo?.referrer, revision: p.revision }),
         quote.amount,
       ],
     );
