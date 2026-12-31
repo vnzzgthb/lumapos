@@ -17,7 +17,7 @@ type View = (typeof views)[number]["name"];
 
 const products = ["Kopi susu", "Cappuccino", "Croissant", "Matcha", "Cheesecake", "Cookies"];
 const stock = [
-  ["Biji kopi", "4 kg", "Tersedia"],
+  ["Croissant", "12 → 11", "Terjual 1"],
   ["Susu segar", "8 L", "Tersedia"],
   ["Gula aren", "2 L", "Stok menipis"],
 ];
@@ -27,6 +27,13 @@ const order = [
 ] as const;
 
 const total = order.reduce((sum, [, price]) => sum.plus(price), new Decimal(0)).toNumber();
+const revenue = new Decimal(1218000).plus(total).toNumber();
+const captions: Record<View, string> = {
+  Kasir: "2 produk masuk pesanan",
+  QRIS: "Pembayaran dikonfirmasi",
+  Stok: "Stok croissant berkurang 1",
+  Laporan: "Omzet naik " + formatIDR(total),
+};
 
 // This preview and its example receipt never connect to the store or payment APIs.
 function Receipt({ paid }: { paid: boolean }) {
@@ -66,6 +73,7 @@ function Screen({ view }: { view: View }) {
           <div className={styles.products}>
             {products.map((name, index) => (
               <div key={name}>
+                {(index === 0 || index === 2) && <Check className={styles.picked} strokeWidth={1.75} />}
                 <span
                   style={{ backgroundPosition: (index % 3) * 50 + "% " + Math.floor(index / 3) * 100 + "%" }}
                 />
@@ -91,7 +99,7 @@ function Screen({ view }: { view: View }) {
     case "Stok":
       return (
         <div className={styles.inventory}>
-          <strong>Stok bahan baku</strong>
+          <strong>Stok setelah penjualan</strong>
           {stock.map(([name, qty, status]) => (
             <div key={name}>
               <Boxes strokeWidth={1.75} />
@@ -106,7 +114,7 @@ function Screen({ view }: { view: View }) {
       return (
         <div className={styles.report}>
           <div>
-            Penjualan hari ini<strong>{formatIDR(1248000)}</strong>
+            Penjualan hari ini<strong>{formatIDR(revenue)}</strong>
           </div>
           <div>
             Transaksi<strong>52 nota</strong>
@@ -142,7 +150,6 @@ export function StorefrontPreview() {
   const [paused, setPaused] = useState(false);
   const [reduced, setReduced] = useState(false);
   const [visible, setVisible] = useState(false);
-  const [manual, setManual] = useState(false);
   const scene = useRef<HTMLDivElement>(null);
   const eyes = useRef<SVGSVGElement>(null);
   const animate = visible && !paused && !reduced;
@@ -168,16 +175,16 @@ export function StorefrontPreview() {
   }, []);
 
   useEffect(() => {
-    if (!animate || manual) return;
+    if (!animate) return;
     const next = window.setTimeout(
       () => {
         const index = views.findIndex((item) => item.name === view);
         setView(views[(index + 1) % views.length].name);
       },
-      view === "Kasir" ? 12000 : 5500,
+      view === "Kasir" ? 6500 : 4200,
     );
     return () => window.clearTimeout(next);
-  }, [animate, manual, view]);
+  }, [animate, view]);
 
   useEffect(() => {
     if (!animate || !window.matchMedia("(pointer: fine)").matches) return;
@@ -213,7 +220,7 @@ export function StorefrontPreview() {
                   aria-pressed={view === name}
                   onClick={() => {
                     setView(name);
-                    setManual(true);
+                    setPaused(true);
                   }}
                 >
                   <Icon strokeWidth={1.75} />
@@ -222,7 +229,7 @@ export function StorefrontPreview() {
               ))}
             </div>
           </div>
-          <div className={styles.content + " tabular-nums"} key={view} onFocus={() => setManual(true)}>
+          <div className={styles.content + " tabular-nums"} key={view} onFocus={() => setPaused(true)}>
             <Screen view={view} />
           </div>
         </div>
@@ -246,17 +253,23 @@ export function StorefrontPreview() {
           />
         </svg>
       </div>
-      <button
-        type="button"
-        className={styles.pause}
-        onClick={() => {
-          setPaused(!paused);
-          setManual(false);
-        }}
-        aria-label={paused ? "Putar animasi" : "Jeda animasi"}
-      >
-        {paused ? <Play size={15} strokeWidth={1.75} /> : <Pause size={15} strokeWidth={1.75} />}
-      </button>
+      <div className={styles.caption}>
+        <span className={styles.stepIcon} key={view}>
+          {view === "Kasir" ? <ShoppingCart /> : view === "QRIS" ? <Check /> : view === "Stok" ? <Boxes /> : <ChartNoAxesCombined />}
+        </span>
+        <div>
+          <small>Simulasi transaksi · {views.findIndex(item => item.name === view) + 1}/4</small>
+          <strong className="tabular-nums">{captions[view]}</strong>
+        </div>
+        <button
+          type="button"
+          className={styles.pause}
+          onClick={() => setPaused(value => !value)}
+          aria-label={paused ? "Putar animasi" : "Jeda animasi"}
+        >
+          {paused ? <Play size={15} strokeWidth={1.75} /> : <Pause size={15} strokeWidth={1.75} />}
+        </button>
+      </div>
     </div>
   );
 }

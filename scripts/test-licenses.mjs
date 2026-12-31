@@ -100,3 +100,16 @@ test("Nomor bantuan lama hanya dipakai jika konfigurasi server baru belum disete
   assert.equal(contactWith({ ADMIN_WHATSAPP: "123?text=test" })(null, false), null);
   assert.equal(contactWith({})(null, false), null);
 });
+
+test("Biaya per hari dan penghematan beranda memakai harga aktual, tanpa mengubah tagihan", () => {
+  const monthly = { days: 30, amount: 50000 };
+  const quarter = { days: 90, amount: 135000 };
+  assert.deepEqual(pricing.planComparison(monthly, monthly), { daily: 1667, saving: 0 });
+  assert.deepEqual(pricing.planComparison(quarter, monthly), { daily: 1500, saving: 10 });
+  assert.deepEqual(pricing.planComparison({ days: 365, amount: 480000 }, monthly), { daily: 1315, saving: 21 });
+  assert.equal(pricing.planComparison(quarter).saving, 0);
+  assert.equal(pricing.planComparison({ days: 90, amount: 160000 }, monthly).saving, 0);
+  assert.equal(pricing.planComparison({ days: 90, amount: 149999 }, monthly).saving, 0);
+  assert.equal(pricing.planComparison({ days: 365, amount: 1 }, monthly).saving, 99);
+  assert.deepEqual(quarter, { days: 90, amount: 135000 });
+});

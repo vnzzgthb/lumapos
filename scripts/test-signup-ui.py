@@ -31,11 +31,27 @@ with sync_playwright() as pw:
         p.on("request", lambda r: writes.append(r.url) if r.method == "POST" else None)
         p.goto(base + "/")
         check_public_contact()
-        for width in (320, 360, 768, 1280, 1920):
+        for width in (320, 360, 390, 768, 801, 1024, 1280, 1920):
             p.set_viewport_size({"width": width, "height": 800})
             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
         p.set_viewport_size({"width":360,"height":800})
         assert p.locator('#paket a[href^="/signup?paket="]').count() == 3
+        assert "Hemat" not in p.locator('#paket a[href$="=30"]').inner_text()
+        ninety = p.locator('#paket a[href$="=90"]').inner_text()
+        assert "Hemat 10%" in ninety and "1.500" in ninety and "135.000" in ninety
+        assert "Hemat 21%" in p.locator('#paket a[href$="=365"]').inner_text()
+        menu = p.get_by_role("button", name="Buka menu")
+        menu.click()
+        p.keyboard.press("Escape")
+        assert menu.evaluate("el => document.activeElement === el")
+        menu.click()
+        p.get_by_role("navigation", name="Navigasi utama").get_by_text("Fitur", exact=True).click()
+        assert p.url.endswith("#fitur") and menu.get_attribute("aria-expanded") == "false"
+        p.get_by_role("radio", name="Cara manual").check()
+        p.get_by_text("Jumlahkan harga satu per satu", exact=False).wait_for()
+        p.get_by_role("radio", name="Dengan LumaPOS").check()
+        p.get_by_text("Pindai barang lewat kamera", exact=False).wait_for()
+        p.locator('header a[href="#beranda"]').click()
         preview = p.get_by_role("group", name="Pratinjau fitur")
         for view, content in [("QRIS", "Simulasi QRIS"), ("Stok", "Stok menipis"),
                               ("Laporan", "52 nota"), ("Kasir", "Croissant")]:
@@ -54,6 +70,7 @@ with sync_playwright() as pw:
         assert "20.000" in demo.inner_text()
         demo.get_by_role("button", name="Konfirmasi simulasi").click()
         demo.get_by_text("Lunas · DEMO-001").wait_for()
+        assert demo.get_by_role("link", name="Lihat paket LumaPOS").get_attribute("href") == "#paket"
         demo.get_by_role("button", name="Ulangi latihan").click()
         assert demo.get_by_role("button",name="Bayar tunai").is_disabled()
         for business, items, total, change, receipt in [
@@ -94,7 +111,7 @@ with sync_playwright() as pw:
         p.get_by_label("Email pemilik").wait_for()
         check_public_contact()
         assert not p.locator('[aria-label="777 hari"]').count()
-        print("OK Beranda 320–1280 px, demo tanpa transaksi, informasi layanan dan pilihan paket")
+        print("OK Beranda 320–1920 px, navigasi, perbandingan fitur, demo dan harga per hari")
         p.goto(base + "/login")
         p.get_by_text("Daftar usaha baru").wait_for()
         check_public_contact()

@@ -10,17 +10,19 @@ import {
   Play,
   QrCode,
   ScanBarcode,
+  Sparkles,
   Users,
   WifiOff,
 } from "lucide-react";
 import styles from "./landing.module.css";
 import { StorefrontPreview } from "@/components/StorefrontPreview";
+import LandingNav from "./LandingNav";
 import Gallery from "./Gallery";
 import RegisterPractice from "@/components/RegisterPractice";
 import { formatIDR } from "@/lib/utils";
 import { platformQuery } from "@/lib/db/pool";
 import { registrationReady } from "@/lib/platform/mail";
-import { catalog, storefrontPlans, storefrontNames, type Rates } from "@/lib/platform/pricing";
+import { catalog, planComparison, storefrontPlans, storefrontNames, type Rates } from "@/lib/platform/pricing";
 import { snapConfig } from "@/lib/platform/snap";
 
 export const dynamic = "force-dynamic";
@@ -40,31 +42,37 @@ const features = [
     ScanBarcode,
     "Kasir & barcode",
     "Pindai barang lewat kamera atau pemindai, hitung kembalian, lalu cetak struk.",
+    "Jumlahkan harga satu per satu dan hitung kembalian dengan kalkulator.",
   ],
   [
     Boxes,
     "Stok per cabang",
     "Lihat bahan yang hampir habis, rencanakan pembelian, dan pindahkan stok antarcabang.",
+    "Hubungi tiap cabang untuk memeriksa persediaan sebelum memindahkan barang.",
   ],
   [
     ChartNoAxesCombined,
     "Laporan usaha",
     "Bandingkan omzet setiap cabang, cek laba rugi, dan cocokkan isi laci saat tutup shift.",
+    "Salin nota ke lembar kerja dan jumlahkan penjualan tiap cabang saat tutup toko.",
   ],
   [
     QrCode,
     "Pembayaran QRIS",
     "Tampilkan QRIS statis atau isi nominal otomatis. Kasir tetap mengecek pembayaran di aplikasi merchant.",
+    "Pelanggan mengetik nominal, lalu kasir mencocokkan bukti bayar dengan nota.",
   ],
   [
     Users,
     "Pelanggan & promo",
     "Temukan pelanggan yang lama tidak berbelanja dan ajak mereka kembali dengan voucher.",
+    "Telusuri riwayat pembelian satu per satu untuk menentukan penerima voucher.",
   ],
   [
     WifiOff,
     "Kasir offline",
     "Saat koneksi putus, simpan nota tunai dan kasbon dari shift yang sudah dibuka. Sinkronkan saat kembali online.",
+    "Saat internet terputus, tulis pesanan di kertas dan masukkan ulang saat tersambung.",
   ],
 ] as const;
 const questions = [
@@ -100,37 +108,21 @@ function Brand() {
 
 export default async function HomePage() {
   const plans = await availablePlans();
+  const monthly = plans.find(({ days }) => days === 30);
+  const offers = plans.map(plan => ({ ...plan, ...planComparison(plan, monthly) }));
   return (
     <main id="beranda" className={styles.home}>
+      <LandingNav signup={plans.length > 0}><Brand /></LandingNav>
       <div className={styles.hero}>
-        <header className={styles.nav}>
-          <Brand />
-          <nav aria-label="Navigasi utama">
-            <a href="#fitur">Fitur</a>
-            <a href="#demo">Demo kasir</a>
-            <a href="#galeri">Galeri</a>
-            <a href="#paket">Harga</a>
-            <a href="#faq">FAQ</a>
-          </nav>
-          <div>
-            <a href="/login" className={styles.login}>
-              Masuk
-            </a>
-            {plans.length > 0 && (
-              <a href="#paket" className={styles.signup}>
-                Daftar <ArrowRight size={16} strokeWidth={1.75} />
-              </a>
-            )}
-          </div>
-        </header>
         <div className={styles.split}>
           <div className={styles.intro}>
+            <div className={styles.eyebrow}><Sparkles size={16} strokeWidth={1.75} /> Kasir dan manajemen usaha</div>
             <h1>
               Kasir praktis.
               <br />
               <span>Usaha tertata.</span>
             </h1>
-            <p>Catat penjualan, pantau stok, dan lihat laba setiap cabang dari satu dasbor.</p>
+            <p>Catat penjualan, cek sisa stok, dan pantau laba tiap cabang dari satu dasbor.</p>
             <div className={styles.actions}>
               <a href="#demo" className={styles.primary}>
                 <Play size={17} strokeWidth={1.75} fill="currentColor" /> Coba kasir
@@ -146,21 +138,30 @@ export default async function HomePage() {
       </div>
       <div className={styles.wrap}>
         <section id="fitur" aria-label="Fitur LumaPOS" className={styles.features}>
-          {features.map(([Icon, title, description]) => (
+          <div className={styles.featureHead}>
+            <h2 className={styles.title}>Dari kasir sampai tutup toko.</h2>
+            <div className={styles.compare} role="group" aria-label="Bandingkan cara kerja">
+              <label><input type="radio" name="cara" value="manual" />Cara manual</label>
+              <label><input type="radio" name="cara" value="luma" defaultChecked />Dengan LumaPOS</label>
+            </div>
+          </div>
+          {features.map(([Icon, title, description, manual]) => (
             <article key={title}>
-              <Icon size={32} strokeWidth={1.75} />
-              <h2>{title}</h2>
-              <p>{description}</p>
+              <Icon size={30} strokeWidth={1.75} />
+              <h3>{title}</h3>
+              <p className={styles.after}>{description}</p>
+              <p className={styles.before}>{manual}</p>
             </article>
           ))}
         </section>
         <div className={styles.practice}>
           <div>
+            <span className={styles.eyebrow}><Sparkles size={16} strokeWidth={1.75} /> Latihan interaktif</span>
             <h2 className={styles.title}>Coba kasir untuk usaha Anda.</h2>
             <p>Pilih jenis usaha dan buat pesanan. Periksa total, hitung kembalian, lalu lihat nota contoh.</p>
-            <p>Ganti jenis usaha untuk memulai latihan baru. Semua transaksi di sini hanya simulasi.</p>
+            <p>Coba alur kedai, ritel, laundry, atau bengkel. Ganti jenis usaha untuk mengulang dari awal.</p>
           </div>
-          <RegisterPractice />
+          <RegisterPractice signup={plans.length > 0} />
         </div>
         <Gallery />
         <section id="paket" className={styles.pricing}>
@@ -172,22 +173,31 @@ export default async function HomePage() {
                 <strong role="note">Mode simulasi. Jangan gunakan uang asli.</strong>
               )}
               <div className={styles.plans}>
-                {plans.map(({ days, amount }) => (
+                {offers.map(({ days, amount, daily, saving }) => (
                   <a
                     className={styles.plan}
                     key={days}
                     data-featured={days === 90 && plans.length > 1}
                     href={`/signup?paket=${days}`}
                   >
-                    <span>{storefrontNames[days]}</span>
+                    <span className={styles.duration}>
+                      {storefrontNames[days]}
+                      {saving > 0 && <b className="tabular-nums">Hemat {saving}%</b>}
+                    </span>
                     <strong className="tabular-nums">{formatIDR(amount)}</strong>
                     <p className="tabular-nums">Total untuk {days} hari</p>
+                    <small className="tabular-nums">
+                      {daily ? "Sekitar " + formatIDR(daily) : "Kurang dari Rp1"} per hari
+                    </small>
                     <span>
                       Pilih paket <ArrowRight size={17} strokeWidth={1.75} />
                     </span>
                   </a>
                 ))}
               </div>
+              {offers.some(offer => offer.saving > 0) && (
+                <small className={styles.baseline}>Penghematan dihitung dari biaya per hari paket Bulanan sebelum voucher.</small>
+              )}
               <div className={styles.terms}>
                 {["Semua fitur tersedia", "Bayar dengan QRIS", "Tanpa debit otomatis"].map((t) => (
                   <span key={t}>

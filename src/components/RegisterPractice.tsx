@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import {
+  ArrowRight,
   CheckCircle2,
   Coffee,
   Croissant,
@@ -83,7 +84,7 @@ const examples: Example[] = [
 ];
 
 // Each example owns an isolated cart. No checkout, hardware or offline queue is used.
-export default function RegisterPractice() {
+export default function RegisterPractice({ signup }: { signup?: boolean }) {
   const [example, select] = useState(examples[0]);
   return (
     <section
@@ -109,13 +110,13 @@ export default function RegisterPractice() {
           </button>
         ))}
       </div>
-      <PracticeOrder key={example.label} example={example} />
+      <PracticeOrder key={example.label} example={example} signup={signup} />
     </section>
   );
 }
 
 // Reinitialize quantities on business changes.
-function PracticeOrder({ example }: { example: Example }) {
+function PracticeOrder({ example, signup }: { example: Example; signup?: boolean }) {
   const [qty, setQty] = useState([0, 0]);
   const [step, setStep] = useState(0);
   const [large, setLarge] = useState(false);
@@ -254,6 +255,12 @@ function PracticeOrder({ example }: { example: Example }) {
         {step === 2 && <RotateCcw size={16} strokeWidth={1.75} />}
         {["Bayar tunai", "Konfirmasi simulasi", "Ulangi latihan"][step]}
       </button>
+      {step === 2 && signup !== undefined && (
+        <a href={signup ? "#paket" : "#galeri"}
+          className="mt-2 flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-pastel-lilac font-bold text-ink-primary transition hover:bg-pastel-lavender/60">
+          {signup ? "Lihat paket LumaPOS" : "Lihat tampilan aplikasi"} <ArrowRight size={17} strokeWidth={1.75} />
+        </a>
+      )}
       {step === 1 && (
         <button className="mt-2 min-h-10 w-full font-semibold underline" onClick={() => setStep(0)}>
           Ubah pesanan

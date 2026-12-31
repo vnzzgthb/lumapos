@@ -48,6 +48,12 @@ jobs:
         run: |
           docker compose --env-file .env.local -f docker-compose.yml restart lumapos-web
           curl -fsS --retry 12 --retry-delay 3 --retry-all-errors http://127.0.0.1:3200/api/health | jq -e '.database == "connected"'
+          curl -fsS http://127.0.0.1:3200/ -o "$RUNNER_TEMP/landing.html"
+          grep -q 'Paket pendaftaran belum tersedia' "$RUNNER_TEMP/landing.html"
+          if grep -Fq 'href="/signup?paket=' "$RUNNER_TEMP/landing.html"; then
+            echo "::error::Pendaftaran tertutup masih menampilkan tautan pembelian"
+            exit 1
+          fi
           for page in / /login /signup; do
             curl -fsS -o "$RUNNER_TEMP/public.html" "http://127.0.0.1:3200$page"
             if grep -Eiq 'href="(mailto:|whatsapp:|https?://(wa\.me|[^/]*whatsapp\.com)/)' "$RUNNER_TEMP/public.html"; then

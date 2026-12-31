@@ -105,3 +105,13 @@ export function price(r: Tariff, days: number, promo = 0) {
     ).toNumber(),
   };
 }
+
+// Compare exact daily rates before rounding. Never change the invoiced amount.
+export function planComparison(plan: Plan, monthly?: Plan) {
+  const daily = new Decimal(plan.amount).div(plan.days).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
+  if (!monthly || monthly.days !== 30 || monthly.amount <= 0 || plan.days <= 30) return { daily, saving: 0 };
+  const baseline = new Decimal(monthly.amount).times(plan.days);
+  const difference = baseline.minus(new Decimal(plan.amount).times(30));
+  const saving = Decimal.max(0, difference.times(100).div(baseline).floor()).toNumber();
+  return { daily, saving };
+}
