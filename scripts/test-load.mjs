@@ -133,7 +133,11 @@ async function start() {
 const stats=new Map();
 async function request(path,cookie="",body,label,expected=200) {
   const start=performance.now();
-  const response=await fetch(base+path,{method:body?"POST":"GET",headers:{cookie,origin:base,"Content-Type":"application/json"},
+  // Several browser fixtures block the Node runner while Chromium exercises the server.
+  // Avoid reusing an idle socket after those tests. Keep load/stress connections unchanged.
+  const browser = process.env.LUMAPOS_CHROMIUM && (billing || renewal || security || commerce || qris);
+  const response=await fetch(base+path,{method:body?"POST":"GET",headers:{cookie,origin:base,"Content-Type":"application/json",
+    ...(browser ? {connection:"close"} : {})},
     body:body && JSON.stringify(body),redirect:"error",signal:AbortSignal.any([stop.signal,AbortSignal.timeout(15000)])});
   const result=await response.json();
   assert.equal(response.status,expected,`${path.split("?")[0]} HTTP ${response.status} ${result.error ?? ""}`);
@@ -294,6 +298,9 @@ async function reconcile(expectedSales,source=db){
   const ledger = await source.query(readFileSync("db/admin/ledger-review.sql","utf8"));
   const review = ledger.find(r=>r.command==="SELECT").rows[0];
   assert.deepEqual(Object.values(review).map(Number), [0,0,0,0,0]);
+  const commercial=await source.query(readFileSync("db/admin/launch-review.sql","utf8"));
+  assert.deepEqual(commercial.find(r=>r.command==="SELECT").rows[0],
+    {signup_open:false,plans:"0",gaps:"0",issues:"0",mismatch:"0",overdue:"0",simulated:"0",unresolved:"0"});
   assert.equal(sales.size,expectedSales);
   assert.equal((await source.query("SELECT count(*)::int AS n FROM order_payments")).rows[0].n,sales.size);
   if(source!==db) return;

@@ -116,6 +116,8 @@ def check_config(info, image):
     need(all(cfg['services'][DB]['environment'].get(k) == db_env.get(k)
              for k in ('POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD')), 'Konfigurasi database berbeda.')
     args = svc['build']['args']
+    need((args.get('NEXT_PUBLIC_SUPPORT_EMAIL') or '') == (env.get('NEXT_PUBLIC_SUPPORT_EMAIL') or ''),
+         'Email bantuan saat build berbeda dari konfigurasi web.')
     need(svc['image'] == image and args['NEXT_PUBLIC_SITE_URL'].rstrip('/') == SITE and
          str(args['NEXT_PUBLIC_ENABLE_DEMO_PREVIEW']).lower() == 'false' and
          not ops.conflicts(args,db_env['POSTGRES_PASSWORD']), 'Periksa image dan konfigurasi build.')
@@ -196,8 +198,8 @@ def activate(info, tag, expected):
     need(image_id(tag)==expected, 'Tag image berubah.')
     compose(info,tag,'up','-d','--no-deps','--no-build','--pull','never','--force-recreate',WEB,timeout=240)
     verify(info,expected)
-    need(not env_config.changed_payments(expected_env,identity(inspect(WEB))),
-         'Pengaturan pembayaran web tidak sesuai .env.local.')
+    need(not env_config.changed_settings(expected_env,identity(inspect(WEB))),
+         'Pengaturan web tidak sesuai .env.local.')
 
 
 def clean_legacy(downloads=Path('/home')):
@@ -345,7 +347,7 @@ def deploy(mode):
              'Gunakan kunci Authenticator yang berbeda dari sandi dan kunci sesi.')
         need(not live.get('AUTH_MFA_KEY') or live['AUTH_MFA_KEY'].strip()==mfa_key,
              'Kunci Authenticator berubah. Pertahankan AUTH_MFA_KEY lama agar akun tidak terkunci.')
-    changed=env_config.changed_payments(target,live)
+    changed=env_config.changed_settings(target,live)
     if changed:
         print('Pengaturan belum aktif:', ', '.join(changed))
     missing=[]
@@ -361,13 +363,17 @@ def deploy(mode):
         return
     synced=not adopting and web['Config']['Image']==tag and image_id(tag)==web['Image'] and not pending
     template_only=synced and mode=='update' and not changed and bool(missing)
-    if mode in ('verify','ready','cleanup') or (synced and mode=='update' and not changed and not missing):
+    if mode in ('verify','ready','launch','cleanup') or (synced and mode=='update' and not changed and not missing):
         need(synced,'Web belum sesuai main. Jalankan bash update.sh.')
         print('Web aktif sesuai GitHub main',rev[:10])
-        if mode=='ready':
-            need(not changed, 'Konfigurasi pembayaran belum diterapkan. Jalankan bash update.sh.')
+        if mode in ('ready','launch'):
+            need(not changed, 'Konfigurasi web belum diterapkan. Jalankan bash update.sh.')
             from scripts import readiness
-            readiness.check(ROOT, BACKUPS, live, web, db)
+            history=readiness.check(ROOT, BACKUPS, live, web, db)
+            if mode=='launch':
+                readiness.launch(ROOT, live, history)
+            else:
+                print('Pemeriksaan teknis lulus. Tinjau temuan historis dan jalankan uji operasional sebelum membuka kasir.')
         if mode=='cleanup':
             clean_legacy()
         return
@@ -417,10 +423,11 @@ def deploy(mode):
         print('Template dilengkapi. Tidak ada perubahan pada layanan.')
         return
     before=CONFIG.read_bytes()
-    if mode=='update' and not synced:
+    rebuild_contact = 'NEXT_PUBLIC_SUPPORT_EMAIL' in changed
+    if mode=='update' and (not synced or rebuild_contact):
         # A management-only transition can reuse the verified live application image.
         safe_paths=('docs/','scripts/','README.md','update.py','update.sh','.gitignore','.dockerignore','docker-compose.yml')
-        if adopting and all(p.startswith(safe_paths[:2]) or p in safe_paths[2:]
+        if adopting and not rebuild_contact and all(p.startswith(safe_paths[:2]) or p in safe_paths[2:]
                             for p in git('diff','--name-only',ops.REV,rev).splitlines()):
             run('docker','image','tag',web['Image'],tag)
             print('Image 10B terverifikasi digunakan kembali.')
@@ -459,7 +466,7 @@ def deploy(mode):
             elif inspect(WEB)['Id']==web['Id'] and not inspect(WEB)['State']['Running']:
                 run('docker','start',web['Id'])
         raise
-    if not synced or mode=='rollback':
+    if not synced or rebuild_contact or mode=='rollback':
         write_atomic(fallback,json.dumps(state).encode())
     print('Web sebelumnya dipulihkan.' if mode=='rollback' else 'Selesai. Web dari main '+rev[:10])
     if adopting:
@@ -473,7 +480,7 @@ def deploy(mode):
 if __name__=='__main__':
     os.umask(0o077)
     try:
-        need(len(sys.argv)==2 and sys.argv[1] in ('update','verify','ready','check','rollback','cleanup'),
+        need(len(sys.argv)==2 and sys.argv[1] in ('update','verify','ready','launch','check','rollback','cleanup'),
              'Jalankan bash update.sh.')
         if LEGACY.is_dir() and sys.argv[1] in ('update','rollback','cleanup'):
             need(not LEGACY.is_symlink(), 'Periksa lokasi rilis lama.')

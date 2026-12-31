@@ -38,10 +38,16 @@ def supplement(original):
     return original + newline.join(s.encode('utf-8') for s in extra), missing
 
 
-def changed_payments(target, live):
-    return [name for _, name in template_keys()
-            if (name.startswith(('BILLING_', 'LUMAPOS_BILLING_')) or name in ('AUTH_MFA_KEY','PLATFORM_SECURITY_EMAIL'))
-            and (target.get(name) or '') != (live.get(name) or '')]
+def changed_settings(target, live):
+    tracked = [name for _, name in template_keys()
+               if name.startswith(('BILLING_', 'LUMAPOS_BILLING_')) or name in
+               ('AUTH_MFA_KEY', 'PLATFORM_SECURITY_EMAIL', 'NEXT_PUBLIC_SUPPORT_EMAIL')]
+    changes = [name for name in tracked if (target.get(name) or '') != (live.get(name) or '')]
+    # Explicitly setting an empty private number disables the legacy fallback.
+    for name in ('ADMIN_WHATSAPP', 'NEXT_PUBLIC_ADMIN_WHATSAPP'):
+        if target.get(name) != live.get(name):
+            changes.append(name)
+    return changes
 
 
 def payment_report(env):

@@ -4,8 +4,8 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$(realpath "$0")")"
 case "${1:-update}" in
-  update|check|verify|ready|rollback|cleanup) ;;
-  *) echo 'Gunakan bash update.sh [check|verify|ready|rollback|cleanup]' >&2; exit 2 ;;
+  update|check|verify|ready|launch|rollback|cleanup) ;;
+  *) echo 'Gunakan bash update.sh [check|verify|ready|launch|rollback|cleanup]' >&2; exit 2 ;;
 esac
 exec 9> .git/lumapos-update.lock
 flock -n 9 || { echo 'Backup, update atau restore lain sedang berjalan.' >&2; exit 1; }

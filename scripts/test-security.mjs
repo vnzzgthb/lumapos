@@ -10,6 +10,23 @@ export async function testSecurity({base,db,request,branches,clerks,until}) {
   assert.deepEqual(review.find(r=>r.command==="SELECT").rows[0],
     {rls:true,grants_ok:true,worker_recent:false,billing_ok:true});
   console.log("OK Cakupan RLS dan hak minimum pada database sementara");
+  const launch = async () => (await db.query(readFileSync("db/admin/launch-review.sql","utf8")))
+    .find(r=>r.command==="SELECT").rows[0];
+  const expected = {signup_open:false, plans:"0", gaps:"0", issues:"0", mismatch:"0", overdue:"0", simulated:"0", unresolved:"0"};
+  assert.deepEqual(await launch(),expected);
+  await db.query("UPDATE platform_pricing SET settings=settings || $1::jsonb, signup_open=true",
+    [{daily:1000,packages:{30:0,90:75000,365:0}}]);
+  assert.deepEqual(await launch(),{...expected,signup_open:true,plans:"1"});
+  await db.query("UPDATE platform_pricing SET settings=(settings - 'packages'::text) || $1::jsonb,signup_open=false",[{daily:0}]);
+  // Only the disposable fixture is changed. Verify the preflight notices a role drift.
+  await db.query("GRANT SELECT ON platform_tickets TO lumapos_auth");
+  try {
+    const drift=await db.query(readFileSync("db/admin/release-review.sql","utf8"));
+    assert.equal(drift.find(r=>r.command==="SELECT").rows[0].grants_ok,false);
+  } finally {
+    await db.query("REVOKE SELECT ON platform_tickets FROM lumapos_auth");
+  }
+  console.log("OK Kontrol akses tiket, tarif publik dan pemeriksaan komersial hanya baca");
   const {owner, o}=branches[0];
   const cashier=clerks[0].cookie;
   const get=(path,cookie)=>fetch(base+path,{headers:{cookie},redirect:"error"});

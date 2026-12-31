@@ -2,6 +2,10 @@
 
 Untuk VPS yang sesuai dengan konstanta `SITE` di `scripts/lumapos_10b.py`, dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
 
+## Tahap 34
+
+Setelah pembaruan jalankan `bash update.sh verify` dan `bash update.sh ready`. Untuk penjualan langganan mandiri, ikuti [daftar pemeriksaan peluncuran](TAHAP-34.md) dan jalankan `bash update.sh launch` di luar jam ramai. Tidak ada migrasi tambahan setelah SQL 33. Konfigurasi email bantuan publik yang berubah memerlukan build, meskipun commit aplikasi sama. Nomor bantuan pemilik tetap di server. Lakukan perubahan kontak dalam jendela pemeliharaan.
+
 ## Tahap 33
 
 [Dasbor, tiket dan referral](TAHAP-33.md) memerlukan [SQL 33](../db/init/33-member-care.sql). Jalankan pembaruan saat transaksi berhenti agar pembuatan indeks tidak mengganggu penjualan. Tidak ada variabel wajib baru. Setelah build, uji tiket dengan akun pemilik dan Superadmin. Referral tetap nonaktif sampai voucher dikaitkan dengan pemilik.

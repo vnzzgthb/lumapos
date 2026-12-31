@@ -112,6 +112,21 @@ class MainUpdate(unittest.TestCase):
                 if fault=='config':
                     self.assertEqual(self.env.read_bytes(),self.old)
 
+    def test_launch_is_read_only_and_requires_ready(self):
+        self.info = ('lumapos', self.repo, ['docker-compose.yml'], self.web, self.pg)
+        tag = 'lumapos-main:' + 'a'*40
+        self.web['Config'] = {'Image':tag}
+        self.tags[tag] = self.web['Image']
+        with patch.object(u,'verify'), patch('scripts.readiness.check') as check, patch('scripts.readiness.launch') as launch:
+            u.deploy('launch')
+            check.assert_called_once()
+            launch.assert_called_once_with(self.repo,self.live,check.return_value)
+            check.side_effect=u.Halt('blocked')
+            with self.assertRaises(u.Halt):
+                u.deploy('launch')
+            self.assertEqual(launch.call_count,1)
+            self.assertEqual(self.calls,[])
+
     def test_ready_is_read_only_and_requires_installed_release(self):
         self.info = ('lumapos', self.repo, ['docker-compose.yml'], self.web, self.pg)
         tag = 'lumapos-main:' + 'a'*40
@@ -146,6 +161,15 @@ class MainUpdate(unittest.TestCase):
             self.assertEqual(first,self.env.read_bytes())
         self.assertFalse(self.calls)
         self.assertEqual(len(list(u.BACKUPS.glob('main-*/.env.local'))),1)
+
+    def test_public_contact_requires_build_on_same_commit(self):
+        self.current_release()
+        target={**self.live,'NEXT_PUBLIC_SUPPORT_EMAIL':'help@example.invalid'}
+        with patch.object(u,'verify'), patch.object(u,'check_config',return_value=target), patch.object(u,'compose') as compose:
+            u.deploy('update')
+            compose.assert_called_once_with(self.info,self.web['Config']['Image'],'build',u.WEB,timeout=2400)
+        self.assertEqual(self.calls,['stop','backup','activate'])
+        self.assertNotIn(target['NEXT_PUBLIC_SUPPORT_EMAIL'],self.output.getvalue())
 
     def test_settings_only_keep_restore_and_rollback(self):
         self.current_release()
@@ -231,6 +255,15 @@ class Environment(unittest.TestCase):
         self.assertTrue(all(not line or line.startswith(b'#') for line in new[len(original):].splitlines()))
         self.assertNotIn(b'GANTI_',new)
         self.assertEqual(u.env_config.supplement(new),(new,[]))
+
+    def test_contact_changes_trigger_update(self):
+        for key in ('ADMIN_WHATSAPP','NEXT_PUBLIC_SUPPORT_EMAIL','NEXT_PUBLIC_ADMIN_WHATSAPP'):
+            env={key:'fixture'}
+            self.assertEqual(u.env_config.changed_settings(env,{}),[key])
+            self.assertEqual(u.env_config.changed_settings({},env),[key])
+            self.assertEqual(u.env_config.changed_settings(env,env),[])
+        old={'NEXT_PUBLIC_ADMIN_WHATSAPP':'fixture'}
+        self.assertEqual(u.env_config.changed_settings({**old,'ADMIN_WHATSAPP':''},old),['ADMIN_WHATSAPP'])
 
     def test_payment_validation_no_leaks(self):
         env={'BILLING_MIDTRANS_MODE':'sandbox','BILLING_MIDTRANS_MERCHANT_ID':'fixture',

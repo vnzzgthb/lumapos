@@ -63,7 +63,7 @@ def check(root, backups, live, web, db):
     controls = sql(DB, (root/'db/admin/release-review.sql').read_text())
     need(re.fullmatch(r'[tf](?:\|[tf]){3}', controls), 'Hasil pemeriksaan akses dan tagihan tidak lengkap.')
     rls, grants, recent, billing = controls.split('|')
-    report(rls == 't', 'Periksa RLS pada 28 tabel inti, autentikasi dan platform.')
+    report(rls == 't', 'Periksa RLS pada 29 tabel inti, autentikasi dan platform.')
     enrolled = sql(DB, "SELECT EXISTS(SELECT 1 FROM public.auth_factors WHERE secret IS NOT NULL)")
     need(enrolled in ('t','f'), 'Status pemasangan Authenticator tidak terbaca.')
     mfa = live.get('AUTH_MFA_KEY','').strip()
@@ -110,4 +110,49 @@ def check(root, backups, live, web, db):
     except (OSError, EOFError, tarfile.TarError, zlib.error, ValueError):
         report(False, 'Berkas backup harian tidak dapat dibaca.')
     need(not failed, 'Pemeriksaan kesiapan belum lulus. Tinjau temuan di atas.')
-    print('Pemeriksaan teknis lulus. Tinjau temuan historis dan jalankan uji operasional sebelum membuka kasir.')
+    return (manual, assets, qris, ambiguous)
+
+
+def launch(root, live, history):
+    """Additional checks for paid self-service. No charges, email, or data changes."""
+    problems = []
+
+    def require(ok, message):
+        if not ok:
+            problems.append(message)
+            print('PERIKSA.', message)
+
+    require(not any(history), 'Tuntaskan temuan historis rekening, jurnal aset dan QRIS.')
+    require(live.get('BILLING_MIDTRANS_MODE') == 'production',
+            'Mode pembayaran langganan harus production pada instalasi komersial.')
+    for key in ('BILLING_MIDTRANS_SERVER_KEY', 'BILLING_MIDTRANS_MERCHANT_ID', 'BILLING_PUBLIC_URL',
+                'BILLING_RESEND_KEY', 'BILLING_EMAIL_FROM'):
+        require((live.get(key) or '').strip(), 'Lengkapi ' + key + '.')
+    require(live.get('LUMAPOS_BILLING_WORKER') == 'true', 'Aktifkan penjadwal langganan.')
+    if not (live.get('NEXT_PUBLIC_SUPPORT_EMAIL') or '').strip():
+        print('TINJAU. Kontak email publik masih disembunyikan.')
+    result = sql(DB, (root/'db/admin/launch-review.sql').read_text())
+    need(re.fullmatch(r'[tf](?:\|\d+){7}', result), 'Hasil audit komersial tidak lengkap.')
+    opened, *counts = result.split('|')
+    plans, gaps, sales, mismatch, late, simulated, unresolved = map(int, counts)
+    print('Paket publik aktif', plans, '| selisih shift yang perlu ditinjau', unresolved)
+    require(plans, 'Aktifkan minimal satu paket publik 30, 90 atau 365 hari.')
+    require(opened == 't', 'Pendaftaran masih ditutup. Pertahankan hingga uji operasional selesai.')
+    for value, label in (
+        (gaps, 'Saldo stok negatif atau berbeda dari mutasi terakhir'),
+        (sales, 'Nota selesai dengan selisih pembayaran, biaya, jurnal atau mutasi stok'),
+        (mismatch, 'Pembayaran penyedia yang tidak cocok dengan tagihan'),
+        (late, 'Pembayaran yang melewati batas pemeriksaan'),
+        (simulated, 'Pembayaran sandbox aktif atau lunas di database ini'),
+        (unresolved, 'Selisih shift belum selesai'),
+    ):
+        require(not value, label + ' (' + str(value) + ').')
+    try:
+        memory = Path('/proc/meminfo').read_text()
+        available = int(re.search(r'^MemAvailable:\s+(\d+) kB', memory, re.M)[1]) // 1024
+        print('Memori VPS tersedia', available, 'MiB | beban 1, 5, 15 menit',
+              *(round(n, 2) for n in os.getloadavg()), '| CPU logis', os.cpu_count())
+    except (OSError, AttributeError, TypeError, ValueError):
+        print('TINJAU. Periksa memori dan beban VPS secara terpisah.')
+    need(not problems, 'Tahan peluncuran mandiri. Tinjau temuan di atas tanpa menghapus riwayat.')
+    print('Pemeriksaan teknis komersial lulus. Konfirmasi pilot toko, pemulihan dan layanan eksternal tetap diperlukan.')

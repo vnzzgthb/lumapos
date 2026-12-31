@@ -142,6 +142,12 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.equal((await view()).order.receipt.sandbox, true);
   const report = await summary();
   assert.equal(report.signups.length, 0);
+  const checks = await db.query(readFileSync("db/admin/launch-review.sql","utf8"));
+  const readiness = checks.find(row => row.command === "SELECT").rows[0];
+  assert.equal(readiness.signup_open, false);
+  assert.equal(readiness.plans, "3");
+  assert.equal(readiness.mismatch, "0");
+  assert(Number(readiness.simulated) >= 1);
   assert.equal(report.customers.acquired,1);
   assert.equal(report.customers.returning,0);
   assert.deepEqual(report.referrals,[]);

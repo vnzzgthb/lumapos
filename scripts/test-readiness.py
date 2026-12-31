@@ -62,6 +62,36 @@ class Readiness(unittest.TestCase):
         with patch.dict(self.live,PLATFORM_SECURITY_EMAIL='invalid'), self.assertRaises(ready.Halt):
             self.run_check()
 
+    def test_commercial_launch(self):
+        production = dict(BILLING_MIDTRANS_MODE='production', BILLING_MIDTRANS_SERVER_KEY='fixture-secret',
+                          BILLING_MIDTRANS_MERCHANT_ID='fixture-merchant', BILLING_PUBLIC_URL='https://test.invalid',
+                          BILLING_RESEND_KEY='private-mail', BILLING_EMAIL_FROM='test@example.invalid',
+                          LUMAPOS_BILLING_WORKER='true')
+        (self.root/'db/admin/launch-review.sql').write_text('launch')
+        def check(fields='t|3|0|0|0|0|0|0', history=(0,0,0,0), **changes):
+            with patch.object(ready,'sql',return_value=fields), patch('builtins.print') as output:
+                try:
+                    ready.launch(self.root, {**production,**changes}, history)
+                finally:
+                    for key in ('BILLING_MIDTRANS_SERVER_KEY','BILLING_RESEND_KEY','BILLING_MIDTRANS_MERCHANT_ID'):
+                        self.assertNotIn(production[key], str(output.call_args_list))
+        check()
+        for row in ('f|3|0|0|0|0|0|0','t|0|0|0|0|0|0|0','t|3|0|0','', 't|3|0|0|0|0|0|-1'):
+            with self.subTest(row=row), self.assertRaises(ready.Halt):
+                check(row)
+        for col in range(2,8):
+            row='t|3|0|0|0|0|0|0'.split('|')
+            row[col]='1'
+            with self.subTest(col=col), self.assertRaises(ready.Halt):
+                check('|'.join(row))
+        for name in production:
+            with self.subTest(key=name), self.assertRaises(ready.Halt):
+                check(**{name:''})
+        with self.assertRaises(ready.Halt):
+            check(BILLING_MIDTRANS_MODE='sandbox')
+        with self.assertRaises(ready.Halt):
+            check(history=(0,0,0,1))
+
     def test_legacy_qris_advisory(self):
         self.assertIn('TINJAU',self.run_check())
 

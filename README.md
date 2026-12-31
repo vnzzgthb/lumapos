@@ -6,6 +6,12 @@ Panduan memasang aplikasi kasir dan akuntansi LumaPOS dari [GitHub main](https:/
 
 **Sudah ada transaksi di VPS?** Langsung ke [Update VPS](#update-vps). Langkah instalasi di bawah hanya untuk sistem kosong. Jangan membuat ulang database, volume atau `.env.local` yang sudah digunakan.
 
+## Tahap 34
+
+[Audit akhir dan peluncuran komersial](docs/TAHAP-34.md) menambahkan `bash update.sh launch` untuk instalasi yang menjual langganan mandiri. Jalankan `ready` dahulu untuk pemeriksaan teknis umum. Jalankan `launch` saat meninjau kesiapan pendaftaran berbayar. Keduanya hanya membaca data dan tidak membuka pendaftaran. Hasil teknis tetap perlu dilengkapi bukti uji toko, perangkat, pembayaran dan pemulihan.
+
+Tidak ada migrasi baru setelah SQL 33. Perubahan email bantuan publik memicu build ulang saat menjalankan pembaruan. Perubahan nomor bantuan pemilik diterapkan saat web dibuat ulang.
+
 ## Tahap 33
 
 Di **Beranda → Kesehatan bisnis**, lihat tren penjualan, stok menipis, selisih shift yang belum selesai dan nota batal atau retur. Kedua mode tampilan mengikuti filter cabang yang sama.
@@ -496,6 +502,7 @@ Skrip mengambil `main` dan menampilkan commit tujuan. Untuk membaca perubahan do
 | --- | --- |
 | `bash update.sh check` | Memeriksa prasyarat tanpa mengambil commit baru |
 | `bash update.sh verify` | Mencocokkan web aktif dengan commit lokal, volume, koneksi dan domain |
+| `bash update.sh launch` | [Audit pendaftaran mandiri](docs/TAHAP-34.md) termasuk paket publik, stok, nota, selisih shift dan pembayaran langganan. |
 | `bash update.sh ready` | [Kesiapan produksi](docs/TAHAP-23.md) setelah update. Memeriksa web, isolasi database, tagihan, jurnal, saldo, ruang dan backup harian tanpa menghentikan layanan. |
 | `bash update.sh cleanup` | Memeriksa ulang salinan rilis lama yang identik dan sudah tidak dipakai |
 | `bash update.sh rollback` | Mengembalikan image web sebelumnya jika tersedia dan sesuai, tanpa memundurkan transaksi |
