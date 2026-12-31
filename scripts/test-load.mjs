@@ -98,6 +98,7 @@ async function start() {
     cfg.NODE_OPTIONS+=" --require ./scripts/mock-snap.cjs";
   }
   if(renewal){
+    cfg.PLATFORM_SECURITY_EMAIL="pengelola@example.invalid";
     cfg.BILLING_MIDTRANS_MODE="sandbox";
     cfg.BILLING_MIDTRANS_MERCHANT_ID=secret();
     cfg.BILLING_MIDTRANS_SERVER_KEY="SB-"+secret();

@@ -1,4 +1,4 @@
-import { queueReminders, sendQueued } from "./mail";
+import { queueReminders, sendQueued, sendSubscriberJobs } from "./mail";
 import { refreshPending } from "./snap";
 import { platformQuery } from "@/lib/db/pool";
 
@@ -7,12 +7,18 @@ const runtime = globalThis as typeof globalThis & { billingTimer?: NodeJS.Timeou
 export function startBillingWorker() {
   if (runtime.billingTimer) return;
   let running = false;
+  let sending = false;
   let nextIssue = 0;
   async function run() {
     if (running) return;
     running = true;
     try {
       if (!process.env.PLATFORM_DATABASE_URL) throw new Error();
+      if (!sending) {
+        sending = true;
+        void sendSubscriberJobs().catch(() => console.error("Antrean email pelanggan tertunda. Periksa SQL 34."))
+          .finally(() => { sending = false; });
+      }
       if (Date.now() >= nextIssue) {
         await platformQuery("SELECT public.issue_platform_invoices('worker')");
         await queueReminders();

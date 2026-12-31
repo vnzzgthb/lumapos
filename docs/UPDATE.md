@@ -2,6 +2,12 @@
 
 Untuk VPS yang sesuai dengan konstanta `SITE` di `scripts/lumapos_10b.py`, dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
 
+## Tahap 35C
+
+Cadangkan database dan selesaikan antrean lama sebelum pembaruan. Terapkan [SQL 34](../db/init/34-subscriber-email.sql) setelah SQL 33 sebelum menjalankan web baru. `bash update.sh` memasangnya pada VPS yang didukung. Migrasi menambahkan tabel preferensi, kampanye dan antrean serta izin khusus peran platform. Tidak ada persetujuan otomatis atau pengiriman retroaktif. Tidak ada kunci baru. Periksa konfigurasi di [panduan email](../README.md#tahap-35c--email-pelanggan-lumapos), lalu jalankan `bash update.sh verify` dan `bash update.sh ready`.
+
+Bila perlu kembali ke versi web sebelumnya, hentikan antrean promo lebih dahulu, catat pengiriman yang sudah diterima penyedia dan pertahankan tabel baru. Versi lama tidak memproses antrean atau permintaan berhenti promo. Pulihkan versi dengan dukungan tautan berhenti sebelum membuka pengiriman lagi. Jangan memulihkan preferensi dari cadangan lama tanpa memeriksa permintaan berhenti terbaru.
+
 ## Tahap 34
 
 Setelah pembaruan jalankan `bash update.sh verify` dan `bash update.sh ready`. Untuk penjualan langganan mandiri, ikuti [daftar pemeriksaan peluncuran](TAHAP-34.md) dan jalankan `bash update.sh launch` di luar jam ramai. Tidak ada migrasi tambahan setelah SQL 33. Konfigurasi email bantuan publik yang berubah memerlukan build, meskipun commit aplikasi sama. Nomor bantuan pemilik tetap di server. Lakukan perubahan kontak dalam jendela pemeliharaan.

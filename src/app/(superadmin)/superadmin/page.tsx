@@ -1,5 +1,6 @@
 'use client';
 import { SecurityMonitor, useAdminConfirmation } from "@/components/AdminSecurity";
+import EmailCenter from "./EmailCenter";
 import SupportDesk from "@/components/SupportDesk";
 import AccountSecurity from "@/components/AccountSecurity";
 import Image from "next/image";
@@ -315,6 +316,7 @@ export default function SuperAdminPage() {
           </button>
           {desk && <SupportDesk admin scope="superadmin"/>}
         </section>}
+        {tenantsQuery.data && <EmailCenter confirm={confirmAction} />}
         <BillingSummary tenants={tenants} onOpen={setBilling} />
         {/* Kartu Kredensial Sekali Salin */}
         {issuedCred && (

@@ -85,6 +85,17 @@ BEGIN
    GRANT EXECUTE ON FUNCTION public.post_stock_receipt(uuid,bigint,text,boolean) TO lumapos_app;
    GRANT SELECT ON public.inventory_valued TO lumapos_app;
  END IF;
+ IF to_regclass('public.platform_email_jobs') IS NOT NULL THEN
+   DROP POLICY IF EXISTS mail_service ON public.platform_promo_preferences;
+   CREATE POLICY mail_service ON public.platform_promo_preferences TO lumapos_platform USING (true) WITH CHECK (true);
+   DROP POLICY IF EXISTS mail_service ON public.platform_campaigns;
+   CREATE POLICY mail_service ON public.platform_campaigns TO lumapos_platform USING (true) WITH CHECK (true);
+   DROP POLICY IF EXISTS mail_service ON public.platform_email_jobs;
+   CREATE POLICY mail_service ON public.platform_email_jobs TO lumapos_platform USING (true) WITH CHECK (true);
+   GRANT SELECT,INSERT,UPDATE(recipient,token,opted_in_at,opted_out_at) ON public.platform_promo_preferences TO lumapos_platform;
+   GRANT SELECT,INSERT,UPDATE(cancelled_at) ON public.platform_campaigns TO lumapos_platform;
+   GRANT SELECT,INSERT,UPDATE(state,retry_at,attempts,accepted_at) ON public.platform_email_jobs TO lumapos_platform;
+ END IF;
  IF to_regclass('public.platform_tickets') IS NOT NULL THEN
    DROP POLICY IF EXISTS ticket_scope ON public.platform_tickets;
    CREATE POLICY ticket_scope ON public.platform_tickets TO lumapos_platform

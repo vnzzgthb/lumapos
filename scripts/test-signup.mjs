@@ -57,7 +57,10 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.equal(resp.status, 200);
   const cookie = resp.headers.getSetCookie()[0].split(";")[0];
   const send = (body, n = 200) => request(path, cookie, body, null, n);
-  const otp = JSON.parse(readFileSync(cfg.TEST_MAIL_FILE, "utf8").trim()).text.match(/\d{6}/)[0];
+  const letters = readFileSync(cfg.TEST_MAIL_FILE, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const codes = letters.filter(m => m.subject === "Kode verifikasi LumaPOS" && m.to[0] === email);
+  assert.equal(codes.length, 1);
+  const otp = codes[0].text.match(/\d{6}/)[0];
   const pending = await request(path, cookie);
   assert.equal(pending.pending.email, email);
   assert(pending.pending.retryAfter > 0 && pending.pending.retryAfter <= 60);
@@ -204,6 +207,8 @@ export async function testSignup({ base, db, cfg, request, owner, admin, summary
   assert.equal((await support()).paid,1);
   assert.deepEqual((await summary()).referrals,[{referrer,code:"HEMAT",paid:1}]);
   assert.equal((await request("/api/owner/support",login)).paid,0);
+  const { testSubscriber } = await import("./test-subscriber.mjs");
+  await testSubscriber({ cfg, db, request, admin, owner, login, account });
   console.log("OK Referral terikat pemilik, pendaftaran saja, simulasi dikecualikan dan atribusi privat");
 }
 async function testMail(cfg, db, license) {

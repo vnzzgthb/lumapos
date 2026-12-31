@@ -43,6 +43,7 @@ MIGRATIONS = (
     ("31-security-events.sql", "e6b6481aac65ef1f2ef914296c6e81d1f229de13e28571e5c6a3925abc650e16"),
     ("32-checkout-reliability.sql", "b8eb906aaf8618b095e7e6a8d0535c0c6c496c6aeee4e5b5d458dc3afafd7979"),
     ("33-member-care.sql", "11d868722e6e4ac136ac791a77be07dbbf86fe36c8a0c902d6377c81a0c7b586"),
+    ("34-subscriber-email.sql", "55f2784b8db6e57cf466f33d6e96f5c9284bc99ef501929c98f8d4649560f8a7"),
 )
 LOCAL = 'http://127.0.0.1:3200'
 

@@ -335,7 +335,7 @@ class ArchiveCheck(unittest.TestCase):
                 self.assertTrue((f/'release.tar').is_file())
 
     def test_schema_guard(self):
-        files=['15-tenant-retirement.sql','16-ledger-reconciliation.sql','17-shift-lookup.sql','18-license-management.sql','19-account-postings.sql','20-kds-status.sql','21-shift-waiver.sql','22-stock-postings.sql','23-commerce.sql','24-native-qris.sql','25-qris-mdr.sql','26-register-controls.sql','27-saas-billing.sql','28-flexible-billing.sql','29-self-service.sql','30-account-security.sql','31-security-events.sql','32-checkout-reliability.sql','33-member-care.sql']
+        files=['15-tenant-retirement.sql','16-ledger-reconciliation.sql','17-shift-lookup.sql','18-license-management.sql','19-account-postings.sql','20-kds-status.sql','21-shift-waiver.sql','22-stock-postings.sql','23-commerce.sql','24-native-qris.sql','25-qris-mdr.sql','26-register-controls.sql','27-saas-billing.sql','28-flexible-billing.sql','29-self-service.sql','30-account-security.sql','31-security-events.sql','32-checkout-reliability.sql','33-member-care.sql','34-subscriber-email.sql']
         for i in range(len(files)+1):
             replies=['t','\n'.join(files[:i])] if i else ['f']
             with self.subTest(installed=i), patch.object(u,'sql',side_effect=replies):

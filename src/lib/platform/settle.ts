@@ -1,3 +1,4 @@
+import { queueAccountMail } from "./mail";
 import type { PoolClient } from "pg";
 import { recordChange } from "./admin";
 
@@ -18,4 +19,5 @@ export async function settle(client: PoolClient, id: string, invoiceId: string, 
     [id, invoiceId],
   );
   await recordChange(client, id, "paid", actor);
+  await queueAccountMail(client, id, invoiceId);
 }

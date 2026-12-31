@@ -52,8 +52,9 @@ export function SubscriptionNotice({ businessId, owner, overview, data, expiryDa
           Perpanjang via WA Admin
         </a>}
       </section>}
-    {owner && (overview || bill || (left!==null&&left<=7)) && <div className="px-5 py-2 text-xs">
+    {owner && (overview || bill || (left!==null&&left<=7)) && <div className="flex flex-wrap items-center gap-x-4 px-5 py-2 text-xs">
       <a href="/renew" className="inline-flex min-h-10 items-center rounded-control bg-pastel-lilac px-4 font-bold text-accent-violet">Perpanjang langganan</a>
+      {overview && !hidden && <EmailPreference businessId={businessId} />}
     </div>}
     {owner && overview && !hidden && data?.invoices.some(i => i.status === "paid") &&
       <details onToggle={event => setExpanded(event.currentTarget.open)} className="bg-pastel-lilac/50 px-5 py-3 text-xs tabular-nums text-ink-primary">
@@ -62,4 +63,32 @@ export function SubscriptionNotice({ businessId, owner, overview, data, expiryDa
           : history.data ? <PaymentHistory history={history.data}/> : <p role="status">Memuat bukti pembayaran…</p>)}
       </details>}
   </>;
+}
+
+function EmailPreference({ businessId }: { businessId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const endpoint = "/api/owner/email";
+  const query = useQuery({
+    queryKey: ["owner-email", businessId], queryFn: () => apiFetch<{ enabled: boolean } | null>(endpoint),
+    retry: 1, gcTime: 0, refetchOnMount: "always",
+  });
+  if (!query.data) return null;
+  const enabled = query.data.enabled;
+  async function change() {
+    setBusy(true);
+    setError(false);
+    try {
+      await apiFetch(endpoint, { method: "POST", body: JSON.stringify({ enabled: !enabled }) });
+      if ((await query.refetch()).isError) setError(true);
+    } catch { setError(true); }
+    finally { setBusy(false); }
+  }
+  return <div>
+    <label className="flex min-h-11 cursor-pointer items-center gap-2">
+      <input type="checkbox" className="size-4 accent-accent-violet" checked={enabled} disabled={busy} onChange={change} />
+      Terima promo LumaPOS melalui email
+    </label>
+    {error && <p role="alert">Pilihan belum dapat dikonfirmasi. Muat ulang dan coba lagi.</p>}
+  </div>;
 }

@@ -210,6 +210,18 @@ with sync_playwright() as pw:
         owner.get_by_text("Riwayat langganan LumaPOS",exact=False).click()
         owner.get_by_text("Simulasi · Tanpa dana riil",exact=False).wait_for()
         assert "22.400" in owner.locator("body").inner_text()
+        promo = owner.get_by_role("checkbox", name="Terima promo LumaPOS melalui email")
+        promo.wait_for()
+        assert not promo.is_checked()
+        with owner.expect_response(lambda r: r.url.endswith("/api/owner/email") and r.request.method=="POST") as saved:
+            promo.click()
+        assert saved.value.ok
+        owner.locator("input[type=checkbox]:checked").first.wait_for()
+        assert promo.is_checked()
+        with owner.expect_response(lambda r: r.url.endswith("/api/owner/email") and r.request.method=="POST") as removed:
+            promo.click()
+        assert removed.value.ok
+        owner.wait_for_function("!document.querySelector('input[type=checkbox]:checked')")
         owner.context.close()
         referrer = signed_in(v["owner"])
         referrer.get_by_role("button", name="Pusat bantuan").click()
@@ -223,7 +235,19 @@ with sync_playwright() as pw:
         assert "48.000" in admin.locator("body").inner_text()
         admin.get_by_text("Harga harian & voucher", exact=False).click()
         assert admin.locator('select[name="ref-HEMAT"]').input_value() == v["referrer"]
+        admin.get_by_role("button", name="Pusat email pelanggan").click()
+        admin.get_by_label("Subjek", exact=True).fill("Paket hemat untuk toko")
+        admin.get_by_label("Isi promo", exact=True).fill("Uji pratinjau paket hemat")
+        admin.get_by_text("Uji pratinjau paket hemat", exact=True).last.wait_for()
+        assert admin.get_by_role("button", name="Kirim ke 0 pelanggan").is_disabled()
+        admin.get_by_role("button", name="Kirim uji ke pengelola").click()
+        admin.get_by_role("dialog", name="Konfirmasi Super Admin").wait_for()
+        admin.keyboard.press("Escape")
         admin.context.close()
+        p.goto(base + "/unsubscribe#00000000-0000-4000-8000-000000000001")
+        p.get_by_role("button", name="Berhenti menerima promo").click()
+        p.get_by_text("Permintaan diproses", exact=False).wait_for()
+        print("OK Preferensi promo, pratinjau Super Admin, konfirmasi dan berhenti tanpa login")
         print("OK Hak pemilik, riwayat simulasi dan kesehatan Superadmin")
         assert not errors, errors
         print("OK Daftar mandiri 360 px, ganti email, respons hilang, pemulihan OTP, diskon, muat ulang QRIS, aktivasi dan tautan masuk")

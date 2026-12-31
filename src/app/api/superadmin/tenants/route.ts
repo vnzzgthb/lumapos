@@ -1,3 +1,4 @@
+import { queueAccountMail } from "@/lib/platform/mail";
 import { confirmAdmin, requireSuperAdmin, recordChange } from "@/lib/platform/admin";
 import { NextResponse } from "next/server";
 import { validProfile, validQuota, type LicenseEvent } from "@/lib/platform/licenses";
@@ -152,6 +153,7 @@ export async function POST(request: Request) {
         [user.rows[0].id, normalizedEmail, businessLabel, maxOutlets, maxStaff, expiresAtIso, notes,
           session.email, strField(body.planName,60) || null, strField(body.contactPhone,24) || null]);
       await recordChange(client, wl.rows[0].id, "create", session.email);
+      await queueAccountMail(client, wl.rows[0].id);
       return wl.rows[0].id;
     });
     invalidateTenantAccessCache();

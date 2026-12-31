@@ -2,12 +2,12 @@
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '15s';
 WITH protected AS (
-  SELECT count(*)=29 AND bool_and(relrowsecurity) AS ok
+  SELECT count(*)=32 AND bool_and(relrowsecurity) AS ok
   FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND relname IN (
     'app_users','businesses','outlets','staff_memberships','active_sessions','orders','order_payments',
     'products','inventory_balances','financial_accounts','journal_entries','journal_lines',
     'order_financial_metrics','cashier_shifts','audit_logs','platform_owner_whitelist',
-    'platform_tickets','platform_invoices','platform_billing_runs','platform_pricing','platform_snap','platform_signups','platform_challenges','platform_mail','auth_limits','auth_resets','auth_factors','auth_devices','security_events')
+    'platform_promo_preferences','platform_campaigns','platform_email_jobs','platform_tickets','platform_invoices','platform_billing_runs','platform_pricing','platform_snap','platform_signups','platform_challenges','platform_mail','auth_limits','auth_resets','auth_factors','auth_devices','security_events')
 ), privileges AS (
   SELECT NOT has_column_privilege('lumapos_app','public.app_users','password_hash','SELECT')
     AND NOT has_any_column_privilege('lumapos_app','public.platform_owner_whitelist','SELECT,UPDATE')
@@ -46,8 +46,13 @@ WITH protected AS (
       WHERE has_any_column_privilege(role_name::name,'public.'||tbl,'SELECT,INSERT,UPDATE')
          OR has_table_privilege(role_name::name,'public.'||tbl,'DELETE,TRUNCATE'))
     AND NOT EXISTS (SELECT FROM (VALUES ('lumapos_app'),('lumapos_auth')) t(role_name)
-      CROSS JOIN (VALUES ('platform_signups'),('platform_challenges'),('platform_mail')) r(tbl)
+      CROSS JOIN (VALUES ('platform_signups'),('platform_challenges'),('platform_mail'),('platform_promo_preferences'),('platform_campaigns'),('platform_email_jobs')) r(tbl)
       WHERE has_any_column_privilege(role_name::name,'public.'||tbl,'SELECT,INSERT,UPDATE'))
+    AND NOT EXISTS (SELECT FROM (VALUES ('platform_promo_preferences'),('platform_campaigns'),('platform_email_jobs')) r(tbl)
+      WHERE NOT has_table_privilege('lumapos_platform','public.'||tbl,'SELECT')
+         OR NOT has_table_privilege('lumapos_platform','public.'||tbl,'INSERT')
+         OR NOT has_any_column_privilege('lumapos_platform','public.'||tbl,'UPDATE')
+         OR has_table_privilege('lumapos_platform','public.'||tbl,'DELETE,TRUNCATE,TRIGGER'))
     AND NOT EXISTS (
       SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace
         AND proname IN ('provision_signup','platform_counts','remove_staff_membership','retire_tenant','advance_kds_status',

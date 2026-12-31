@@ -79,6 +79,8 @@ export async function middleware(request: NextRequest) {
       !sameOriginWrite(request)) {
     return NextResponse.json({ error: "Asal permintaan tidak sesuai." }, { status: 403 });
   }
+  // Public opt-out is authorized only by its token. Keep the same-origin write check above.
+  if (pathname === "/unsubscribe" || pathname === "/api/unsubscribe") return NextResponse.next();
   const isProtected =
     isOwnerRoute ||
     isPosRoute ||
