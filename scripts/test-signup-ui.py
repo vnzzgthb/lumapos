@@ -18,10 +18,19 @@ with sync_playwright() as pw:
     errors = []
     p.on("pageerror", lambda err: errors.append(str(err)))
     p.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/") else r.abort())
+    def check_public_contact():
+        links = p.locator("a[href]").evaluate_all("links => links.map(a => a.href)")
+        assert not any(re.match(r"^(?:whatsapp:|https?://(?:wa\.me|(?:[a-z0-9-]+\.)*whatsapp\.com)/)", url, re.I)
+                       for url in links)
+        expected = os.getenv("NEXT_PUBLIC_SUPPORT_EMAIL", "").strip()
+        mail = [url.split("?", 1)[0] for url in links if url.lower().startswith("mailto:")]
+        assert mail == (["mailto:" + expected] if expected else [])
+
     try:
         writes = []
         p.on("request", lambda r: writes.append(r.url) if r.method == "POST" else None)
         p.goto(base + "/")
+        check_public_contact()
         for width in (320, 360, 768, 1280, 1920):
             p.set_viewport_size({"width": width, "height": 800})
             assert p.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -83,9 +92,13 @@ with sync_playwright() as pw:
         p.locator('button[aria-label="90 hari"][aria-pressed="true"]').wait_for()
         p.goto(base + "/signup?paket=777")
         p.get_by_label("Email pemilik").wait_for()
+        check_public_contact()
         assert not p.locator('[aria-label="777 hari"]').count()
         print("OK Beranda 320–1280 px, demo tanpa transaksi, informasi layanan dan pilihan paket")
         p.goto(base + "/login")
+        p.get_by_text("Daftar usaha baru").wait_for()
+        check_public_contact()
+        print("OK Kontak publik beranda, daftar dan login sesuai konfigurasi tanpa WhatsApp", flush=True)
         p.get_by_text("Daftar usaha baru").click()
         otp = p.get_by_label("Kode verifikasi")
         send = p.get_by_role("button", name="Kirim kode verifikasi")

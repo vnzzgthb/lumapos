@@ -48,8 +48,12 @@ jobs:
         run: |
           docker compose --env-file .env.local -f docker-compose.yml restart lumapos-web
           curl -fsS --retry 12 --retry-delay 3 --retry-all-errors http://127.0.0.1:3200/api/health | jq -e '.database == "connected"'
-          for page in / /login; do
-            curl -fsS -o /dev/null "http://127.0.0.1:3200$page"
+          for page in / /login /signup; do
+            curl -fsS -o "$RUNNER_TEMP/public.html" "http://127.0.0.1:3200$page"
+            if grep -Eiq 'href="(mailto:|whatsapp:|https?://(wa\.me|[^/]*whatsapp\.com)/)' "$RUNNER_TEMP/public.html"; then
+              echo "::error::Kontak publik muncul pada instalasi tanpa email bantuan"
+              exit 1
+            fi
           done
   application:
     runs-on: ubuntu-24.04
@@ -57,6 +61,7 @@ jobs:
     env:
       NEXT_TELEMETRY_DISABLED: '1'
       NEXT_OUTPUT_STANDALONE: 'true'
+      NEXT_PUBLIC_SUPPORT_EMAIL: 'support@example.invalid'
       NEXT_PUBLIC_ENABLE_DEMO_PREVIEW: 'false'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -85,6 +90,7 @@ jobs:
       - name: Jalankan tiap kelompok pada database lokal sementara
         run: |
           failed=0
+          npm audit --audit-level=moderate || failed=1
           for suite in integration security billing renewal checkout qris register commerce load stress; do
             echo "::group::$suite"
             npm run "test:$suite" || { echo "::error::Uji $suite gagal"; failed=1; }
