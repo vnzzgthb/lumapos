@@ -1,4 +1,4 @@
-name: Pemeriksaan operasional Linux
+name: Kesiapan rilis Linux
 on:
   workflow_dispatch:
   push:
@@ -15,6 +15,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
       - name: Siapkan rclone untuk uji salin lokal
         run: |
           sudo apt-get update -qq
@@ -26,6 +29,65 @@ jobs:
           for suite in install update backup restore readiness; do
             echo "::group::$suite"
             python3 -B "scripts/test-$suite.py" -v || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Instal Compose baru dan periksa koneksi PostgreSQL
+        run: bash install.sh docker
+      - name: Periksa halaman publik dan kesehatan setelah restart
+        run: |
+          docker compose --env-file .env.local -f docker-compose.yml restart lumapos-web
+          curl -fsS --retry 12 --retry-delay 3 --retry-all-errors http://127.0.0.1:3200/api/health | jq -e '.database == "connected"'
+          for page in / /login; do
+            curl -fsS -o /dev/null "http://127.0.0.1:3200$page"
+          done
+  application:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      NEXT_OUTPUT_STANDALONE: 'true'
+      NEXT_PUBLIC_ENABLE_DEMO_PREVIEW: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Siapkan PostgreSQL 16, Chrome dan pustaka pengujian
+        run: |
+          test -x /usr/lib/postgresql/16/bin/initdb
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          chrome=$(command -v google-chrome)
+          echo "LUMAPOS_CHROMIUM=$chrome" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install --only-binary=:all: playwright==1.66.1 qrcode==8.3.1 Pillow==13.0.0 zxing-cpp==3.2.3
+          echo "$RUNNER_TEMP/qa/bin" >> "$GITHUB_PATH"
+      - name: Bangun aplikasi produksi
+        run: |
+          npm ci --no-fund --no-audit
+          npm run lint
+          npm test
+          npm run build
+          cp -R .next/static .next/standalone/.next/
+          cp -R public .next/standalone/
+      - name: Jalankan tiap kelompok pada database lokal sementara
+        run: |
+          failed=0
+          for suite in integration security billing renewal checkout qris register commerce load stress; do
+            echo "::group::$suite"
+            npm run "test:$suite" || { echo "::error::Uji $suite gagal"; failed=1; }
             echo "::endgroup::"
           done
           exit "$failed"

@@ -82,7 +82,7 @@ with sync_playwright() as pw:
         branch_filter.select_option(value="")
         owner.get_by_label('Cari menu atau fitur').fill("QRIS")
         owner.get_by_role("button", name=re.compile("^Pengaturan QRIS toko")).click()
-        owner.get_by_label("Cabang toko", exact=True).select_option(value=v['outlet'])
+        owner.get_by_role("combobox", name="Cabang toko", exact=True).select_option(value=v['outlet'])
         assert branch_filter.input_value() == v['outlet']
         owner.on("dialog", lambda dlg: dlg.accept())
         owner.get_by_label("Unggah gambar statis").set_input_files(png(qr()))

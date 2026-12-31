@@ -319,7 +319,7 @@ async function reconcile(expectedSales,source=db){
   assert(times.every(t=>Number.isFinite(t)&&t>=0));
   console.log("Checkout → SSE p95/max ms",percentile(times,95),percentile(times,100));
   console.log("Rekonsiliasi lulus",sales.size,"nota,",sales.size*price,"IDR");
-  assert(Math.max(...times)<500,"Target lokal 500 ms terlampaui");
+  return Math.max(...times);
 }
 
 // Both databases are created inside this run's private, disposable loopback cluster.
@@ -339,8 +339,14 @@ async function restoreStressSnapshot(){
   const restored=new pg.Client({host,user,password,port:serverPort,database:scratch});
   await restored.connect();
   try{
+    // Simulate an overly broad default grant on the restored copy only.
+    await restored.query("GRANT SELECT ON public.platform_tickets TO PUBLIC");
     for(const script of ["restore-access","auth-role","runtime-roles"]){
       await restored.query(readFileSync("db/admin/"+script+".sql","utf8"));
+      if(script==="restore-access"){
+        const grants=await restored.query("SELECT has_table_privilege('lumapos_auth','public.platform_tickets','SELECT') AS exposed");
+        assert.equal(grants.rows[0].exposed,false);
+      }
     }
     assert.equal((await restored.query("SELECT 1 FROM active_sessions WHERE NOT is_revoked")).rowCount,0);
     const review=await restored.query(readFileSync("db/admin/release-review.sql","utf8"));
@@ -370,12 +376,12 @@ async function exercise(){
     await round(4);
     await round(20,60,true);
     await round(4);
-    await reconcile(1297);
-    await restoreStressSnapshot();
   } else {
     for(const count of [1,4,8,16]) await round(count);
-    await reconcile(349);
   }
+  const maxLatency=await reconcile(stress ? 1297 : 349);
+  if(stress) await restoreStressSnapshot();
+  assert(maxLatency<500,"Target lokal 500 ms terlampaui");
 }
 
 // Browser tests share the disposable server and isolated database with the load suite.
