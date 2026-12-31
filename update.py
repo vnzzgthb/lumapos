@@ -85,15 +85,16 @@ def private_config(original, live):
 
 
 def write_atomic(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.env.', suffix='.local', delete=False) as stream:
-        tmp = Path(stream.name)
-        try:
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, prefix='.env.', suffix='.local', delete=False)
+    tmp = Path(stream.name)
+    try:
+        with stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def compose(info, image, *args, timeout=120):

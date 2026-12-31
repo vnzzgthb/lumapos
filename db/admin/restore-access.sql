@@ -33,4 +33,7 @@ DO $monitor$ BEGIN IF to_regclass('public.security_events') IS NOT NULL THEN
 REVOKE ALL ON public.security_events FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.capture_security_event() FROM PUBLIC;
 END IF; END $monitor$;
+DO $tickets$ BEGIN IF to_regclass('public.platform_tickets') IS NOT NULL THEN
+REVOKE ALL ON public.platform_tickets FROM PUBLIC;
+END IF; END $tickets$;
 COMMIT;
