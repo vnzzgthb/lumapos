@@ -93,11 +93,11 @@ jobs:
           npm run build
           cp -R .next/static .next/standalone/.next/
           cp -R public .next/standalone/
-      - name: Jalankan tiap kelompok pada database lokal sementara
+      - name: Uji produktivitas kasir, privasi dasbor dan regresi pada database sementara
         run: |
           failed=0
           npm audit --audit-level=moderate || failed=1
-          for suite in integration security billing renewal checkout qris register commerce load stress; do
+          for suite in register integration security billing renewal checkout qris commerce load stress; do
             echo "::group::$suite"
             npm run "test:$suite" || { echo "::error::Uji $suite gagal"; failed=1; }
             echo "::endgroup::"

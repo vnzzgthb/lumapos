@@ -1,6 +1,8 @@
 'use client';
 
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
+import { DailyOverview } from "@/components/owner/DailyOverview";
+import { DashboardPrivacy } from "@/components/owner/OwnerShortcuts";
 import { Term, useBeginner } from "@/components/owner/Beginner";
 import { useActiveOutlets } from "@/components/owner/FilterScope";
 import { StartGuide, type SetupStatus } from "@/components/owner/StartGuide";
@@ -137,7 +139,9 @@ export default function OwnerOverviewPage() {
   const [chartMetric, setChartMetric] = useState<"revenue" | "gross_profit">("revenue");
   const [watchlistTab, setWatchlistTab] = useState<"top" | "low" | "ops">("top");
   const [activeCardIdx, setActiveCardIdx] = useState(0);
-
+  const { hidden } = useContext(DashboardPrivacy);
+  const mask = "••••";
+  const money = (amount: number) => hidden ? mask : formatIDR(amount);
   const { demoMode, me, meLoading } = useOwnerSession();
   const { selectedOutletId, startDate, endDate, setSelectedOutletId } = useOwnerFilterStore();
   const outlets = useActiveOutlets();
@@ -369,6 +373,9 @@ export default function OwnerOverviewPage() {
         <button type="button" className="ml-2 min-h-10 font-bold underline" onClick={() => void overviewQuery.refetch()}>Coba lagi</button>
       </div>
     );
+  const daily = <DailyOverview updated={overviewQuery.dataUpdatedAt} refreshing={overviewQuery.isFetching}
+    branch={selectedOutletId ? outlets.find(o => o.id === selectedOutletId)?.name || "Cabang terpilih" : "Semua cabang"} />;
+  const privateChart = <p className="py-10 text-center text-xs text-ink-secondary">Grafik disembunyikan</p>;
   const indicators = !demoMode && overviewQuery.data?.health;
   const low = data.low_stock[0];
   const sales = data.kpis.net_sales_delta;
@@ -379,9 +386,9 @@ export default function OwnerOverviewPage() {
       </h2>
       <div className="grid gap-2 text-xs tabular-nums sm:grid-cols-2 xl:grid-cols-4" aria-live="polite">
         {[
-          { href: "/owner/reports", flag: sales < 0,
-            label: sales ? `Penjualan ${sales < 0 ? "turun" : "naik"} ${Math.abs(sales).toLocaleString("id-ID")}%` : "Penjualan bersih",
-            advice: sales < 0 ? "Bandingkan produk terlaris dan diskon dengan periode sebelumnya."
+          { href: "/owner/reports", flag: !hidden && sales < 0,
+            label: !hidden && sales ? `Penjualan ${sales < 0 ? "turun" : "naik"} ${Math.abs(sales).toLocaleString("id-ID")}%` : "Penjualan bersih",
+            advice: hidden ? "Buka laporan untuk meninjau penjualan." : sales < 0 ? "Bandingkan produk terlaris dan diskon dengan periode sebelumnya."
               : sales > 0 ? "Cek margin dan ketersediaan produk terlaris dibanding periode sebelumnya."
               : data.kpis.net_sales > 0 ? "Lihat kontribusi tiap produk di laporan penjualan." : "Cek periode, cabang dan nota yang selesai." },
           { href: "/owner/inventory", flag: !!low, label: low ? "Stok menipis" : "Stok saat ini",
@@ -402,6 +409,7 @@ export default function OwnerOverviewPage() {
   );
   if (beginner) {
     return <div className="flex flex-col gap-4 text-ink-primary">
+      {daily}
       {guide}
       {health}
       <div className="grid gap-3 sm:grid-cols-3">
@@ -411,7 +419,7 @@ export default function OwnerOverviewPage() {
           { label: "Saldo usaha", value: data.kpis.total_balance, hint: "Saldo kas dan rekening saat ini" },
         ].map(item => <section key={item.label} className="bento-card min-w-0 p-4">
           <h2 className="text-sm font-semibold">{item.label}</h2>
-          <p className="mt-2 break-words text-xl font-bold tracking-tight tabular-nums">{formatIDR(item.value)}</p>
+          <p className="mt-2 break-words text-xl font-bold tracking-tight tabular-nums">{money(item.value)}</p>
           {item.hint ? <p className="mt-2 text-xs text-ink-secondary">{item.hint}</p> : <Term name="Laba bersih" />}
         </section>)}
       </div>
@@ -430,8 +438,8 @@ export default function OwnerOverviewPage() {
           <h2 className="mb-3 text-sm font-bold">Transaksi terbaru</h2>
           {!data.recent_transactions.length && <p className="text-sm text-ink-secondary">Belum ada transaksi pada periode ini. Periksa tanggal atau buka kasir untuk berjualan.</p>}
           {data.recent_transactions.slice(0, 5).map(tx => <div key={tx.id} className="flex justify-between gap-2 border-t border-pastel-lilac py-3 text-xs">
-            <span className="min-w-0 break-words">{tx.title}<span className="mt-1 block text-ink-secondary">{tx.date}</span></span>
-            <strong className="shrink-0 tabular-nums">{tx.direction === "in" ? "+" : "−"}{formatIDR(tx.amount)}</strong>
+            <span className="min-w-0 break-words">{hidden ? mask : tx.title}<span className="mt-1 block text-ink-secondary">{tx.date}</span></span>
+            <strong className="shrink-0 tabular-nums">{hidden ? "" : tx.direction === "in" ? "+" : "−"}{money(tx.amount)}</strong>
           </div>)}
         </section>
         <section className="bento-card p-4">
@@ -452,6 +460,7 @@ export default function OwnerOverviewPage() {
       className="flex flex-col gap-3.5"
     >
       {/* Panduan Mulai Cepat untuk UMKM baru yang belum memiliki transaksi */}
+      {daily}
       {guide}
       {health}
 
@@ -480,11 +489,11 @@ export default function OwnerOverviewPage() {
                     {kpi.label}
                   </p>
                   <p className="mt-1 break-words text-[14px] xl:text-[15px] font-bold tracking-tight text-ink-primary tabular-nums">
-                    <AnimatedNumber value={kpi.value} />
+                    {hidden ? mask : <AnimatedNumber value={kpi.value} />}
                   </p>
                 </div>
               </div>
-              <div className="mt-3.5 flex items-center gap-1.5 text-[11px] font-semibold">
+              {!hidden && <div className="mt-3.5 flex items-center gap-1.5 text-[11px] font-semibold">
                 <span
                   className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full px-2 py-0.5 tabular-nums ${
                     isPositive
@@ -500,7 +509,7 @@ export default function OwnerOverviewPage() {
                   {Math.abs(kpi.delta)}%
                 </span>
                 <span className="font-normal text-ink-muted">vs periode sebelumnya</span>
-              </div>
+              </div>}
             </motion.div>
           );
         })}
@@ -516,9 +525,9 @@ export default function OwnerOverviewPage() {
               <div className="mt-1 flex flex-wrap items-center gap-2" aria-live="polite" aria-atomic="true">
                 <span className="text-xl font-bold tracking-tight text-ink-primary tabular-nums">
                   <span className="sr-only">{showingProfit ? "Laba kotor" : "Omzet"} </span>
-                  {formatIDR(chartTotal.toNumber())}
+                  {money(chartTotal.toNumber())}
                 </span>
-                {!showingProfit && (
+                {!hidden && !showingProfit && (
                   <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
                     data.kpis.net_sales_delta < 0 ? "bg-semantic-downBg text-semantic-down" : "bg-semantic-upBg text-semantic-up"
                   }`}>
@@ -552,7 +561,7 @@ export default function OwnerOverviewPage() {
               </button>
             </div>
           </div>
-          <PastelSplineChart data={data.balance_series} metric={chartMetric} />
+          {hidden ? privateChart : <PastelSplineChart data={data.balance_series} metric={chartMetric} />}
         </motion.section>
 
         {/* Donut Chart */}
@@ -564,7 +573,7 @@ export default function OwnerOverviewPage() {
             </span>
           </div>
           <div className="my-auto flex flex-1 items-center justify-center">
-            {data.category_breakdown.length === 0 ? (
+            {hidden ? privateChart : data.category_breakdown.length === 0 ? (
               <p className="py-10 text-center text-xs text-ink-muted">
                 Belum ada komposisi penjualan pada periode terpilih.
               </p>
@@ -601,7 +610,7 @@ export default function OwnerOverviewPage() {
                   className="flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 transition hover:bg-pastel-lilac/40"
                 >
                   <div className="min-w-0">
-                    <p className="truncate text-xs font-semibold text-ink-primary">{tx.title}</p>
+                    <p className="truncate text-xs font-semibold text-ink-primary">{hidden ? mask : tx.title}</p>
                     <p className="truncate text-[11px] text-ink-muted">{tx.date}</p>
                   </div>
                   <span
@@ -609,7 +618,7 @@ export default function OwnerOverviewPage() {
                       tx.direction === "in" ? "text-semantic-up" : "text-semantic-down"
                     }`}
                   >
-                    {tx.direction === "in" ? "+" : "-"} {formatIDR(tx.amount)}
+                    {hidden ? "" : tx.direction === "in" ? "+" : "-"} {money(tx.amount)}
                   </span>
                 </div>
               ))
@@ -636,18 +645,18 @@ export default function OwnerOverviewPage() {
           <div className="flex gap-3">
             <div className="account-card-pastel relative flex flex-1 flex-col justify-between overflow-hidden rounded-2xl p-4 text-white shadow-bento min-h-[158px]">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold opacity-95">{activeAccount.name}</span>
+                <span className="text-xs font-semibold opacity-95">{hidden ? mask : activeAccount.name}</span>
                 <CreditCard className="h-4 w-4 opacity-90" strokeWidth={1.75} />
               </div>
               <div className="my-3">
-                <p className="font-mono text-[11px] opacity-85">{activeAccount.number}</p>
+                <p className="font-mono text-[11px] opacity-85">{hidden ? mask : activeAccount.number}</p>
                 <p className="mt-1 text-xl font-bold tracking-tight tabular-nums">
-                  {formatIDR(activeAccount.balance)}
+                  {money(activeAccount.balance)}
                 </p>
               </div>
               <div className="flex items-center justify-between text-[11px] opacity-90">
-                <span>{activeAccount.holder}</span>
-                <span>{activeAccount.type}</span>
+                <span>{hidden ? mask : activeAccount.holder}</span>
+                <span>{hidden ? mask : activeAccount.type}</span>
               </div>
             </div>
 
@@ -667,7 +676,7 @@ export default function OwnerOverviewPage() {
               <button
                 key={acc.id}
                 onClick={() => setActiveCardIdx(idx)}
-                aria-label={acc.name}
+                aria-label={hidden ? "Rekening " + (idx + 1) : acc.name}
                 className={`h-2 rounded-full transition-all ${
                   idx === safeCardIdx ? "w-6 bg-accent-violet" : "w-2 bg-pastel-lavender/60"
                 }`}
@@ -814,8 +823,8 @@ export default function OwnerOverviewPage() {
                   <div className="text-right tabular-nums shrink-0">
                     {watchlistTab === "top" ? (
                       <>
-                        <p className="text-xs font-bold text-ink-primary">{formatIDR(item.value)}</p>
-                        {item.delta !== 0 && (
+                        <p className="text-xs font-bold text-ink-primary">{money(item.value)}</p>
+                        {!hidden && item.delta !== 0 && (
                           <p className="text-[11px] font-semibold text-semantic-up">
                             +{item.delta}%
                           </p>
@@ -843,12 +852,12 @@ export default function OwnerOverviewPage() {
               <h2 className="text-sm font-bold text-ink-primary">Arus Kas (Cash Flow)</h2>
               <div className="mt-1 flex items-center gap-2">
                 <span className="text-lg font-bold text-ink-primary tabular-nums">
-                  {formatIDR(data.kpis.net_cash_flow)}
+                  {money(data.kpis.net_cash_flow)}
                 </span>
-                <span className="rounded-full bg-semantic-upBg px-2 py-0.5 text-[11px] font-semibold text-semantic-up tabular-nums">
+                {!hidden && <span className="rounded-full bg-semantic-upBg px-2 py-0.5 text-[11px] font-semibold text-semantic-up tabular-nums">
                   {data.kpis.cash_flow_delta >= 0 ? "+" : ""}
                   {data.kpis.cash_flow_delta}%
-                </span>
+                </span>}
               </div>
             </div>
             <div className="flex items-center gap-3 text-[11px] text-ink-secondary">
@@ -860,7 +869,7 @@ export default function OwnerOverviewPage() {
               </span>
             </div>
           </div>
-          <PastelCashFlowBars data={data.cash_flow_bars} />
+          {hidden ? privateChart : <PastelCashFlowBars data={data.cash_flow_bars} />}
         </motion.section>
       </div>
 
@@ -907,7 +916,7 @@ export default function OwnerOverviewPage() {
                 <div className="shrink-0 text-right tabular-nums">
                   <p className="text-[10px] font-medium text-ink-muted">Estimasi Laci</p>
                   <p className="text-sm font-bold text-accent-violet">
-                    {formatIDR(Number(sh.estimated_drawer_cash ?? 0))}
+                    {money(Number(sh.estimated_drawer_cash ?? 0))}
                   </p>
                 </div>
               </div>

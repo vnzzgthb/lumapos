@@ -11,7 +11,7 @@ import { DAY } from "@/lib/platform/licenses";
 
 const PaymentHistory = dynamic(() => import("@/components/Subscription").then(m => m.PaymentHistory));
 
-type Props = { businessId: string; owner: boolean; overview: boolean; data?: Subscription | null; expiryDays: number | null };
+type Props = { hidden?: boolean; businessId: string; owner: boolean; overview: boolean; data?: Subscription | null; expiryDays: number | null };
 type Subscription = { adminWa: string | null; expires_at: string | null; invoices: Statement[] };
 
 export function useOwnerSubscription(businessId: string | null | undefined, owner: boolean) {
@@ -22,13 +22,13 @@ export function useOwnerSubscription(businessId: string | null | undefined, owne
   });
 }
 
-export function SubscriptionNotice({ businessId, owner, overview, data, expiryDays }: Props) {
+export function SubscriptionNotice({ businessId, owner, overview, data, expiryDays, hidden = false }: Props) {
   const adminWa = owner && data?.adminWa;
   const bill = data?.invoices.find(i => i.status === "open");
   const [expanded, setExpanded] = useState(false);
   const history = useQuery({
     queryKey: ["owner-payments", businessId],
-    enabled: owner && overview && expanded,
+    enabled: owner && overview && !hidden && expanded,
     queryFn: async () => (await apiFetch<{ history: PaidBill[] }>("/api/renew", { cache: "no-store" })).history,
     retry: false,
     gcTime: 0,
@@ -42,7 +42,7 @@ export function SubscriptionNotice({ businessId, owner, overview, data, expiryDa
       <section className="flex flex-wrap items-center justify-between gap-2 border-b border-semantic-warn/25 bg-semantic-warnBg px-5 py-3 text-xs font-semibold text-semantic-warn sm:px-7">
         <div className="tabular-nums">
           {bill ? <>
-            <strong>Tagihan LumaPOS {invoiceNumber(bill.number)} · {formatIDR(bill.amount)}</strong>
+            <strong>Tagihan LumaPOS {invoiceNumber(bill.number)} · {hidden ? "••••" : formatIDR(bill.amount)}</strong>
             <p>{bill.plan_name || "Langganan"} · {bill.days} hari · Jatuh tempo {dateWIB(bill.due_at)}</p>
           </> : <strong>Lisensi usaha tersisa {Math.max(0, left ?? 0)} hari.</strong>}
           <p>{owner ? "Perpanjang sebelum akses kasir berakhir. Hubungi admin jika perlu bantuan." : "Hubungi pemilik usaha untuk perpanjangan."}</p>
@@ -55,7 +55,7 @@ export function SubscriptionNotice({ businessId, owner, overview, data, expiryDa
     {owner && (overview || bill || (left!==null&&left<=7)) && <div className="px-5 py-2 text-xs">
       <a href="/renew" className="inline-flex min-h-10 items-center rounded-control bg-pastel-lilac px-4 font-bold text-accent-violet">Perpanjang langganan</a>
     </div>}
-    {owner && overview && data?.invoices.some(i => i.status === "paid") &&
+    {owner && overview && !hidden && data?.invoices.some(i => i.status === "paid") &&
       <details onToggle={event => setExpanded(event.currentTarget.open)} className="bg-pastel-lilac/50 px-5 py-3 text-xs tabular-nums text-ink-primary">
         <summary className="cursor-pointer font-bold">Riwayat langganan LumaPOS{data?.expires_at && " · Aktif hingga " + dateWIB(data.expires_at)}</summary>
         {expanded && (history.isError ? <a href="/renew" className="block py-3 underline">Buka riwayat di halaman langganan</a>

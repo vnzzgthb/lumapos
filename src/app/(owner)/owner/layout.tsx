@@ -1,6 +1,8 @@
 'use client';
 import Image from "next/image";
-
+import { Star } from "lucide-react";
+import { DashboardPrivacy, OwnerShortcuts } from "@/components/owner/OwnerShortcuts";
+import { useDeviceList } from "@/hooks/useDeviceList";
 import { SubscriptionNotice, useOwnerSubscription } from "@/components/owner/SubscriptionNotice";
 import { FilterScope, useActiveOutlets } from "@/components/owner/FilterScope";
 import { useCallback, useEffect, useState } from "react";
@@ -151,8 +153,16 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
   const visibleNavItems = isWarehouseStaff
     ? OWNER_NAV_ITEMS.filter((i) => i.href === "/owner/inventory" || i.href === "/owner/purchases")
     : advancedPage ? [...simpleNav, advancedPage] : beginner ? simpleNav : OWNER_NAV_ITEMS;
-
-  const navRef = useActiveRail(pathname, calendarReady ? visibleNavItems.length : 0);
+  const deviceScope = demoMode ? "demo" : me?.businessId && me.userId
+    ? [me.businessId, me.userId, me.role, me.outletId ?? "central"].join(":") : "";
+  const pins = useDeviceList(deviceScope && "lumapos:pins:" + deviceScope);
+  const privacy = useDeviceList(deviceScope && "lumapos:privacy:" + deviceScope);
+  const hidden = !privacy.ready || privacy.ids.includes("hidden");
+  const maskDashboard = hidden && pathname === "/owner";
+  const pinned = pins.ids.includes(pathname);
+  const orderedNav = [...visibleNavItems].sort((a, b) =>
+    Number(pins.ids.includes(b.href)) - Number(pins.ids.includes(a.href)));
+  const navRef = useActiveRail(pathname + ":" + pins.ids.join(","), calendarReady ? visibleNavItems.length : 0);
   const query = quickSearch.trim().toLowerCase();
   // Search both familiar terms and accounting labels without exposing other roles' menus.
   const results = beginner ? [...simpleNav, ...OWNER_NAV_ITEMS.filter(item => !simplePages[item.href])] : visibleNavItems;
@@ -318,8 +328,8 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
               <ShieldAlert className="h-4 w-4" strokeWidth={1.75} />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold text-ink-primary">{liveToast.title}</p>
-              <p className="mt-0.5 text-[11px] text-ink-secondary">{liveToast.detail}</p>
+              <p className="text-xs font-bold text-ink-primary">{maskDashboard ? "Pemberitahuan usaha" : liveToast.title}</p>
+              <p className="mt-0.5 text-[11px] text-ink-secondary">{maskDashboard ? "Buka menu terkait untuk melihat detail." : liveToast.detail}</p>
               <Link
                 href={liveToast.href}
                 onClick={() => setLiveToast(null)}
@@ -356,7 +366,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
               )}
             </div>
             <nav ref={navRef} aria-label="Menu pengelola" className="scroll-panel flex gap-1 overflow-x-auto pb-1.5 md:flex-col md:overflow-visible md:pb-0">
-              {visibleNavItems.map((item) => {
+              {orderedNav.map((item) => {
                 const Icon = item.icon;
                 const isActive =
                   item.href === "/owner"
@@ -384,6 +394,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                     <span className="relative z-10 flex items-center gap-3">
                       <Icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
                       <span>{item.label}</span>
+                      {pins.ids.includes(item.href) && <Star aria-hidden size={13} fill="currentColor" strokeWidth={1.75} />}
                     </span>
                     {item.href === "/owner/security" && pendingApprovals > 0 && (
                       <span className="relative z-10 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-semantic-down px-1.5 text-[10px] font-bold text-white tabular-nums">
@@ -407,7 +418,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                 <HelpCenter scope={member ? modeKey : undefined} />
               </div>
             )}
-
+            {!isWarehouseStaff && deviceScope && <OwnerShortcuts scope={deviceScope} path={pathname} menus={visibleNavItems} />}
           </div>
 
           <div className="mt-2 hidden flex-col gap-2 md:flex">
@@ -475,9 +486,16 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
         <div className="flex flex-1 flex-col min-w-0">
           <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/60 px-3 py-2 md:gap-3 md:px-5 md:py-3">
             <div>
-              <h1 className="text-xl font-bold tracking-tight text-ink-primary">
-                {activeMeta.title}
-              </h1>
+              <div className="flex items-center gap-1">
+                <h1 className="text-xl font-bold tracking-tight text-ink-primary">{activeMeta.title}</h1>
+                {pins.ready && visibleNavItems.some(item => item.href === pathname) && (
+                  <button type="button" aria-label="Favorit menu ini" aria-pressed={pinned}
+                    title={pinned ? "Lepas dari favorit" : "Sematkan menu di atas"} onClick={() => pins.toggle(pathname)}
+                    className="grid size-10 shrink-0 place-items-center rounded-full text-ink-secondary hover:bg-pastel-lilac aria-pressed:text-accent-violet">
+                    <Star size={18} strokeWidth={1.75} fill={pinned ? "currentColor" : "none"} />
+                  </button>
+                )}
+              </div>
               <p className="hidden text-xs text-ink-secondary sm:block">{activeMeta.subtitle}</p>
             </div>
 
@@ -689,7 +707,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
 
           {!demoMode && me?.businessId && (
             <SubscriptionNotice owner={me.role === "owner"} businessId={me.businessId} overview={pathname === "/owner"}
-              data={member} expiryDays={expiryDaysLeft} />
+              hidden={maskDashboard} data={member} expiryDays={expiryDaysLeft} />
           )}
 
           <main id="owner-content" tabIndex={-1} className="min-w-0 flex-1 px-3 pt-3 pb-20 sm:px-4 sm:pt-4 md:pb-5">
@@ -698,7 +716,9 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                 {advancedPage.label} tetap terbuka. Pilih Lanjutan untuk melihat semua menu.
               </p>
             )}
-            <BeginnerContext.Provider value={beginner}>{children}</BeginnerContext.Provider>
+            <DashboardPrivacy.Provider value={{ hidden, toggle: () => privacy.toggle("hidden") }}>
+              <BeginnerContext.Provider value={beginner}>{children}</BeginnerContext.Provider>
+            </DashboardPrivacy.Provider>
           </main>
         </div>
       </div>

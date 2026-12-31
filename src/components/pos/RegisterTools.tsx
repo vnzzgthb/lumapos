@@ -112,7 +112,7 @@ export function RegisterTools({ scope, view, status, pending, busy, sync, paper,
           <button type="button" className={control + " w-full"} onClick={() => { dialog.current?.close(); focusScan(); }}>
             <ScanBarcode className="mr-2 inline" size={17} strokeWidth={1.75}/>Siapkan pemindai barcode
           </button>
-          <p className="text-xs leading-relaxed text-ink-secondary">Atur pemindai sebagai keyboard dengan akhiran Enter. F2 untuk mencari, F4 untuk kamera, F8 untuk bayar, Esc untuk kembali.</p>
+          <p className="text-xs leading-relaxed text-ink-secondary">Atur pemindai sebagai keyboard dengan akhiran Enter. F2 untuk mencari, F3 untuk favorit, F4 untuk kamera, F7 untuk kalkulator, F8 untuk bayar, Esc untuk kembali.</p>
         </div>
       </dialog>
     </>

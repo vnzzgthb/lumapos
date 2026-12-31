@@ -1,5 +1,7 @@
 'use client';
-
+import { Star } from "lucide-react";
+import { TillCalculator } from "@/components/pos/TillCalculator";
+import { useDeviceList } from "@/hooks/useDeviceList";
 import { useBankAccount, useQrisAccount } from "@/hooks/useQrisAccount";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -892,11 +894,22 @@ export default function PosCashierPage() {
     };
   }, [refreshOfflineCount, invalidatePos]);
 
-  const categoryRef = useActiveRail<HTMLDivElement>(activeCategory, categories.length);
+  const calculator = useRef<HTMLButtonElement>(null);
+  const favoritesKey = offlineScope ? "lumapos:products:" +
+    [offlineScope.businessId, offlineScope.userId, me?.role, offlineScope.outletId].join(":") : "";
+  const favorites = useDeviceList(favoritesKey);
+  const starred = useMemo(() => new Set(favorites.ids), [favorites.ids]);
+  const [favoriteScope, setFavoriteScope] = useState("");
+  const onlyFavorites = !!favoritesKey && favoriteScope === favoritesKey;
+  const toggleFavorites = useCallback(() => {
+    setActiveCategory("Semua");
+    setFavoriteScope(prev => prev === favoritesKey ? "" : favoritesKey);
+  }, [favoritesKey]);
+  const categoryRef = useActiveRail<HTMLDivElement>(onlyFavorites ? "favorites" : activeCategory, categories.length);
   const gridRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     gridRef.current?.scrollTo({ top: 0 });
-  }, [activeCategory, searchQuery, effectiveOutletId]);
+  }, [onlyFavorites, activeCategory, searchQuery, effectiveOutletId]);
 
   useEffect(() => {
     if (!categories.includes(activeCategory)) setActiveCategory("Semua");
@@ -959,10 +972,10 @@ export default function PosCashierPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dialog, submittingPay, checkoutSuccess, promoInputOpen, btPrinting]);
 
-  const hasCatalogFilter = Boolean(searchQuery.trim()) || activeCategory !== "Semua";
+  const hasCatalogFilter = onlyFavorites || Boolean(searchQuery.trim()) || activeCategory !== "Semua";
   const filteredProducts = useMemo(() => {
     return catalogItems.filter((p) => {
-      const matchCat = activeCategory === "Semua" || p.category === activeCategory;
+      const matchCat = onlyFavorites ? starred.has(p.id) : activeCategory === "Semua" || p.category === activeCategory;
       const q = searchQuery.trim().toLowerCase();
       const matchQuery =
         !q ||
@@ -971,7 +984,7 @@ export default function PosCashierPage() {
         p.barcode.toLowerCase().includes(q);
       return matchCat && matchQuery;
     });
-  }, [catalogItems, activeCategory, searchQuery]);
+  }, [catalogItems, activeCategory, searchQuery, onlyFavorites, starred]);
 
   const handleSelectProduct = (p: PosCatalogItem) => {
     const hasVariants = (p.variants?.length ?? 0) > 0;
@@ -1179,14 +1192,16 @@ export default function PosCashierPage() {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.repeat || e.isComposing ||
           dialog || promoInputOpen || document.querySelector("dialog[open]")) return;
       if (e.key === "F2") focusScan();
+      else if (e.key === "F3" && favorites.ready) toggleFavorites();
       else if (e.key === "F4") setCameraScanOpen(true);
+      else if (e.key === "F7") calculator.current?.click();
       else if (e.key === "F8") beginPayment();
       else return;
       e.preventDefault();
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [dialog, promoInputOpen, focusScan, beginPayment]);
+  }, [dialog, promoInputOpen, focusScan, beginPayment, toggleFavorites, favorites.ready]);
 
   const handleQuickCreateMember = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1938,7 +1953,7 @@ export default function PosCashierPage() {
                 <Camera className="h-3.5 w-3.5" strokeWidth={1.85} />
               </button>
             </div>
-
+            <TillCalculator key={favoritesKey} trigger={calculator} />
             {pendingOfflineCount > 0 && (
               <button
                 type="button"
@@ -1982,13 +1997,18 @@ export default function PosCashierPage() {
 
         {/* Category Filter Pills */}
         <div ref={categoryRef} className="scroll-panel mb-3 flex shrink-0 items-center gap-1.5 overflow-x-auto pb-1">
+          <button type="button" aria-pressed={onlyFavorites} aria-keyshortcuts="F3" title="Produk favorit (F3)"
+            disabled={!favorites.ready} onClick={toggleFavorites}
+            className="flex shrink-0 items-center gap-1 rounded-full bg-white/75 px-4 py-2 text-xs font-semibold text-ink-secondary aria-pressed:bg-pastel-lilac aria-pressed:text-accent-violet">
+            <Star size={15} strokeWidth={1.75} fill={onlyFavorites ? "currentColor" : "none"} /> Favorit
+          </button>
           {categories.map((cat) => {
-            const active = activeCategory === cat;
+            const active = !onlyFavorites && activeCategory === cat;
             return (
               <button
                 key={cat}
                 aria-pressed={active}
-                onClick={() => setActiveCategory(cat)}
+                onClick={() => { setFavoriteScope(""); setActiveCategory(cat); }}
                 className={`relative shrink-0 rounded-full px-4 py-2 text-xs font-semibold transition ${
                   active ? "text-accent-violet" : "bg-white/75 text-ink-secondary hover:bg-white"
                 }`}
@@ -2017,10 +2037,10 @@ export default function PosCashierPage() {
           <div className="mb-20 flex flex-1 flex-col items-center justify-center rounded-card border border-dashed border-pastel-lavender/70 bg-white/60 px-6 py-6 text-center md:mb-0 md:overflow-y-auto">
             <Package className="mb-2.5 h-8 w-8 text-accent-violet/60" strokeWidth={1.6} />
             <p className="text-sm font-bold text-ink-primary">
-              {hasCatalogFilter ? "Produk tidak ditemukan" : "Katalog cabang masih kosong"}
+              {onlyFavorites && !searchQuery.trim() ? "Belum ada produk favorit di cabang ini" : hasCatalogFilter ? "Produk tidak ditemukan" : "Katalog cabang masih kosong"}
             </p>
             <p className="mt-1 max-w-xs text-xs text-ink-secondary">
-              {hasCatalogFilter
+              {onlyFavorites && !searchQuery.trim() ? "Tekan bintang pada produk untuk menambahkannya ke favorit." : hasCatalogFilter
                 ? "Coba kata kunci atau kategori lain."
                 : "Periksa cabang yang dipilih atau minta pemilik menambahkan produk untuk cabang ini."}
             </p>
@@ -2033,6 +2053,7 @@ export default function PosCashierPage() {
                 onClick={() => {
                   setSearchQuery("");
                   setActiveCategory("Semua");
+                  setFavoriteScope("");
                 }}
                 className="mt-3 rounded-control bg-pastel-lilac px-3 py-2 text-xs font-semibold text-accent-violet"
               >
@@ -2055,13 +2076,13 @@ export default function PosCashierPage() {
                 .reduce((sum, i) => sum + i.qty, 0);
 
               return (
+                <div key={p.id} className="relative min-w-0">
                 <motion.button
-                  key={p.id}
                   whileTap={isOut ? undefined : { scale: 0.97 }}
                   transition={MOTION_SPRINGS.tactileTap}
                   onClick={() => handleSelectProduct(p)}
                   disabled={isOut}
-                  className={`bento-card relative flex flex-col rounded-tile p-3 text-left ${
+                  className={`bento-card relative flex h-full w-full min-w-0 flex-col rounded-tile p-3 text-left ${
                     isOut
                       ? "cursor-not-allowed opacity-55"
                       : "bento-card-interactive cursor-pointer"
@@ -2130,6 +2151,12 @@ export default function PosCashierPage() {
                     {formatIDR(orderType === "ojol" ? p.ojolPrice : p.sellPrice)}
                   </p>
                 </motion.button>
+                <button type="button" aria-label={"Favorit produk " + p.name} aria-pressed={starred.has(p.id)}
+                  disabled={!favorites.ready} onClick={() => favorites.toggle(p.id)}
+                  className="absolute left-2 top-2 z-10 grid size-10 place-items-center rounded-full bg-white/90 text-ink-secondary shadow-sm active:scale-90 aria-pressed:bg-ink-primary aria-pressed:text-white">
+                  <Star size={17} strokeWidth={1.75} fill={starred.has(p.id) ? "currentColor" : "none"} />
+                </button>
+                </div>
               );
             })}
           </div>
