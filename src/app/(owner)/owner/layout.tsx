@@ -418,7 +418,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
                 <HelpCenter scope={member ? modeKey : undefined} />
               </div>
             )}
-            {!isWarehouseStaff && deviceScope && <OwnerShortcuts scope={deviceScope} path={pathname} menus={visibleNavItems} />}
+            {!isWarehouseStaff && deviceScope && <OwnerShortcuts />}
           </div>
 
           <div className="mt-2 hidden flex-col gap-2 md:flex">

@@ -259,7 +259,11 @@ with sync_playwright() as w:
         btn("Hapus target").click()
         btn("Atur target").wait_for()
         btn("Pembaruan").click()
-        p.get_by_role("dialog", name="Pusat pembaruan").wait_for()
+        updates = p.get_by_role("dialog", name="Pusat pembaruan")
+        updates.wait_for()
+        updates_text = updates.inner_text()
+        assert "35A" not in updates_text and "35B" not in updates_text
+        assert "Pembaruan fitur" in updates_text and "Perbaikan" in updates_text
         btn("Tutup pembaruan").click()
         print("OK Target harian WIB per cabang, privasi dua mode dan pembaruan", flush=True)
         old_viewport = p.viewport_size
@@ -291,11 +295,9 @@ with sync_playwright() as w:
         btn("Favorit menu ini").click()
         rail = p.get_by_role("navigation", name="Menu pengelola")
         assert rail.get_by_role("link").first.get_attribute("href") == "/owner/accounting"
-        recent = p.get_by_role("group", name="Menu terakhir")
-        recent.locator('a[href="/owner"]').wait_for()
-        btn("Hapus riwayat menu").click()
-        assert not recent.count()
-        print("OK Sematkan menu dan hapus riwayat", flush=True)
+        assert not p.get_by_role("group", name="Menu terakhir").count()
+        assert "Terakhir dibuka" not in body()
+        print("OK Sematkan menu", flush=True)
         result = c.request.post(v['base'] + '/api/pos/shift', headers={'Origin': v['base']},
             data={'action': 'close_blind', 'shiftId': requests[0]['shift_id'], 'actualCash': 181000})
         assert result.ok and result.json()['data']['cash_variance'] == 1000
