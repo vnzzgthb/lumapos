@@ -347,5 +347,23 @@ class ArchiveCheck(unittest.TestCase):
         with patch.object(u,'MIGRATIONS',(('15-untested.sql',''),)), self.assertRaises(u.Halt):
             u.plan('temp')
 
+    def test_dynamic_site_url(self):
+        self.assertTrue(u.ops.valid_site('https://lumapos.digitune.web.id'))
+        self.assertTrue(u.ops.valid_site('https://pos.toko-baru.com:8443/'))
+        self.assertTrue(u.ops.valid_site('http://localhost:3200'))
+        self.assertFalse(u.ops.valid_site('https://bad host/path'))
+        self.assertFalse(u.ops.valid_site('ftp://example.com'))
+        self.assertEqual(
+            u.ops.site_url({'NEXT_PUBLIC_SITE_URL': 'https://pos.toko-baru.com/'}),
+            'https://pos.toko-baru.com',
+        )
+        self.assertIn(
+            'NEXT_PUBLIC_SITE_URL',
+            u.env_config.changed_settings(
+                {'NEXT_PUBLIC_SITE_URL': 'https://lumapos.digitune.web.id'},
+                {'NEXT_PUBLIC_SITE_URL': 'https://old.example.com'},
+            ),
+        )
+
 if __name__=='__main__':
     unittest.main()

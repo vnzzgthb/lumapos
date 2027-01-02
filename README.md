@@ -501,7 +501,7 @@ Harapkan HTTP 200, `status` bernilai `ok` dan `database` bernilai `connected`. [
 
 ### VPS Docker LumaPOS yang sudah aktif
 
-Khusus VPS Linux dengan domain yang sesuai konstanta `SITE` di `scripts/lumapos_10b.py`, dengan skema 14, konfigurasi Compose standar (metode A), tiga akun terbatas dan repo bersih di `/root/lumapos`. Alat ini memerlukan Bash, Python 3, Git, Docker Compose, curl, tar dan flock. Jalankan melalui SSH.
+Khusus VPS Linux dengan `NEXT_PUBLIC_SITE_URL` aktif di `.env.local`, dengan skema 14, konfigurasi Compose standar (metode A), tiga akun terbatas dan repo bersih di `/root/lumapos`. Alat ini memerlukan Bash, Python 3, Git, Docker Compose, curl, tar dan flock. Jalankan melalui SSH.
 
 ```bash
 bash /root/lumapos/update.sh

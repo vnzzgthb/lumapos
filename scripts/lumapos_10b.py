@@ -24,7 +24,33 @@ from urllib.parse import urlsplit
 REV = '496d96b5e5cff86cd37db4b418a25e9e6b3b6bdc'
 TREE = 'f413595ad35f621f17271e819339666575ebbfd1'
 BRANCH = 'main'
-SITE = 'https://lumapos.digitune.my.id'
+SITE = 'https://lumapos.digitune.web.id'
+
+def valid_site(url):
+    return bool(re.fullmatch(r'https?://[a-zA-Z0-9.-]+(?::[0-9]+)?', (url or '').strip().rstrip('/')))
+
+def site_url(env=None):
+    if env is not None:
+        val = (env.get('NEXT_PUBLIC_SITE_URL') or '').strip().rstrip('/')
+        if val:
+            return val
+    cfg = Path(__file__).resolve().parents[1] / '.env.local'
+    if cfg.is_file() and not cfg.is_symlink():
+        for raw in cfg.read_text(encoding='utf-8-sig').splitlines():
+            s = raw.strip()
+            if not s or s.startswith('#'):
+                continue
+            m = re.match(r'^(?:export\s+)?NEXT_PUBLIC_SITE_URL\s*=(.*)$', s)
+            if m:
+                v = m.group(1).strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                elif ' #' in v:
+                    v = v.split(' #', 1)[0].rstrip()
+                v = v.strip().rstrip('/')
+                if v:
+                    return v
+    return SITE
 WEB, DB = 'lumapos-web', 'lumapos-db'
 ENV = dict(os.environ, COMPOSE_ANSI='never')
 for k in ('LUMAPOS_RESTORE_SUFFIX','LUMAPOS_RESTORE_EXTERNAL','COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_PROFILES','COMPOSE_ENV_FILES',
@@ -280,7 +306,9 @@ def check(diagnostic=False):
         need(not any(identity(info[3]).get(k) for k in ('AUTH_DATABASE_URL','PLATFORM_DATABASE_URL')),
              'Koneksi terpisah sudah ada. Tinjau konfigurasi dahulu.')
     health('http://127.0.0.1:3200')
-    health(SITE)
+    live_site = site_url(identity(info[3]))
+    if live_site and live_site not in ('http://127.0.0.1:3200', 'http://localhost:3200'):
+        health(live_site)
     print('Web lokal dan domain publik terhubung ke database.')
     free=shutil.disk_usage(Path.home()).free // (1024**2)
     print('Ruang kosong di lokasi cadangan',free,'MiB. Periksa juga ruang Docker untuk image dan pemulihan.')
@@ -333,7 +361,9 @@ def prepare(info, folder, tag):
     cfg=json.loads(run(*compose,'config','--format','json',label='Validasi Compose'))
     svc=cfg['services'][WEB]
     args=svc['build']['args']
-    need(args['NEXT_PUBLIC_SITE_URL'].rstrip('/')==SITE and str(args['NEXT_PUBLIC_ENABLE_DEMO_PREVIEW']).lower()=='false',
+    target_site = (args.get('NEXT_PUBLIC_SITE_URL') or '').rstrip('/')
+    need(valid_site(target_site) and target_site == (svc['environment'].get('NEXT_PUBLIC_SITE_URL') or '').rstrip('/') and
+         str(args['NEXT_PUBLIC_ENABLE_DEMO_PREVIEW']).lower()=='false',
          'Sesuaikan NEXT_PUBLIC_SITE_URL dan nonaktifkan mode demo di .env.local.')
     for service,path,old in [(WEB,'/app/uploads',web),(DB,'/var/lib/postgresql/data',db)]:
         names=[v['source'] for v in cfg['services'][service]['volumes'] if v['target']==path and v['type']=='volume']
@@ -455,7 +485,11 @@ def verify(release=None):
     log=Path(current['Config']['Labels']['com.docker.compose.project.working_dir']).parent/'progress.txt'
     need(('target '+REV+' |') in log.read_text() and ('image baru '+current['Image']) in log.read_text(),
          'Image aktif berbeda dari log rilis.')
-    for base in ['http://127.0.0.1:3200',SITE]:
+    targets = ['http://127.0.0.1:3200']
+    pub = site_url(env)
+    if pub and pub not in ('http://127.0.0.1:3200', 'http://localhost:3200'):
+        targets.append(pub)
+    for base in targets:
         for attempt in range(20):
             try:
                 health(base)
@@ -588,10 +622,12 @@ def rollback(folder):
     need(inspect(WEB)['Id']==web['Id'] and inspect(DB)['Id']==state['db'] and status(DB,True)==(14,0,0),'Kondisi berubah.')
     run(*cmd,'up','-d','--no-deps','--no-build','--pull','never','--force-recreate',WEB,timeout=240)
     need(inspect(WEB)['Image']==old,'Image lama belum aktif.')
+    pub = site_url(identity(web))
     for attempt in range(20):
         try:
             health('http://127.0.0.1:3200')
-            health(SITE)
+            if pub and pub not in ('http://127.0.0.1:3200', 'http://localhost:3200'):
+                health(pub)
             break
         except (Halt,ValueError):
             if attempt==19:

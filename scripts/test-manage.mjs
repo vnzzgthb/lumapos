@@ -382,4 +382,13 @@ test("parseCliArgs, CLI dry-run, dan skrip .sh memakai LF murni serta menu [0-14
     false,
     "daily_backup.py tidak boleh memakai follow_symlinks (hanya Python 3.13+) agar kompatibel di VPS Python 3.10-3.12"
   );
+
+  const lumapos10bPy = readFileSync(path.join(root, "scripts/lumapos_10b.py"), "utf8");
+  assert.equal(
+    lumapos10bPy.includes("lumapos.digitune.my.id"),
+    false,
+    "lumapos_10b.py tidak boleh mengunci domain lama lumapos.digitune.my.id"
+  );
+  assert.equal(lumapos10bPy.includes("def valid_site("), true);
+  assert.equal(lumapos10bPy.includes("def site_url("), true);
 });

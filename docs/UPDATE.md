@@ -1,6 +1,6 @@
 # Memperbarui LumaPOS dari GitHub
 
-Untuk VPS yang sesuai dengan konstanta `SITE` di `scripts/lumapos_10b.py`, dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
+Untuk VPS yang memakai `NEXT_PUBLIC_SITE_URL` di `.env.local`, dengan Docker Compose, PostgreSQL 16, skema 14, dan koneksi terbatas dari rilis 10B. Semua kode berasal dari [main](https://github.com/vnzzgthb/lumapos/tree/main). Gunakan akun VPS yang menjalankan rilis sebelumnya.
 
 ## Tahap 35C
 

@@ -120,7 +120,9 @@ def check_config(info, image):
     args = svc['build']['args']
     need((args.get('NEXT_PUBLIC_SUPPORT_EMAIL') or '') == (env.get('NEXT_PUBLIC_SUPPORT_EMAIL') or ''),
          'Email bantuan saat build berbeda dari konfigurasi web.')
-    need(svc['image'] == image and args['NEXT_PUBLIC_SITE_URL'].rstrip('/') == SITE and
+    site = (args.get('NEXT_PUBLIC_SITE_URL') or '').rstrip('/')
+    need(svc['image'] == image and ops.valid_site(site) and
+         site == (env.get('NEXT_PUBLIC_SITE_URL') or '').rstrip('/') and
          str(args['NEXT_PUBLIC_ENABLE_DEMO_PREVIEW']).lower() == 'false' and
          not ops.conflicts(args,db_env['POSTGRES_PASSWORD']), 'Periksa image dan konfigurasi build.')
     for service, dest, old in ((WEB,'/app/uploads',web),(DB,'/var/lib/postgresql/data',db)):
@@ -181,7 +183,9 @@ def verify(info, expected):
             validate_web(identity(web),identity(info[4]))
             need(all(identity(web).get(k)==identity(info[3]).get(k) for k in PRIVATE), 'Kredensial berubah.')
             ops.health(LOCAL)
-            ops.health(SITE)
+            live_site = ops.site_url(identity(web))
+            if live_site and live_site not in (LOCAL, 'http://localhost:3200'):
+                ops.health(live_site)
             print('Web lokal, domain, volume dan koneksi RLS terverifikasi.')
             return
         except (Halt,ValueError):
@@ -420,7 +424,7 @@ def deploy(mode):
         print('Template dilengkapi. Tidak ada perubahan pada layanan.')
         return
     before=CONFIG.read_bytes()
-    rebuild_contact = 'NEXT_PUBLIC_SUPPORT_EMAIL' in changed
+    rebuild_contact = bool({'NEXT_PUBLIC_SUPPORT_EMAIL', 'NEXT_PUBLIC_SITE_URL'} & set(changed))
     if mode=='update' and (not synced or rebuild_contact):
         # A management-only transition can reuse the verified live application image.
         safe_paths=('docs/','scripts/','README.md','update.py','update.sh','.gitignore','.dockerignore','docker-compose.yml')

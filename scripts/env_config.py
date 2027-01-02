@@ -41,7 +41,7 @@ def supplement(original):
 def changed_settings(target, live):
     tracked = [name for _, name in template_keys()
                if name.startswith(('BILLING_', 'LUMAPOS_BILLING_')) or name in
-               ('AUTH_MFA_KEY', 'PLATFORM_SECURITY_EMAIL', 'NEXT_PUBLIC_SUPPORT_EMAIL')]
+               ('AUTH_MFA_KEY', 'PLATFORM_SECURITY_EMAIL', 'NEXT_PUBLIC_SUPPORT_EMAIL', 'NEXT_PUBLIC_SITE_URL')]
     changes = [name for name in tracked if (target.get(name) or '') != (live.get(name) or '')]
     # Explicitly setting an empty private number disables the legacy fallback.
     for name in ('ADMIN_WHATSAPP', 'NEXT_PUBLIC_ADMIN_WHATSAPP'):
