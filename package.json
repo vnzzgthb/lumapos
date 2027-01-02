@@ -19,7 +19,7 @@
     "test:security": "node scripts/test-load.mjs --security",
     "test:stress": "node scripts/test-load.mjs --stress",
     "test:load": "node scripts/test-load.mjs",
-    "test": "node --test scripts/test-pos-math.mjs scripts/test-offline-scope.mjs scripts/test-licenses.mjs scripts/test-hardware.mjs"
+    "test": "node --test scripts/test-pos-math.mjs scripts/test-offline-scope.mjs scripts/test-licenses.mjs scripts/test-hardware.mjs scripts/test-manage.mjs"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "6.0.0",

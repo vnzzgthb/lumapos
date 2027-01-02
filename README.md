@@ -87,7 +87,20 @@ Halaman publik menampilkan contoh layar kasir, stok dan penjualan, enam fitur ut
 
 Lihat [panduan paket, logo toko L, QRIS dan instalasi](docs/TAHAP-24.md). Midtrans hanya memproses pendaftaran dan perpanjangan LumaPOS. QRIS di kasir memakai kode milik toko. Konfirmasi manual setelah memeriksa pembayaran.
 
-**Instalasi otomatis opsional.** Untuk salinan Git baru, gunakan Node.js 24 dan pilih salah satu perintah berikut **sebelum** menyalin template. Instalasi tanpa Docker memerlukan PostgreSQL 16 khusus LumaPOS, psql dan npm. Docker memerlukan Compose dengan dukungan `--wait`.
+### Manajer 1-Pintu Adaptif (Rekomendasi Utama)
+
+Untuk penggunaan harian di **Windows, Linux, maupun Docker**, cukup jalankan **satu pintu** berikut—skrip otomatis mendeteksi OS, status Docker vs Native, serta `.env.local` Anda:
+
+| Sistem | Jalankan Menu Interaktif `[0–12]` | Contoh Perintah 1 Baris |
+| --- | --- | --- |
+| **Linux / macOS / WSL** | `bash lumapos.sh` | `bash lumapos.sh update`, `bash lumapos.sh backup`, `bash lumapos.sh doctor` |
+| **Windows (klik 2× / CMD)** | Klik 2× `lumapos.bat` | `lumapos.bat update`, `lumapos.bat doctor` |
+| **Windows (PowerShell)** | `.\lumapos.ps1` | `.\lumapos.ps1 update`, `.\lumapos.ps1 backup` |
+
+Menu di dalam **Manajer 1-Pintu** mencakup:
+`[1]` Install · `[2]` Update (auto-backup + migrasi SQL + cek sehat) · `[3]` Start/Restart · `[4]` Stop · `[5]` Backup · `[6]` Restore · `[7]` Diagnostik (`doctor`) · `[8]` Audit Produksi (`ready`/`launch`) · `[9]` Log · `[10]` Cloudflare Tunnel · `[11]` Jadwal Auto-Backup (Cron / Task Scheduler + `rclone`) · `[12]` Uninstall aman.
+
+**Instalasi otomatis 1 baris (opsional).** Untuk salinan Git baru, gunakan Node.js 24 dan pilih salah satu perintah berikut **sebelum** menyalin template (`install.sh` dan `install.ps1` otomatis memakai jalur adaptif yang sama):
 
 | Sistem | Perintah dari folder repo |
 | --- | --- |
@@ -534,6 +547,15 @@ Gunakan [reset.sh](reset.sh) hanya pada VPS Docker Compose yang dikelola [update
 5. Setelah sukses, masuk kembali sebagai Super Admin. Pastikan daftar pelanggan kosong. Buat usaha baru dan periksa cabang, kasir, saldo serta stok. Pastikan perangkat uji tidak mengirim antrean lama. Buat cadangan harian baru dengan `bash scripts/backup-lumapos.sh`, uji dengan `bash restore.sh check`, lalu jalankan `bash update.sh ready`. Cadangan harian sebelum reset masih memuat data lama.
 
 Jika perpindahan tertunda dan belum ada transaksi baru, gunakan `bash restore.sh rollback` dari folder aplikasi. Setelah sukses, rollback otomatis ini tidak berlaku lagi. Backup usaha lama yang tidak memiliki ID usaha bersama dengan instalasi baru memerlukan pemulihan manual. Reset tidak menghapus permanen data dari volume lama atau cadangan.
+
+### Uninstall aplikasi (Aman & Bertahap)
+
+Gunakan menu **`[12] Uninstall Aplikasi`** di `lumapos.sh` / `lumapos.bat` (atau `./lumapos.sh uninstall` / `.\lumapos.ps1 uninstall`):
+
+1. Menghentikan dan menghapus layanan `systemd` (Linux) atau container Docker (`docker compose down` **tanpa** menghapus volume).
+2. Membersihkan artefak build lokal (`.next`).
+3. Konfirmasi terpisah (default **Tidak**) jika Anda memang ingin menghapus data persisten (database/volume, `uploads`, dan `.env.local`).
+4. Folder cadangan (`~/lumapos-backups` atau `BACKUP_DIR`) **tidak pernah dihapus otomatis**.
 
 ## Backup dan pemulihan
 

@@ -14,8 +14,8 @@ class FreshInstall(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.repo = Path(work.name)
-        for path in ['.env.example','install.sh','scripts/install.mjs','db/admin/auth-role.sql',
-                     'db/admin/runtime-roles.sql','db/admin/readiness.sql']:
+        for path in ['.env.example','install.sh','lumapos.sh','scripts/install.mjs','scripts/manage.mjs',
+                     'db/admin/auth-role.sql','db/admin/runtime-roles.sql','db/admin/readiness.sql']:
             target = self.repo / path
             target.parent.mkdir(exist_ok=True, parents=True)
             shutil.copy(ROOT/path, target)

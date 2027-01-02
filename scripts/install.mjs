@@ -132,6 +132,21 @@ async function install() {
   );
   for (const file of ["auth-role", "runtime-roles"]) sql(read("db/admin/" + file + ".sql"));
   requireCheck(sql(read("db/admin/readiness.sql")) === "t", "Periksa isolasi ketiga role.");
+  const post14 = readdirSync("db/init")
+    .filter((f) => f.endsWith(".sql") && Number(f.split("-")[0]) >= 15)
+    .sort((a, b) => Number(a.split("-")[0]) - Number(b.split("-")[0]));
+  if (post14.length > 0) {
+    const rows = post14.map((f) => `(${Number(f.split("-")[0])}, '${f.replace(/'/g, "''")}')`).join(", ");
+    sql(
+      "BEGIN;\n" +
+        "CREATE TABLE IF NOT EXISTS public.lumapos_deployments (version integer PRIMARY KEY, filename text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());\n" +
+        "REVOKE ALL ON public.lumapos_deployments FROM PUBLIC;\n" +
+        "INSERT INTO public.lumapos_deployments(version, filename) VALUES " +
+        rows +
+        " ON CONFLICT (version) DO NOTHING;\n" +
+        "COMMIT;",
+    );
+  }
   if (docker) {
     run("docker", [...compose, "up", "-d", "--build", "--wait", "lumapos-web"], undefined, process.env, true);
     let ok = false;
