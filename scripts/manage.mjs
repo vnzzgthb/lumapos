@@ -742,6 +742,9 @@ async function cmdUpdate(opts, envInfo) {
   if (!envInfo.hasEnv) {
     throw new Error(".env.local tidak ditemukan. Jalankan Install terlebih dahulu.");
   }
+  if (existsSync(path.join(ROOT, ".git", "lumapos-restore.pending"))) {
+    throw new Error("Restore sebelumnya belum selesai. Periksa bash restore.sh rollback terlebih dahulu.");
+  }
   if (!opts.skipGit) {
     const remote = runSync("git", ["remote", "get-url", "origin"]).stdout.trim();
     if (!OFFICIAL_REPO_RE.test(remote)) {

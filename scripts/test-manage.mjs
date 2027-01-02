@@ -170,4 +170,16 @@ test("parseCliArgs dan uninstall --dry-run aman serta skrip .sh memakai LF murni
     const raw = readFileSync(path.join(root, shFile));
     assert.equal(raw.includes(Buffer.from("\r")), false, `${shFile} wajib memakai LF tanpa CRLF`);
   }
+
+  // Pastikan tidak ada flock deadlock saat memanggil manage.mjs atau backup-lumapos.sh
+  const lumaposSh = readFileSync(path.join(root, "lumapos.sh"), "utf8");
+  const nodeExecSection = lumaposSh.slice(
+    lumaposSh.indexOf("command -v node"),
+    lumaposSh.indexOf("Fallback VPS Docker")
+  );
+  assert.equal(nodeExecSection.includes("flock"), false, "Jalur Node di lumapos.sh dilarang menahan flock sebelum exec manage.mjs");
+  assert.equal(lumaposSh.includes("release_lock\n    bash scripts/backup-lumapos.sh"), true, "Fallback docker_update wajib melepas lock sebelum memanggil backup-lumapos.sh");
+  for (let i = 0; i <= 12; i += 1) {
+    assert.equal(lumaposSh.includes(`[${i}]`), true, `Fallback lumapos.sh wajib memuat menu [${i}]`);
+  }
 });
