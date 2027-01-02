@@ -2,6 +2,7 @@
 
 import { createContext, useRef } from "react";
 import { Sparkles, X } from "lucide-react";
+import { OwnerSidebarInstall } from "@/components/PwaInstall";
 
 export const DashboardPrivacy = createContext({ hidden: true, toggle: () => {} });
 
@@ -17,6 +18,7 @@ export function OwnerShortcuts() {
       >
         <Sparkles size={16} strokeWidth={1.75} /> Pembaruan
       </button>
+      <OwnerSidebarInstall />
       <dialog
         ref={dialog}
         aria-labelledby="owner-updates"

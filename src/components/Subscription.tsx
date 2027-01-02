@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Check, ChevronDown, MailCheck, QrCode, ReceiptText } from "lucide-react";
 import Decimal from "decimal.js";
 import { storefrontNames, type Plan } from "@/lib/platform/pricing";
@@ -19,56 +19,7 @@ export function Brand() {
   );
 }
 
-type InstallPrompt = Event & { prompt(): Promise<void> };
-export function InstallApp() {
-  const [prompt, setPrompt] = useState<InstallPrompt>();
-  const [hint, setHint] = useState(false);
-  const [installed, setInstalled] = useState(false);
-  useEffect(() => {
-    const available = (event: Event) => {
-      event.preventDefault();
-      setPrompt(event as InstallPrompt);
-    };
-    const done = () => setInstalled(true);
-    if (window.matchMedia("(display-mode: standalone)").matches) done();
-    window.addEventListener("beforeinstallprompt", available);
-    window.addEventListener("appinstalled", done);
-    return () => {
-      window.removeEventListener("beforeinstallprompt", available);
-      window.removeEventListener("appinstalled", done);
-    };
-  }, []);
-  if (installed) return null;
-  return (
-    <div className="text-center text-sm">
-      <button
-        type="button"
-        className="min-h-11 font-bold text-accent-violet underline"
-        onClick={async () => {
-          if (!prompt) {
-            setHint(!hint);
-            return;
-          }
-          try {
-            await prompt.prompt();
-          } catch {
-            setHint(true);
-          } finally {
-            setPrompt(undefined);
-          }
-        }}
-      >
-        Pasang LumaPOS di perangkat
-      </button>
-      {hint && (
-        <p role="status">
-          Di menu Chrome atau Edge, pilih Instal aplikasi atau Tambahkan ke layar utama jika tersedia. Di
-          Safari, buka Bagikan lalu Tambah ke Layar Utama. Anda tetap bisa memakai browser.
-        </p>
-      )}
-    </div>
-  );
-}
+export { LoginInstallCard as InstallApp } from "@/components/PwaInstall";
 
 export function PlanSummary({ plan, amount }: { plan: Plan; amount: number }) {
   return (

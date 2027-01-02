@@ -7,6 +7,7 @@ import { listLocalReceipts, type QueueScope } from "@/lib/offline/syncEngine";
 import { type PaperWidth, sendBluetooth, sendUsb } from "@/lib/pos/escposBluetooth";
 import { formatIDR } from "@/lib/utils";
 import { CustomerScreen, type CustomerView } from "./CustomerScreen";
+import { PosRegisterInstall } from "@/components/PwaInstall";
 
 const control = "min-h-11 rounded-control border border-pastel-lavender bg-white px-3 text-xs font-bold disabled:opacity-50";
 
@@ -109,6 +110,7 @@ export function RegisterTools({ scope, view, status, pending, busy, sync, paper,
             {message && <p role="status" className="text-xs font-semibold">{message}</p>}
           </section>
           <CustomerScreen view={view} />
+          <PosRegisterInstall />
           <button type="button" className={control + " w-full"} onClick={() => { dialog.current?.close(); focusScan(); }}>
             <ScanBarcode className="mr-2 inline" size={17} strokeWidth={1.75}/>Siapkan pemindai barcode
           </button>

@@ -56,6 +56,7 @@ with sync_playwright() as w:
             p.wait_for_timeout(330)
             fit()
             tools()
+            btn('Pasang aplikasi LumaPOS').wait_for()
             fit()
             close()
         print('responsive OK', flush=True)
@@ -196,8 +197,9 @@ with sync_playwright() as w:
         p.set_viewport_size({'width': 1280, 'height': 830})
         plus = btn('Tambah Roti uji')
         plus.wait_for()
+        qty_input = p.get_by_label('Jumlah Roti uji', exact=True)
         def quantity():
-            return int(plus.locator('..').locator('span').first.inner_text())
+            return int(qty_input.input_value())
         before_scan = quantity()
         assert before_scan == 1
         p.evaluate("document.activeElement.blur()")
@@ -205,6 +207,15 @@ with sync_playwright() as w:
         p.keyboard.press('Tab')
         p.wait_for_timeout(200)
         assert quantity() == before_scan + 1
+        qty_input.fill('5')
+        qty_input.press('Enter')
+        assert quantity() == 5 and '100.000' in body()
+        qty_input.fill('99')
+        qty_input.press('Enter')
+        assert quantity() == 6 and plus.is_disabled()
+        qty_input.fill('4')
+        qty_input.press('Enter')
+        assert quantity() == 4 and not plus.is_disabled()
         for _ in range(6):
             if plus.is_disabled():
                 break
@@ -265,7 +276,17 @@ with sync_playwright() as w:
         assert "35A" not in updates_text and "35B" not in updates_text
         assert "Pembaruan fitur" in updates_text and "Perbaikan" in updates_text
         btn("Tutup pembaruan").click()
-        print("OK Target harian WIB per cabang, privasi dua mode dan pembaruan", flush=True)
+        p.evaluate("""() => {
+          window.__pwaPrompted = 0;
+          const ev = new Event('beforeinstallprompt', { cancelable: true });
+          ev.prompt = async () => { window.__pwaPrompted += 1; };
+          ev.userChoice = Promise.resolve({ outcome: 'accepted', platform: 'web' });
+          window.dispatchEvent(ev);
+        }""")
+        btn("Pasang aplikasi").click()
+        p.get_by_text("Aplikasi terpasang", exact=True).wait_for()
+        assert p.evaluate("window.__pwaPrompted") == 1
+        print("OK Target harian WIB per cabang, privasi dua mode, pembaruan dan instalasi PWA", flush=True)
         old_viewport = p.viewport_size
         for screen in [320, 390, 768, 1280]:
             p.set_viewport_size({'width': screen, 'height': 820})

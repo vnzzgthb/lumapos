@@ -222,6 +222,124 @@ function MdrRateField({
   );
 }
 
+const MAX_MANUAL_CART_QTY = new Decimal(99999);
+
+function sumCartQty(list: Pick<CartItem, "qty">[]): number {
+  return list
+    .reduce((acc, i) => acc.plus(i.qty), new Decimal(0))
+    .toDecimalPlaces(4)
+    .toNumber();
+}
+
+function CartQtyInput({
+  item,
+  maxStock,
+  onSetQty,
+  onAuditDecrease,
+  onStockLimit,
+}: {
+  item: CartItem;
+  maxStock: Decimal;
+  onSetQty: (id: string, qty: number) => void;
+  onAuditDecrease: (item: CartItem, decreasedBy: number) => void;
+  onStockLimit: (message: string) => void;
+}) {
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState(() => String(item.qty));
+  const draftRef = useRef(String(item.qty));
+  const startQtyRef = useRef(item.qty);
+
+  const updateDraft = (next: string) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      aria-label={`Jumlah ${item.name}`}
+      title={`Ubah jumlah ${item.name}`}
+      value={focused ? draft : String(item.qty)}
+      onFocus={(e) => {
+        startQtyRef.current = item.qty;
+        updateDraft(String(item.qty));
+        setFocused(true);
+        e.currentTarget.select();
+      }}
+      onChange={(e) => {
+        const normalized = e.target.value.replace(/,/g, ".").replace(/[^0-9.]/g, "");
+        const dotIdx = normalized.indexOf(".");
+        const intPartRaw = dotIdx === -1 ? normalized : normalized.slice(0, dotIdx);
+        const decPart =
+          dotIdx === -1 ? null : normalized.slice(dotIdx + 1).replace(/\./g, "").slice(0, 4);
+        const intPart = intPartRaw.length > 1 ? intPartRaw.replace(/^0+/, "") || "0" : intPartRaw;
+        const cleaned = decPart === null ? intPart : `${intPart || "0"}.${decPart}`;
+
+        if (cleaned === "" || cleaned === ".") {
+          updateDraft(cleaned);
+          return;
+        }
+        const parsed = new Decimal(cleaned);
+        if (parsed.lte(0)) {
+          updateDraft(cleaned);
+          return;
+        }
+        const cap = maxStock.isFinite()
+          ? Decimal.min(maxStock, MAX_MANUAL_CART_QTY)
+          : MAX_MANUAL_CART_QTY;
+        if (parsed.gt(cap)) {
+          if (cap.gt(0)) {
+            const clamped = cap.toDecimalPlaces(4, Decimal.ROUND_DOWN).toNumber();
+            updateDraft(String(clamped));
+            onSetQty(item.id, clamped);
+            if (maxStock.isFinite() && maxStock.lte(MAX_MANUAL_CART_QTY)) {
+              onStockLimit(`Stok ${item.name} tersedia maksimal ${clamped}.`);
+            }
+          } else {
+            updateDraft(String(item.qty));
+            onStockLimit(`Stok ${item.name} tidak cukup.`);
+          }
+          return;
+        }
+        updateDraft(cleaned);
+        onSetQty(item.id, parsed.toDecimalPlaces(4, Decimal.ROUND_DOWN).toNumber());
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.currentTarget.blur();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          const startQty = startQtyRef.current;
+          updateDraft(String(startQty));
+          onSetQty(item.id, startQty);
+          e.currentTarget.blur();
+        }
+      }}
+      onBlur={() => {
+        const raw = draftRef.current;
+        const startQty = startQtyRef.current;
+        const isBlankOrZero =
+          raw === "" || raw === "." || !Number.isFinite(Number(raw)) || new Decimal(raw).lte(0);
+        if (isBlankOrZero) {
+          onSetQty(item.id, startQty);
+          setFocused(false);
+          return;
+        }
+        const finalQty = new Decimal(raw).toDecimalPlaces(4, Decimal.ROUND_DOWN).toNumber();
+        if (finalQty < startQty) {
+          const diff = new Decimal(startQty).minus(finalQty).toDecimalPlaces(4).toNumber();
+          if (diff > 0) onAuditDecrease(item, diff);
+        }
+        setFocused(false);
+      }}
+      className="h-8 w-11 rounded-lg border border-pastel-lilac bg-white px-1 text-center text-xs font-bold tabular-nums text-ink-primary transition focus:border-accent-violet focus:outline-none"
+    />
+  );
+}
+
 function playScanBeep() {
   try {
     const AudioCtx =
@@ -353,6 +471,7 @@ export default function PosCashierPage() {
     items,
     addItem: appendItem,
     updateQty,
+    setQty,
     setItemDiscount,
     setItemMeta,
     syncItemPrices,
@@ -459,7 +578,7 @@ export default function PosCashierPage() {
       p: PosCatalogItem,
       opts?: { variantId?: string | null; unitId?: string | null; qty?: number }
     ): number => {
-      const qty = Math.max(1, opts?.qty ?? 1);
+      const qty = opts?.qty !== undefined && opts.qty > 0 ? opts.qty : 1;
       const variant = opts?.variantId
         ? p.variants?.find((v) => v.id === opts.variantId)
         : undefined;
@@ -660,7 +779,10 @@ export default function PosCashierPage() {
           productId: item.productId,
           productNameSnapshot: item.name,
           cancelledQty,
-          cancelledValue: item.unitPrice * cancelledQty,
+          cancelledValue: new Decimal(item.unitPrice)
+            .times(cancelledQty)
+            .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+            .toNumber(),
           cartSnapshot: items,
         })
         .catch(() => {});
@@ -1235,13 +1357,16 @@ export default function PosCashierPage() {
   };
 
   const handleDecreaseItem = (item: CartItem) => {
-    logSilentCartCancel(item.qty <= 1 ? "item_removed" : "qty_decreased", item, 1);
-    updateQty(item.id, -1);
+    const current = usePosCartStore.getState().items.find((i) => i.id === item.id) ?? item;
+    const removedQty = Decimal.min(current.qty, 1).toDecimalPlaces(4).toNumber();
+    logSilentCartCancel(current.qty <= 1 ? "item_removed" : "qty_decreased", current, removedQty);
+    updateQty(current.id, -1);
   };
 
   const handleRemoveItem = (item: CartItem) => {
-    logSilentCartCancel("item_removed", item, item.qty);
-    removeItem(item.id);
+    const current = usePosCartStore.getState().items.find((i) => i.id === item.id) ?? item;
+    logSilentCartCancel("item_removed", current, current.qty);
+    removeItem(current.id);
   };
 
   const { account: qrisAccount, field: qrisField, message: qrisMessage } = useQrisAccount(ops?.financialAccounts);
@@ -1436,7 +1561,7 @@ export default function PosCashierPage() {
         orderType,
         paymentMethod: payMethod,
         itemsSummary: items.map((i) => `${i.qty}x ${i.name}`).join(", "),
-        itemCount: items.reduce((s, i) => s + i.qty, 0),
+        itemCount: sumCartQty(items),
         netAmount: grandTotalDue,
         paidAmount: paid,
         changeAmount: change,
@@ -2071,9 +2196,7 @@ export default function PosCashierPage() {
               const isOut = stock.soldOut(p, items);
               const isLow =
                 p.trackInventory && effectiveStock > 0 && effectiveStock <= p.reorderPoint;
-              const inCartQty = items
-                .filter((i) => i.productId === p.id)
-                .reduce((sum, i) => sum + i.qty, 0);
+              const inCartQty = sumCartQty(items.filter((i) => i.productId === p.id));
 
               return (
                 <div key={p.id} className="relative min-w-0">
@@ -2189,7 +2312,7 @@ export default function PosCashierPage() {
         >
           <span className="inline-flex items-center gap-2">
             <span className="flex h-6 min-w-[24px] items-center justify-center rounded-full bg-white/25 px-1.5 text-[11px] font-bold tabular-nums">
-              {items.reduce((sum, i) => sum + i.qty, 0)}
+              {sumCartQty(items)}
             </span>
             <span>Lihat Keranjang<span className="hidden min-[380px]:inline"> &amp; Bayar</span></span>
           </span>
@@ -2215,7 +2338,7 @@ export default function PosCashierPage() {
           <div>
             <p className="text-sm font-bold text-ink-primary">Keranjang Kasir</p>
             <p className="text-[11px] text-ink-secondary tabular-nums">
-              {items.reduce((sum, i) => sum + i.qty, 0)} item • {formatIDR(totals.netAmount)}
+              {sumCartQty(items)} item • {formatIDR(totals.netAmount)}
             </p>
           </div>
           <button
@@ -2417,7 +2540,7 @@ export default function PosCashierPage() {
                           </p>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1">
                         <motion.button
                           whileTap={{ scale: 0.92 }}
                           aria-label={`Kurangi ${item.name}`}
@@ -2426,9 +2549,15 @@ export default function PosCashierPage() {
                         >
                           <Minus className="h-3.5 w-3.5" strokeWidth={2} />
                         </motion.button>
-                        <span className="w-5 text-center text-xs font-bold tabular-nums">
-                          {item.qty}
-                        </span>
+                        <CartQtyInput
+                          item={item}
+                          maxStock={stock.maxQty(item, items)}
+                          onSetQty={setQty}
+                          onAuditDecrease={(target, diff) =>
+                            logSilentCartCancel("qty_decreased", target, diff)
+                          }
+                          onStockLimit={setScanNotice}
+                        />
                         <motion.button
                           whileTap={{ scale: 0.92 }}
                           aria-label={`Tambah ${item.name}`}
@@ -2443,7 +2572,7 @@ export default function PosCashierPage() {
                         <button
                           onClick={() => handleRemoveItem(item)}
                           aria-label="Hapus item"
-                          className="ml-0.5 flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:bg-semantic-downBg hover:text-semantic-down"
                         >
                           <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                         </button>

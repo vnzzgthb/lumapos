@@ -3,10 +3,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "framer-motion";
 import { useEffect, useState, type ReactNode } from "react";
+import { initPwaInstallCapture } from "@/components/PwaInstall";
 
 export function AppProviders({ children }: { children: ReactNode }) {
   useEffect(() => {
-    if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) return;
+    initPwaInstallCapture();
+    if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
     void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {
       // The online app remains usable if the browser blocks service workers.
     });

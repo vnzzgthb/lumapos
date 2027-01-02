@@ -34,5 +34,16 @@ export function stockWindow(catalog: PosCatalogItem[], reserved: StockLine[]) {
     return !fits({ productId: p.id }, cart) &&
       !p.uomConversions?.some(u => fits({ productId: p.id, conversionFactor: u.conversionFactor }, cart));
   }
-  return { fits, soldOut, remaining };
+  function maxQty(line: Selection & { id?: string }, cart: (StockLine & { id?: string })[]) {
+    const factor = new Decimal(line.conversionFactor ?? 1);
+    if (factor.lte(0)) return new Decimal(0);
+    const others = line.id ? cart.filter(c => c.id !== line.id) : cart;
+    const avail = remaining(line, others);
+    if (!avail.isFinite()) return new Decimal(Infinity);
+    if (avail.lte(0)) return new Decimal(0);
+    return factor.eq(1)
+      ? avail.toDecimalPlaces(4, Decimal.ROUND_DOWN)
+      : avail.div(factor).floor();
+  }
+  return { fits, soldOut, remaining, maxQty };
 }

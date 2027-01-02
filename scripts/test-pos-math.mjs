@@ -502,3 +502,42 @@ test("Custom MDR QRIS + EDC: pembulatan, batas persentase, split payment, dan ju
   assert.equal(sql01.includes("Biaya Admin / MDR QRIS / EDC Pelanggan"), true);
   assert.equal(sql01.includes("'4201', v_order.payment_surcharge_amount, 0.00"), true);
 });
+
+test("Input manual jumlah item keranjang POS mendukung batas stok, konversi UoM, desimal dan audit pengurangan", () => {
+  const root = process.cwd();
+  const posPage = fs.readFileSync(path.join(root, "src/app/(pos)/pos/page.tsx"), "utf8");
+  const cartStore = fs.readFileSync(path.join(root, "src/stores/usePosCartStore.ts"), "utf8");
+  const stockSrc = fs.readFileSync(path.join(root, "src/lib/pos/stock.ts"), "utf8");
+
+  assert.equal(cartStore.includes("setQty:"), true, "usePosCartStore wajib menyediakan setQty");
+  assert.equal(stockSrc.includes("function maxQty"), true, "stockWindow wajib menyediakan maxQty");
+  assert.equal(posPage.includes("function CartQtyInput"), true, "POS wajib memiliki input manual jumlah produk");
+  assert.equal(posPage.includes("aria-label={`Jumlah ${item.name}`}"), true, "Input jumlah produk wajib memiliki label aksesibilitas");
+  assert.equal(posPage.includes('logSilentCartCancel("qty_decreased", target, diff)'), true, "Pengurangan manual wajib tercatat di audit anti-fraud");
+});
+
+test("PWA instalasi mandiri PC & Android: manifest shortcuts, global capture, dan 3 titik kontrol tanpa li tambahan", () => {
+  const root = process.cwd();
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "public/manifest.json"), "utf8"));
+  const pwaSrc = fs.readFileSync(path.join(root, "src/components/PwaInstall.tsx"), "utf8");
+  const providersSrc = fs.readFileSync(path.join(root, "src/components/providers/AppProviders.tsx"), "utf8");
+  const subSrc = fs.readFileSync(path.join(root, "src/components/Subscription.tsx"), "utf8");
+  const ownerShortcuts = fs.readFileSync(path.join(root, "src/components/owner/OwnerShortcuts.tsx"), "utf8");
+  const registerTools = fs.readFileSync(path.join(root, "src/components/pos/RegisterTools.tsx"), "utf8");
+
+  assert.equal(manifest.display, "standalone", "Manifest wajib standalone agar terbuka tanpa UI browser");
+  assert.equal(manifest.start_url, "/login", "Manifest start_url wajib melalui gerbang sesi /login");
+  assert.equal(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2, true, "Manifest wajib menyediakan shortcuts Kasir POS & Dasbor");
+  assert.equal(manifest.shortcuts.some((s) => s.url === "/pos"), true, "Shortcut /pos wajib tersedia");
+  assert.equal(manifest.shortcuts.some((s) => s.url === "/owner"), true, "Shortcut /owner wajib tersedia");
+
+  assert.equal(pwaSrc.includes('"beforeinstallprompt"'), true, "PwaInstall wajib menangkap beforeinstallprompt");
+  assert.equal(pwaSrc.includes('"appinstalled"'), true, "PwaInstall wajib memantau appinstalled");
+  assert.equal(pwaSrc.includes("(display-mode: standalone)"), true, "PwaInstall wajib mendeteksi mode aplikasi mandiri");
+  assert.equal(/<li[\s>]/.test(pwaSrc), false, "PwaInstall dilarang merender <li> agar tidak mengganggu daftar nota offline RegisterTools");
+
+  assert.equal(providersSrc.includes("initPwaInstallCapture()"), true, "AppProviders wajib menginisialisasi penangkapan PWA sejak awal");
+  assert.equal(subSrc.includes("LoginInstallCard as InstallApp"), true, "Halaman login wajib memakai kontrol instalasi pintar");
+  assert.equal(ownerShortcuts.includes("<OwnerSidebarInstall />"), true, "Sidebar Owner wajib memuat tombol instalasi aplikasi");
+  assert.equal(registerTools.includes("<PosRegisterInstall />"), true, "Dialog Perangkat Kasir POS wajib memuat panel instalasi aplikasi");
+});

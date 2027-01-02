@@ -1,3 +1,4 @@
+import Decimal from "decimal.js";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { createScopedStorage } from "@/lib/storage/tenantStorage";
@@ -52,6 +53,7 @@ interface PosCartState {
   setPerformanceMode: (mode: "full" | "lite") => void;
   addItem: (item: Omit<CartItem, "id" | "qty" | "itemDiscountPct" | "modifiersTotal">) => void;
   updateQty: (id: string, delta: number) => void;
+  setQty: (id: string, qty: number) => void;
   setItemDiscount: (id: string, pct: number) => void;
   setItemMeta: (id: string, meta: { kitchenNotes?: string; modifiersTotal?: number; modifiersLabel?: string }) => void;
   syncItemPrices: (priceSource: Record<string, number> | ((item: CartItem) => number | undefined)) => void;
@@ -99,7 +101,9 @@ export const usePosCartStore = create<PosCartState>()(
           if (existing) {
             return {
               items: state.items.map((i) =>
-                i.id === existing.id ? { ...i, qty: i.qty + 1 } : i
+                i.id === existing.id
+                  ? { ...i, qty: new Decimal(i.qty).plus(1).toDecimalPlaces(4).toNumber() }
+                  : i
               ),
             };
           }
@@ -128,9 +132,23 @@ export const usePosCartStore = create<PosCartState>()(
       updateQty: (id, delta) =>
         set((state) => ({
           items: state.items
-            .map((i) => (i.id === id ? { ...i, qty: i.qty + delta } : i))
+            .map((i) =>
+              i.id === id
+                ? { ...i, qty: new Decimal(i.qty).plus(delta).toDecimalPlaces(4).toNumber() }
+                : i
+            )
             .filter((i) => i.qty > 0),
         })),
+
+      setQty: (id, qty) =>
+        set((state) => {
+          if (!Number.isFinite(qty) || qty <= 0) return state;
+          const nextQty = new Decimal(qty).toDecimalPlaces(4).toNumber();
+          if (nextQty <= 0) return state;
+          return {
+            items: state.items.map((i) => (i.id === id ? { ...i, qty: nextQty } : i)),
+          };
+        }),
 
       setItemDiscount: (id, pct) =>
         set((state) => ({

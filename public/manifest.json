@@ -8,6 +8,7 @@
   "orientation": "any",
   "background_color": "#F4E7F8",
   "theme_color": "#7C5CBF",
+  "categories": ["business", "finance", "productivity"],
   "icons": [
     {
       "src": "/icon.svg",
@@ -32,6 +33,34 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Buka Kasir POS",
+      "short_name": "Kasir POS",
+      "description": "Langsung buka terminal kasir penjualan LumaPOS",
+      "url": "/pos",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Buka Dasbor Pemilik",
+      "short_name": "Dasbor",
+      "description": "Pantau omzet, stok, dan laporan keuangan usaha",
+      "url": "/owner",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ],
   "id": "/"
