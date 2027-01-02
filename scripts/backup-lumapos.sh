@@ -4,7 +4,6 @@ set -euo pipefail
 umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-$HOME/lumapos-backups}"
-RETENTION_DAYS="${RETENTION_DAYS:-14}"
 DB_CONTAINER="${DB_CONTAINER:-lumapos-db}"
 WEB_CONTAINER="${WEB_CONTAINER:-lumapos-web}"
 DB_USER="${DB_USER:-lumapos}"
@@ -16,8 +15,30 @@ fail() {
   exit 1
 }
 
-[[ $RETENTION_DAYS =~ ^[1-9][0-9]{0,5}$ ]] || fail 'RETENTION_DAYS harus berupa bilangan positif (1–999999).'
 [[ ! -L $BACKUP_DIR ]] || fail 'Folder cadangan tidak boleh berupa symlink.'
+
+# Baca kebijakan retensi dari $BACKUP_DIR/.lumapos-backup.conf jika ada dan env belum disetel
+CONF_FILE="$BACKUP_DIR/.lumapos-backup.conf"
+if [[ -f $CONF_FILE && ! -L $CONF_FILE ]]; then
+  while IFS='=' read -r k v; do
+    k="${k//[[:space:]]/}"
+    v="${v//[[:space:]]/}"
+    case "$k" in
+      RETENTION_DAYS) [[ -z "${RETENTION_DAYS+x}" && $v =~ ^[0-9]+$ ]] && RETENTION_DAYS="$v" ;;
+      KEEP_MIN_BACKUPS) [[ -z "${KEEP_MIN_BACKUPS+x}" && $v =~ ^[0-9]+$ ]] && KEEP_MIN_BACKUPS="$v" ;;
+      PRUNE_UPDATE_SNAPSHOTS) [[ -z "${PRUNE_UPDATE_SNAPSHOTS+x}" && $v =~ ^(true|false)$ ]] && PRUNE_UPDATE_SNAPSHOTS="$v" ;;
+    esac
+  done < "$CONF_FILE"
+fi
+
+RETENTION_DAYS="${RETENTION_DAYS:-14}"
+KEEP_MIN_BACKUPS="${KEEP_MIN_BACKUPS:-1}"
+PRUNE_UPDATE_SNAPSHOTS="${PRUNE_UPDATE_SNAPSHOTS:-false}"
+
+[[ $RETENTION_DAYS =~ ^[1-9][0-9]{0,5}$ ]] || fail 'RETENTION_DAYS harus berupa bilangan positif (1–999999).'
+[[ $KEEP_MIN_BACKUPS =~ ^[1-9][0-9]{0,2}$ ]] || fail 'KEEP_MIN_BACKUPS harus berupa bilangan positif (1–999).'
+[[ $PRUNE_UPDATE_SNAPSHOTS =~ ^(true|false)$ ]] || fail 'PRUNE_UPDATE_SNAPSHOTS harus true atau false.'
+
 mkdir -p -- "$BACKUP_DIR"
 BACKUP_DIR="$(realpath -- "$BACKUP_DIR")"
 cd "$(dirname "$(realpath "$0")")/.."
@@ -62,6 +83,6 @@ if [[ -n $RCLONE_REMOTE ]]; then
   echo "[$(date -Iseconds)] Ketiga berkas terkirim melalui rclone."
 fi
 
-python3 -B -m scripts.daily_backup prune "$BACKUP_DIR" "$stamp" "$RETENTION_DAYS" \
+python3 -B -m scripts.daily_backup prune "$BACKUP_DIR" "$stamp" "$RETENTION_DAYS" "$KEEP_MIN_BACKUPS" "$PRUNE_UPDATE_SNAPSHOTS" \
   || fail 'Cadangan tersimpan tetapi rotasi lokal bermasalah.'
 echo "[$(date -Iseconds)] Backup LumaPOS selesai. Periksa dengan bash restore.sh verify $stamp"

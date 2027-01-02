@@ -91,14 +91,14 @@ Lihat [panduan paket, logo toko L, QRIS dan instalasi](docs/TAHAP-24.md). Midtra
 
 Untuk penggunaan harian di **Windows, Linux, maupun Docker**, cukup jalankan **satu pintu** berikut—skrip otomatis mendeteksi OS, status Docker vs Native, serta `.env.local` Anda:
 
-| Sistem | Jalankan Menu Interaktif `[0–12]` | Contoh Perintah 1 Baris |
+| Sistem | Jalankan Menu Interaktif `[0–14]` | Contoh Perintah 1 Baris |
 | --- | --- | --- |
-| **Linux / macOS / WSL** | `bash lumapos.sh` | `bash lumapos.sh update`, `bash lumapos.sh backup`, `bash lumapos.sh doctor` |
-| **Windows (klik 2× / CMD)** | Klik 2× `lumapos.bat` | `lumapos.bat update`, `lumapos.bat doctor` |
-| **Windows (PowerShell)** | `.\lumapos.ps1` | `.\lumapos.ps1 update`, `.\lumapos.ps1 backup` |
+| **Linux / macOS / WSL** | `bash lumapos.sh` | `bash lumapos.sh update`, `bash lumapos.sh backups`, `bash lumapos.sh reset` |
+| **Windows (klik 2× / CMD)** | Klik 2× `lumapos.bat` | `lumapos.bat update`, `lumapos.bat backups`, `lumapos.bat doctor` |
+| **Windows (PowerShell)** | `.\lumapos.ps1` | `.\lumapos.ps1 update`, `.\lumapos.ps1 backups`, `.\lumapos.ps1 reset -DryRun` |
 
 Menu di dalam **Manajer 1-Pintu** mencakup:
-`[1]` Install · `[2]` Update (auto-backup + migrasi SQL + cek sehat) · `[3]` Start/Restart · `[4]` Stop · `[5]` Backup · `[6]` Restore · `[7]` Diagnostik (`doctor`) · `[8]` Audit Produksi (`ready`/`launch`) · `[9]` Log · `[10]` Cloudflare Tunnel · `[11]` Jadwal Auto-Backup (Cron / Task Scheduler + `rclone`) · `[12]` Uninstall aman.
+`[1]` Install · `[2]` Update Aplikasi / Env (pilih update penuh dari GitHub, terapkan `.env.local` cepat tanpa pull, build ulang `.env.local`, atau edit + terapkan — CLI: `update env` / `update env-build`) · `[3]` Start/Restart · `[4]` Stop · `[5]` Backup Sekarang · `[6]` Kelola Backup (lihat daftar, cek SHA-256, hapus satuan/rentang, bersihkan backup lama) · `[7]` Restore · `[8]` Jadwal & Auto-Hapus Backup Lama (Cron / Task Scheduler + `rclone` + retensi otomatis) · `[9]` Diagnostik (`doctor`) · `[10]` Audit Produksi (`ready`/`launch`) · `[11]` Log · `[12]` Cloudflare Tunnel · `[13]` Reset Data (kosongkan semua data seperti baru install / reset pabrik) · `[14]` Uninstall aman.
 
 **Instalasi otomatis 1 baris (opsional).** Untuk salinan Git baru, gunakan Node.js 24 dan pilih salah satu perintah berikut **sebelum** menyalin template (`install.sh` dan `install.ps1` otomatis memakai jalur adaptif yang sama):
 

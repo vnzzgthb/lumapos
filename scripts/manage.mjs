@@ -1,17 +1,18 @@
 // LumaPOS Manajer 1-Pintu (Adaptif untuk Windows, Linux, macOS & Docker).
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
+  statfsSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -28,6 +29,10 @@ const OFFICIAL_REPO_RE =
 const ENV_ASSIGN_RE = /^\s*(?:#\s*)?(?:export\s+)?([A-Z][A-Z_0-9]*)\s*=/;
 const ACTIVE_ENV_RE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/;
 const AUDIT_SUBCOMMANDS = new Set(["ready", "launch", "check", "verify", "rollback", "cleanup"]);
+const STAMP_RE = /^\d{4}-\d{2}-\d{2}_\d{4}$/;
+const BACKUP_DATA_FILE_RE = /^lumapos-(db|uploads)-(\d{4}-\d{2}-\d{2}_\d{4})\.(sql\.gz|dump|tar\.gz|zip)$/;
+const BACKUP_SHA_FILE_RE = /^lumapos-(\d{4}-\d{2}-\d{2}_\d{4})\.sha256$/;
+const BACKUP_CONF_NAME = ".lumapos-backup.conf";
 
 export function parseCliArgs(argv) {
   const opts = {
@@ -38,7 +43,12 @@ export function parseCliArgs(argv) {
     dryRun: false,
     systemd: null,
     skipGit: false,
+    skipBackup: false,
     verbose: false,
+    rebuild: false,
+    days: null,
+    keepMin: null,
+    includeSnapshots: null,
   };
   const rest = [];
   for (let i = 0; i < argv.length; i += 1) {
@@ -55,6 +65,34 @@ export function parseCliArgs(argv) {
         throw new Error(`Mode tidak valid: ${m}. Gunakan auto, docker, atau native.`);
       }
       opts.mode = m;
+    } else if (arg === "--days" && i + 1 < argv.length) {
+      const d = Number(argv[++i]);
+      if (!Number.isInteger(d) || d < 1 || d > 999999) {
+        throw new Error("Nilai --days harus bilangan bulat 1..999999.");
+      }
+      opts.days = d;
+    } else if (arg.startsWith("--days=")) {
+      const d = Number(arg.slice(7));
+      if (!Number.isInteger(d) || d < 1 || d > 999999) {
+        throw new Error("Nilai --days harus bilangan bulat 1..999999.");
+      }
+      opts.days = d;
+    } else if (arg === "--keep-min" && i + 1 < argv.length) {
+      const k = Number(argv[++i]);
+      if (!Number.isInteger(k) || k < 1 || k > 999) {
+        throw new Error("Nilai --keep-min harus bilangan bulat 1..999.");
+      }
+      opts.keepMin = k;
+    } else if (arg.startsWith("--keep-min=")) {
+      const k = Number(arg.slice(11));
+      if (!Number.isInteger(k) || k < 1 || k > 999) {
+        throw new Error("Nilai --keep-min harus bilangan bulat 1..999.");
+      }
+      opts.keepMin = k;
+    } else if (arg === "--include-snapshots") {
+      opts.includeSnapshots = true;
+    } else if (arg === "--no-snapshots") {
+      opts.includeSnapshots = false;
     } else if (arg === "--non-interactive" || arg === "-y" || arg === "--yes") {
       opts.nonInteractive = true;
     } else if (arg === "--dry-run") {
@@ -65,6 +103,10 @@ export function parseCliArgs(argv) {
       opts.systemd = false;
     } else if (arg === "--skip-git") {
       opts.skipGit = true;
+    } else if (arg === "--skip-backup") {
+      opts.skipBackup = true;
+    } else if (arg === "--rebuild") {
+      opts.rebuild = true;
     } else if (arg === "--verbose" || arg === "-v") {
       opts.verbose = true;
     } else {
@@ -100,6 +142,37 @@ export function parseEnvText(text) {
     out[key] = val;
   }
   return out;
+}
+
+export function validateEnvForApply(envText) {
+  const env = typeof envText === "string" ? parseEnvText(envText) : { ...(envText || {}) };
+  const errors = [];
+  const warnings = [];
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === "string" && v.includes("GANTI_")) {
+      errors.push(`Variabel ${k} masih berisi placeholder (GANTI_*).`);
+    }
+  }
+  if (!env.DATABASE_URL && !env.APP_DATABASE_URL) {
+    errors.push("DATABASE_URL atau APP_DATABASE_URL wajib diisi.");
+  }
+  if ((env.AUTH_SECRET || "").length < 32) {
+    errors.push("AUTH_SECRET wajib minimal 32 karakter.");
+  }
+  if (env.LUMAPOS_REQUIRE_RLS !== "true") {
+    warnings.push("LUMAPOS_REQUIRE_RLS disarankan 'true' untuk isolasi data produksi.");
+  }
+  if (env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW === "true") {
+    warnings.push("NEXT_PUBLIC_ENABLE_DEMO_PREVIEW masih 'true' (mode demo aktif).");
+  }
+  return { ok: errors.length === 0, errors, warnings, env };
+}
+
+export function detectNextPublicDiff(beforeEnv, afterEnv) {
+  const before = typeof beforeEnv === "string" ? parseEnvText(beforeEnv) : (beforeEnv || {});
+  const after = typeof afterEnv === "string" ? parseEnvText(afterEnv) : (afterEnv || {});
+  const keys = ["NEXT_PUBLIC_SITE_URL", "NEXT_PUBLIC_ENABLE_DEMO_PREVIEW", "NEXT_PUBLIC_SUPPORT_EMAIL"];
+  return keys.filter((k) => (before[k] ?? "") !== (after[k] ?? ""));
 }
 
 export function templateKeysFromText(templateText) {
@@ -141,6 +214,449 @@ export function supplementEnvText(originalBuf, templateText) {
     buffer: Buffer.concat([buf, Buffer.from(extra, "utf8")]),
     added,
   };
+}
+
+export function rotateEnvSecret(envText, key, newValue) {
+  const newline = envText.includes("\r\n") ? "\r\n" : "\n";
+  const lines = envText.split(/\r?\n/);
+  const re = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`);
+  let replaced = false;
+  const nextLines = lines.map((line) => {
+    if (!replaced && !line.trim().startsWith("#") && re.test(line)) {
+      replaced = true;
+      return `${key}=${newValue}`;
+    }
+    return line;
+  });
+  if (!replaced) {
+    if (nextLines.length > 0 && nextLines[nextLines.length - 1] !== "") {
+      nextLines.push(`${key}=${newValue}`);
+    } else {
+      nextLines.splice(Math.max(0, nextLines.length - 1), 0, `${key}=${newValue}`);
+    }
+  }
+  return nextLines.join(newline);
+}
+
+export function formatBytes(bytes) {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function parseSelectionIndices(input, max) {
+  const raw = String(input || "").trim();
+  if (!raw) return [];
+  const chosen = new Set();
+  for (const token of raw.split(",")) {
+    const part = token.trim();
+    if (!part) throw new Error("Format pilihan kosong di antara koma.");
+    const rangeMatch = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+    if (rangeMatch) {
+      const a = Number(rangeMatch[1]);
+      const b = Number(rangeMatch[2]);
+      if (a < 1 || b < 1 || a > max || b > max || a > b) {
+        throw new Error(`Rentang ${part} di luar batas 1-${max}.`);
+      }
+      for (let i = a; i <= b; i += 1) chosen.add(i);
+    } else if (/^\d+$/.test(part)) {
+      const idx = Number(part);
+      if (idx < 1 || idx > max) {
+        throw new Error(`Nomor ${idx} di luar batas 1-${max}.`);
+      }
+      chosen.add(idx);
+    } else {
+      throw new Error(`Pilihan '${part}' tidak valid. Gunakan angka atau rentang seperti 1,3,5-7.`);
+    }
+  }
+  return [...chosen].sort((a, b) => a - b);
+}
+
+function parseBoolFlag(val, fallback = false) {
+  if (typeof val === "boolean") return val;
+  const s = String(val ?? "").trim().toLowerCase();
+  if (["1", "true", "yes", "y", "ya", "on"].includes(s)) return true;
+  if (["0", "false", "no", "n", "tidak", "off"].includes(s)) return false;
+  return fallback;
+}
+
+export function parseBackupRetentionConfig(text) {
+  const cfg = {
+    retentionDays: 14,
+    keepMin: 3,
+    pruneSnapshots: false,
+    configured: false,
+  };
+  if (!text) return cfg;
+  cfg.configured = true;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#") || !line.includes("=")) continue;
+    const eq = line.indexOf("=");
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1).trim();
+    if (key === "RETENTION_DAYS") {
+      const n = Number(val);
+      if (Number.isInteger(n) && n >= 1 && n <= 999999) cfg.retentionDays = n;
+    } else if (key === "KEEP_MIN_BACKUPS") {
+      const n = Number(val);
+      if (Number.isInteger(n) && n >= 1 && n <= 999) cfg.keepMin = n;
+    } else if (key === "PRUNE_UPDATE_SNAPSHOTS") {
+      cfg.pruneSnapshots = parseBoolFlag(val, false);
+    }
+  }
+  return cfg;
+}
+
+export function serializeBackupRetentionConfig({ retentionDays, keepMin, pruneSnapshots }) {
+  const days = Number(retentionDays);
+  const kmin = Number(keepMin);
+  if (!Number.isInteger(days) || days < 1 || days > 999999) {
+    throw new Error("RETENTION_DAYS harus bilangan bulat antara 1 sampai 999999.");
+  }
+  if (!Number.isInteger(kmin) || kmin < 1 || kmin > 999) {
+    throw new Error("KEEP_MIN_BACKUPS harus bilangan bulat antara 1 sampai 999.");
+  }
+  return [
+    "# Kebijakan retensi backup otomatis LumaPOS",
+    `RETENTION_DAYS=${days}`,
+    `KEEP_MIN_BACKUPS=${kmin}`,
+    `PRUNE_UPDATE_SNAPSHOTS=${parseBoolFlag(pruneSnapshots) ? "true" : "false"}`,
+    "",
+  ].join("\n");
+}
+
+export function readBackupRetentionConfig(dir) {
+  const confPath = path.join(dir, BACKUP_CONF_NAME);
+  if (!existsSync(confPath)) return parseBackupRetentionConfig("");
+  const st = lstatSync(confPath);
+  if (st.isSymbolicLink() || !st.isFile()) return parseBackupRetentionConfig("");
+  return parseBackupRetentionConfig(readFileSync(confPath, "utf8"));
+}
+
+export function writeBackupRetentionConfig(dir, cfg) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const confPath = path.join(dir, BACKUP_CONF_NAME);
+  if (existsSync(confPath) && lstatSync(confPath).isSymbolicLink()) {
+    throw new Error("File konfigurasi retensi tidak boleh berupa symlink.");
+  }
+  const content = serializeBackupRetentionConfig(cfg);
+  writeAtomic(confPath, Buffer.from(content, "utf8"), 0o600);
+  return readBackupRetentionConfig(dir);
+}
+
+function getDirSize(dirPath) {
+  let total = 0;
+  try {
+    for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+      const full = path.join(dirPath, entry.name);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) continue;
+      if (st.isFile()) total += st.size;
+      else if (st.isDirectory()) total += getDirSize(full);
+    }
+  } catch {
+    /* ignore */
+  }
+  return total;
+}
+
+function getProtectedSnapshotDirs(dir, repoRoot = ROOT) {
+  const protectedSet = new Set();
+  const rbPath = path.join(dir, "rollback-main.json");
+  if (existsSync(rbPath)) {
+    try {
+      const st = lstatSync(rbPath);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        const parsed = JSON.parse(readFileSync(rbPath, "utf8"));
+        for (const key of ["folder", "dir", "path", "backup", "name", "snapshot"]) {
+          if (typeof parsed?.[key] === "string" && parsed[key]) {
+            protectedSet.add(path.basename(parsed[key]));
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  const pendingPath = path.join(repoRoot, ".git", "lumapos-restore.pending");
+  if (existsSync(pendingPath)) {
+    try {
+      const st = lstatSync(pendingPath);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        const val = readFileSync(pendingPath, "utf8").trim();
+        if (val) protectedSet.add(val);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return protectedSet;
+}
+
+export function scanBackupDirectory(dir, opts = {}) {
+  const nowMs = opts.nowMs ?? Date.now();
+  const repoRoot = opts.repoRoot ?? ROOT;
+  const config = readBackupRetentionConfig(dir);
+  if (!existsSync(dir)) {
+    return {
+      exists: false,
+      daily: [],
+      updateSnapshots: [],
+      restoreSnapshots: [],
+      envSnapshots: [],
+      totalBytes: 0,
+      freeBytes: null,
+      config,
+    };
+  }
+  const dirStat = lstatSync(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new Error(`Folder backup tidak valid atau berupa symlink: ${dir}`);
+  }
+
+  const protectedDirs = getProtectedSnapshotDirs(dir, repoRoot);
+  if (opts.protectedDirs) {
+    for (const d of opts.protectedDirs) protectedDirs.add(d);
+  }
+
+  const groups = new Map();
+  const updateSnapshots = [];
+  const restoreSnapshots = [];
+  const envSnapshots = [];
+  let totalBytes = 0;
+
+  for (const name of readdirSync(dir)) {
+    const full = path.join(dir, name);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) continue;
+    if (st.isFile()) {
+      const mData = BACKUP_DATA_FILE_RE.exec(name);
+      const mSha = BACKUP_SHA_FILE_RE.exec(name);
+      if (mData) {
+        const [, kind, stamp] = mData;
+        if (!groups.has(stamp)) {
+          groups.set(stamp, { db: null, uploads: null, sha: null, mtimeMs: 0, files: [] });
+        }
+        const g = groups.get(stamp);
+        g[kind] = { name, size: st.size, mtimeMs: st.mtimeMs };
+        g.mtimeMs = Math.max(g.mtimeMs, st.mtimeMs);
+        g.files.push(name);
+        totalBytes += st.size;
+      } else if (mSha) {
+        const [, stamp] = mSha;
+        if (!groups.has(stamp)) {
+          groups.set(stamp, { db: null, uploads: null, sha: null, mtimeMs: 0, files: [] });
+        }
+        const g = groups.get(stamp);
+        g.sha = { name, size: st.size, mtimeMs: st.mtimeMs };
+        g.mtimeMs = Math.max(g.mtimeMs, st.mtimeMs);
+        g.files.push(name);
+        totalBytes += st.size;
+      }
+    } else if (st.isDirectory()) {
+      if (name.startsWith("main-")) {
+        const sz = getDirSize(full);
+        totalBytes += sz;
+        updateSnapshots.push({
+          name,
+          mtimeMs: st.mtimeMs,
+          ageDays: Math.max(0, (nowMs - st.mtimeMs) / 86400000),
+          size: sz,
+          protected: protectedDirs.has(name),
+        });
+      } else if (name.startsWith("before-restore-")) {
+        const sz = getDirSize(full);
+        totalBytes += sz;
+        restoreSnapshots.push({
+          name,
+          mtimeMs: st.mtimeMs,
+          ageDays: Math.max(0, (nowMs - st.mtimeMs) / 86400000),
+          size: sz,
+          protected: protectedDirs.has(name),
+        });
+      } else if (name === "env-snapshots") {
+        for (const subName of readdirSync(full)) {
+          const subFull = path.join(full, subName);
+          const subStat = lstatSync(subFull);
+          if (subStat.isSymbolicLink() || !subStat.isFile() || !subName.startsWith("env-")) continue;
+          totalBytes += subStat.size;
+          envSnapshots.push({
+            name: subName,
+            mtimeMs: subStat.mtimeMs,
+            ageDays: Math.max(0, (nowMs - subStat.mtimeMs) / 86400000),
+            size: subStat.size,
+          });
+        }
+      }
+    }
+  }
+
+  const daily = [...groups.keys()]
+    .sort()
+    .reverse()
+    .map((stamp) => {
+      const g = groups.get(stamp);
+      const dbSize = g.db ? g.db.size : 0;
+      const uploadsSize = g.uploads ? g.uploads.size : 0;
+      const shaSize = g.sha ? g.sha.size : 0;
+      return {
+        stamp,
+        mtimeMs: g.mtimeMs,
+        ageDays: Math.max(0, (nowMs - g.mtimeMs) / 86400000),
+        dbFile: g.db ? g.db.name : null,
+        uploadsFile: g.uploads ? g.uploads.name : null,
+        shaFile: g.sha ? g.sha.name : null,
+        dbSize,
+        uploadsSize,
+        totalSize: dbSize + uploadsSize + shaSize,
+        hasSha: Boolean(g.sha),
+        complete: Boolean(g.db && g.uploads),
+        files: g.files.sort(),
+      };
+    });
+
+  updateSnapshots.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  restoreSnapshots.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  envSnapshots.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  let freeBytes = null;
+  try {
+    const fsInfo = statfsSync(dir);
+    freeBytes = Number(fsInfo.bavail) * Number(fsInfo.bsize);
+  } catch {
+    freeBytes = null;
+  }
+
+  return {
+    exists: true,
+    daily,
+    updateSnapshots,
+    restoreSnapshots,
+    envSnapshots,
+    totalBytes,
+    freeBytes,
+    config,
+  };
+}
+
+export function deleteBackupStamps(dir, stamps) {
+  if (!existsSync(dir)) throw new Error("Folder backup tidak ditemukan.");
+  const dirStat = lstatSync(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new Error("Folder backup tidak valid atau berupa symlink.");
+  }
+  const deletedStamps = [];
+  const deletedFiles = [];
+  let freedBytes = 0;
+
+  for (const stamp of stamps) {
+    if (!STAMP_RE.test(stamp)) {
+      throw new Error(`Format waktu backup tidak valid: ${stamp}`);
+    }
+    const matching = [];
+    for (const fileName of readdirSync(dir)) {
+      const full = path.join(dir, fileName);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      const mData = BACKUP_DATA_FILE_RE.exec(fileName);
+      const mSha = BACKUP_SHA_FILE_RE.exec(fileName);
+      if ((mData && mData[2] === stamp) || (mSha && mSha[1] === stamp)) {
+        matching.push({ full, name: fileName, size: st.size });
+      }
+    }
+    if (matching.length === 0) {
+      throw new Error(`Berkas backup untuk waktu ${stamp} tidak ditemukan.`);
+    }
+    for (const item of matching) {
+      unlinkSync(item.full);
+      freedBytes += item.size;
+      deletedFiles.push(item.name);
+    }
+    deletedStamps.push(stamp);
+  }
+
+  return { deletedStamps, deletedFiles, freedBytes };
+}
+
+export function pruneBackups(dir, options = {}) {
+  const retentionDays = Number(options.retentionDays ?? 14);
+  const keepMin = Number(options.keepMin ?? 3);
+  const pruneSnapshots = Boolean(options.pruneSnapshots ?? false);
+  const dryRun = Boolean(options.dryRun ?? false);
+  const nowMs = options.nowMs ?? Date.now();
+  const protectStamps = new Set(options.protectStamps || []);
+
+  if (!Number.isInteger(retentionDays) || retentionDays < 1) {
+    throw new Error("Retensi hari tidak valid.");
+  }
+  if (!Number.isInteger(keepMin) || keepMin < 1) {
+    throw new Error("Jumlah minimum backup harus >= 1.");
+  }
+
+  const scan = scanBackupDirectory(dir, {
+    nowMs,
+    repoRoot: options.repoRoot,
+    protectedDirs: options.protectedDirs,
+  });
+  if (!scan.exists) {
+    return { deletedSets: [], deletedSnapshots: [], deletedEnvSnaps: [], freedBytes: 0, candidates: [] };
+  }
+
+  const cutoffMs = nowMs - retentionDays * 86400000;
+  const completeSets = scan.daily.filter((item) => item.complete);
+  const deletedSets = [];
+  const candidates = [];
+  let freedBytes = 0;
+
+  for (let i = 0; i < completeSets.length; i += 1) {
+    const item = completeSets[i];
+    if (i < keepMin || protectStamps.has(item.stamp)) continue;
+    const allOlder = item.files.every((f) => {
+      const full = path.join(dir, f);
+      const st = lstatSync(full);
+      return !st.isSymbolicLink() && st.isFile() && st.size > 0 && st.mtimeMs < cutoffMs;
+    });
+    if (!allOlder) continue;
+    if (!dryRun) {
+      for (const f of item.files) unlinkSync(path.join(dir, f));
+    }
+    deletedSets.push(item.stamp);
+    candidates.push({ kind: "daily", name: item.stamp, size: item.totalSize });
+    freedBytes += item.totalSize;
+  }
+
+  const deletedSnapshots = [];
+  const deletedEnvSnaps = [];
+  if (pruneSnapshots) {
+    const keepSnaps = Math.max(3, keepMin);
+    for (let i = 0; i < scan.updateSnapshots.length; i += 1) {
+      const snap = scan.updateSnapshots[i];
+      if (i < keepSnaps || snap.protected) continue;
+      if (snap.mtimeMs < cutoffMs) {
+        if (!dryRun) rmSync(path.join(dir, snap.name), { recursive: true, force: true });
+        deletedSnapshots.push(snap.name);
+        candidates.push({ kind: "snapshot", name: snap.name, size: snap.size });
+        freedBytes += snap.size;
+      }
+    }
+
+    const keepEnvs = Math.max(5, keepMin);
+    for (let i = 0; i < scan.envSnapshots.length; i += 1) {
+      const envSnap = scan.envSnapshots[i];
+      if (i < keepEnvs) continue;
+      if (envSnap.mtimeMs < cutoffMs) {
+        if (!dryRun) unlinkSync(path.join(dir, "env-snapshots", envSnap.name));
+        deletedEnvSnaps.push(envSnap.name);
+        candidates.push({ kind: "env", name: envSnap.name, size: envSnap.size });
+        freedBytes += envSnap.size;
+      }
+    }
+  }
+
+  return { deletedSets, deletedSnapshots, deletedEnvSnaps, freedBytes, candidates };
 }
 
 export function detectEnvironment(probe, forcedMode = "auto") {
@@ -285,13 +801,49 @@ function npmBin() {
 const useColor = Boolean(process.stdout.isTTY && !process.env.NO_COLOR);
 const C = {
   accent: useColor ? "\x1b[38;5;141m" : "",
-  ok: useColor ? "\x1b[32m" : "",
-  warn: useColor ? "\x1b[33m" : "",
-  err: useColor ? "\x1b[31m" : "",
-  dim: useColor ? "\x1b[2m" : "",
+  info: useColor ? "\x1b[38;5;111m" : "",
+  ok: useColor ? "\x1b[38;5;78m" : "",
+  warn: useColor ? "\x1b[38;5;215m" : "",
+  err: useColor ? "\x1b[38;5;203m" : "",
+  dim: useColor ? "\x1b[38;5;245m" : "",
   bold: useColor ? "\x1b[1m" : "",
   reset: useColor ? "\x1b[0m" : "",
 };
+
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+const visibleLen = (str) => String(str).replace(ANSI_RE, "").length;
+const padVisible = (str, width, align = "left") => {
+  const s = String(str);
+  const diff = width - visibleLen(s);
+  if (diff <= 0) return s;
+  return align === "right" ? " ".repeat(diff) + s : s + " ".repeat(diff);
+};
+
+function drawBox(title, lines, color = C.accent, width = 64) {
+  console.log(`${color}╭${"─".repeat(width)}╮${C.reset}`);
+  if (title) {
+    console.log(`${color}│${C.reset} ${padVisible(`${C.bold}${title}${C.reset}`, width - 2)} ${color}│${C.reset}`);
+    console.log(`${color}├${"─".repeat(width)}┤${C.reset}`);
+  }
+  for (const line of lines) {
+    console.log(`${color}│${C.reset} ${padVisible(line, width - 2)} ${color}│${C.reset}`);
+  }
+  console.log(`${color}╰${"─".repeat(width)}╯${C.reset}`);
+}
+
+function drawTable(headers, rows, aligns = []) {
+  const widths = headers.map((h, col) =>
+    Math.max(visibleLen(h), ...rows.map((r) => visibleLen(r[col] ?? "")))
+  );
+  const headerLine = headers.map((h, i) => padVisible(`${C.bold}${h}${C.reset}`, widths[i], aligns[i])).join("  ");
+  const sepLine = widths.map((w) => "─".repeat(w)).join("  ");
+  console.log(`  ${headerLine}`);
+  console.log(`  ${C.dim}${sepLine}${C.reset}`);
+  for (const row of rows) {
+    const line = row.map((cell, i) => padVisible(cell ?? "", widths[i], aligns[i])).join("  ");
+    console.log(`  ${line}`);
+  }
+}
 
 function clearScreen() {
   if (process.stdout.isTTY) process.stdout.write("\x1b[2J\x1b[H");
@@ -339,7 +891,7 @@ async function runStep(label, cmd, args, opts = {}) {
       const sec = Math.floor((Date.now() - startedAt) / 1000);
       if (code === 0) {
         if (process.stdout.isTTY) {
-          process.stdout.write(`\r  ${C.ok}[OK]${C.reset} ${label} ${C.dim}(${sec}s)${C.reset}\x1b[K\n`);
+          process.stdout.write(`\r  ${C.ok}[✓]${C.reset} ${label} ${C.dim}(${sec}s)${C.reset}\x1b[K\n`);
         } else {
           console.log(`  [OK] ${label} (${sec}s)`);
         }
@@ -347,7 +899,7 @@ async function runStep(label, cmd, args, opts = {}) {
         return;
       }
       if (process.stdout.isTTY) {
-        process.stdout.write(`\r  ${C.err}[GAGAL]${C.reset} ${label} ${C.dim}(${sec}s)${C.reset}\x1b[K\n`);
+        process.stdout.write(`\r  ${C.err}[✗]${C.reset} ${label} ${C.dim}(${sec}s)${C.reset}\x1b[K\n`);
       } else {
         console.log(`  [GAGAL] ${label} (${sec}s)`);
       }
@@ -395,6 +947,16 @@ function sha256File(filePath) {
   const hash = createHash("sha256");
   hash.update(readFileSync(filePath));
   return hash.digest("hex");
+}
+
+function isScheduleConfigured() {
+  if (process.platform === "win32") {
+    const r = runSync("schtasks.exe", ["/Query", "/TN", "LumaPOS-AutoBackup"]);
+    return r.status === 0;
+  }
+  const r = runSync("crontab", ["-l"]);
+  if (r.status !== 0 || !r.stdout) return false;
+  return r.stdout.split(/\r?\n/).some((l) => l.includes("lumapos-auto-backup") || l.includes("/scripts/backup-lumapos.sh"));
 }
 
 function probeSystem() {
@@ -565,38 +1127,38 @@ WantedBy=multi-user.target
     runAsRoot(["cp", tmpUnit, "/etc/systemd/system/lumapos.service"]);
     runAsRoot(["systemctl", "daemon-reload"]);
     runAsRoot(["systemctl", "enable", "--now", "lumapos.service"]);
-    console.log("[OK] Layanan auto-start systemd (lumapos.service) aktif.");
+    console.log(`${C.ok}[✓]${C.reset} Layanan auto-start systemd (lumapos.service) aktif.`);
   } finally {
     rmSync(tmpUnit, { force: true });
   }
 }
 
 async function cmdInstall(opts, envInfo, rl) {
-  const targetMode =
-    opts.mode !== "auto" ? opts.mode : envInfo.mode;
+  const targetMode = opts.mode !== "auto" ? opts.mode : envInfo.mode;
+  const installArgs = [path.join(ROOT, "scripts", "install.mjs")];
 
   if (opts.mode === "docker") {
-    runChecked(process.execPath, [path.join(ROOT, "scripts", "install.mjs"), "docker"]);
+    runChecked(process.execPath, [...installArgs, "docker", ...(opts.verbose ? ["--verbose"] : [])]);
     return;
   }
 
   if (existsSync(path.join(ROOT, ".env.local"))) {
-    throw new Error("Konfigurasi .env.local sudah ada. Gunakan menu [2] Update atau cek status.");
+    throw new Error("Konfigurasi .env.local sudah ada. Gunakan menu [2] Update atau [13] Reset Data.");
   }
 
   if (targetMode === "docker") {
     if (!envInfo.canDocker) {
-      console.log("[ERROR] Docker Compose v2 atau Docker daemon belum aktif.");
+      console.log(`${C.err}[ERROR] Docker Compose v2 atau Docker daemon belum aktif.${C.reset}`);
       console.log("        Pasang/nyalakan Docker terlebih dahulu, atau jalankan dengan --mode native.");
       process.exitCode = 1;
       return;
     }
-    runChecked(process.execPath, [path.join(ROOT, "scripts", "install.mjs"), "docker"]);
+    runChecked(process.execPath, [...installArgs, "docker", ...(opts.verbose ? ["--verbose"] : [])]);
     return;
   }
 
   if (!envInfo.hasPsql) {
-    console.log("[ERROR] PostgreSQL 16 (psql) tidak ditemukan di PATH.");
+    console.log(`${C.err}[ERROR] PostgreSQL 16 (psql) tidak ditemukan di PATH.${C.reset}`);
     if (process.platform === "win32") {
       console.log("        Pasang PostgreSQL 16 untuk Windows dan tambahkan folder bin ke PATH.");
     } else {
@@ -608,6 +1170,11 @@ async function cmdInstall(opts, envInfo, rl) {
   if (envInfo.nodeMajor < 24) {
     throw new Error(`Dibutuhkan Node.js 24+ untuk instalasi native (terdeteksi v${envInfo.nodeMajor}).`);
   }
+
+  drawBox("LUMAPOS · INSTALASI NATIVE (TANPA DOCKER)", [
+    `OS        : ${envInfo.osLabel}`,
+    `Direktori : ${ROOT}`,
+  ]);
 
   await runStep("Memasang dependensi npm (npm ci)", npmBin(), ["ci", "--no-audit", "--no-fund", "--loglevel=error"], {
     verbose: opts.verbose,
@@ -621,12 +1188,12 @@ async function cmdInstall(opts, envInfo, rl) {
     setupPassword = await askHiddenPassword("Sandi administrator PostgreSQL lokal (postgres)");
   }
 
-  console.log("[2/4] Menyiapkan database PostgreSQL 16, 3 role terbatas & .env.local...");
   const childEnv = { ...process.env, LUMAPOS_SETUP_PASSWORD: setupPassword };
-  const installRes = runSync(process.execPath, [path.join(ROOT, "scripts", "install.mjs"), "native"], {
-    env: childEnv,
-    inherit: true,
-  });
+  const installRes = runSync(
+    process.execPath,
+    [...installArgs, "native", ...(opts.verbose ? ["--verbose"] : [])],
+    { env: childEnv, inherit: true }
+  );
   setupPassword = "";
   if (installRes.status !== 0) throw new Error("Inisialisasi database gagal.");
 
@@ -645,23 +1212,24 @@ async function cmdInstall(opts, envInfo, rl) {
     }
   }
 
-  console.log("[4/4] Instalasi LumaPOS selesai!");
-  console.log("      Untuk menjalankan manual: " + npmBin() + " start -- --hostname 127.0.0.1");
+  drawBox(
+    "INSTALASI LUMAPOS SELESAI",
+    [
+      `Jalankan Manual : ${npmBin()} start -- --hostname 127.0.0.1`,
+      `Alamat Web      : ${C.info}http://localhost:3200/login${C.reset}`,
+      "Super Admin     : superadmin (sandi ada di .env.local)",
+    ],
+    C.ok
+  );
 }
 
 function listBackupSets(dir) {
-  if (!existsSync(dir)) return [];
-  const files = readdirSync(dir);
-  const stamps = new Set();
-  for (const f of files) {
-    const m = f.match(/^lumapos-(?:db|uploads)-(\d{4}-\d{2}-\d{2}_\d{4})\.(?:sql\.gz|dump|tar\.gz|zip)$/);
-    if (m) stamps.add(m[1]);
-  }
-  return [...stamps].sort().reverse().map((stamp) => {
-    const sha = path.join(dir, `lumapos-${stamp}.sha256`);
-    const items = files.filter((f) => f.includes(stamp));
-    return { stamp, hasSha: existsSync(sha), items };
-  });
+  const scan = scanBackupDirectory(dir);
+  return scan.daily.map((d) => ({
+    stamp: d.stamp,
+    hasSha: d.hasSha,
+    items: d.files,
+  }));
 }
 
 async function cmdBackup(opts, envInfo, rl) {
@@ -701,7 +1269,7 @@ async function cmdBackup(opts, envInfo, rl) {
     const dbOut = path.join(dir, `lumapos-db-${stamp}.sql.gz`);
     const upOut = path.join(dir, `lumapos-uploads-${stamp}.tar.gz`);
 
-    console.log(`[1/3] Mengambil dump PostgreSQL container lumapos-db...`);
+    console.log(`${C.accent}[1/3]${C.reset} Mengambil dump PostgreSQL container lumapos-db...`);
     const dumpRes = spawnSync(
       "docker",
       ["exec", "lumapos-db", "pg_dump", "-U", dbUser, "-d", dbName, "--no-owner", "--no-acl"],
@@ -711,7 +1279,7 @@ async function cmdBackup(opts, envInfo, rl) {
     writeFileSync(dbOut, gzipSync(dumpRes.stdout, { level: 9 }), { mode: 0o600 });
     produced.push(dbOut);
 
-    console.log(`[2/3] Mengarsipkan folder /app/uploads dari lumapos-web...`);
+    console.log(`${C.accent}[2/3]${C.reset} Mengarsipkan folder /app/uploads dari lumapos-web...`);
     const tarRes = spawnSync("docker", ["exec", "lumapos-web", "tar", "-czf", "-", "-C", "/app", "uploads"], {
       cwd: ROOT,
       maxBuffer: 256 * 1024 * 1024,
@@ -726,7 +1294,7 @@ async function cmdBackup(opts, envInfo, rl) {
     if (!pgPass && !opts.nonInteractive) {
       pgPass = await askHiddenPassword("Sandi administrator PostgreSQL (postgres) untuk pg_dump");
     }
-    console.log(`[1/3] Mengambil dump PostgreSQL lokal (lumapos_db)...`);
+    console.log(`${C.accent}[1/3]${C.reset} Mengambil dump PostgreSQL lokal (lumapos_db)...`);
     const dumpRes = runSync(
       pgDumpBin(),
       ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", "lumapos_db", "-Fc", "-f", dbOut],
@@ -740,7 +1308,7 @@ async function cmdBackup(opts, envInfo, rl) {
     if (existsSync(uploadDir)) {
       if (process.platform === "win32") {
         const zipOut = path.join(dir, `lumapos-uploads-${stamp}.zip`);
-        console.log(`[2/3] Mengarsipkan folder unggahan (${uploadDir})...`);
+        console.log(`${C.accent}[2/3]${C.reset} Mengarsipkan folder unggahan (${uploadDir})...`);
         runChecked("powershell.exe", [
           "-NoProfile",
           "-Command",
@@ -749,7 +1317,7 @@ async function cmdBackup(opts, envInfo, rl) {
         produced.push(zipOut);
       } else {
         const tarOut = path.join(dir, `lumapos-uploads-${stamp}.tar.gz`);
-        console.log(`[2/3] Mengarsipkan folder unggahan (${uploadDir})...`);
+        console.log(`${C.accent}[2/3]${C.reset} Mengarsipkan folder unggahan (${uploadDir})...`);
         runChecked("tar", ["-czf", tarOut, "-C", path.dirname(uploadDir), path.basename(uploadDir)]);
         produced.push(tarOut);
       }
@@ -762,14 +1330,315 @@ async function cmdBackup(opts, envInfo, rl) {
   const shaPath = path.join(dir, `lumapos-${stamp}.sha256`);
   writeFileSync(shaPath, shaLines.join("\n") + "\n", { mode: 0o600 });
   produced.push(shaPath);
-  console.log(`[3/3] Backup tersimpan di ${dir} (${stamp}).`);
+  console.log(`${C.ok}[✓]${C.reset} Backup tersimpan di ${dir} (${stamp}).`);
 
   if (remote) {
     if (!envInfo.hasRclone) throw new Error("rclone tidak ditemukan di PATH.");
     for (const f of produced) {
       runChecked("rclone", ["copy", f, remote, "--immutable"]);
     }
-    console.log(`[OK] Seluruh berkas backup terkirim ke ${remote}.`);
+    console.log(`${C.ok}[✓]${C.reset} Seluruh berkas backup terkirim ke ${remote}.`);
+  }
+
+  // Jalankan auto-prune retensi HANYA setelah backup & rclone sukses
+  const cfg = readBackupRetentionConfig(dir);
+  const pruned = pruneBackups(dir, {
+    retentionDays: opts.days ?? cfg.retentionDays,
+    keepMin: opts.keepMin ?? cfg.keepMin,
+    pruneSnapshots: opts.includeSnapshots ?? cfg.pruneSnapshots,
+    protectStamps: [stamp],
+  });
+  if (pruned.deletedSets.length > 0 || pruned.deletedSnapshots.length > 0 || pruned.deletedEnvSnaps.length > 0) {
+    console.log(
+      `${C.dim}  [Retensi] Dihapus ${pruned.deletedSets.length} set lama, ${pruned.deletedSnapshots.length} snapshot update, ${pruned.deletedEnvSnaps.length} salinan env (bebas ${formatBytes(pruned.freedBytes)}).${C.reset}`
+    );
+  }
+}
+
+function renderBackupOverview(dir) {
+  const scan = scanBackupDirectory(dir);
+  const cfg = scan.config;
+  const retText = cfg.configured
+    ? `${C.ok}Aktif${C.reset}: hapus > ${cfg.retentionDays} hari (min ${cfg.keepMin} set${cfg.pruneSnapshots ? ", + snapshot" : ""})`
+    : `${C.dim}Bawaan: ${cfg.retentionDays} hari, min ${cfg.keepMin} set (belum disimpan)${C.reset}`;
+  const freeText = scan.freeBytes !== null ? formatBytes(scan.freeBytes) : "-";
+
+  drawBox("LUMAPOS · KELOLA DATA BACKUP", [
+    `Folder Backup : ${dir}`,
+    `Retensi Auto  : ${retText}`,
+    `Total Terpakai: ${formatBytes(scan.totalBytes)}  |  Sisa Disk: ${freeText}`,
+  ]);
+
+  console.log("");
+  if (!scan.exists || scan.daily.length === 0) {
+    console.log(`  ${C.dim}(Belum ada arsip backup harian di folder ini)${C.reset}`);
+  } else {
+    const rows = scan.daily.map((d, i) => {
+      const age = d.ageDays >= 1 ? `${Math.floor(d.ageDays)}h` : "hari ini";
+      const integrity = !d.complete
+        ? `${C.err}TIDAK LENGKAP${C.reset}`
+        : d.hasSha
+        ? `${C.ok}SHA-256 ada${C.reset}`
+        : `${C.warn}tanpa SHA-256${C.reset}`;
+      return [
+        String(i + 1),
+        d.stamp,
+        age,
+        formatBytes(d.dbSize),
+        formatBytes(d.uploadsSize),
+        formatBytes(d.totalSize),
+        integrity,
+      ];
+    });
+    drawTable(
+      ["No", "Waktu Backup", "Umur", "DB", "Uploads", "Total", "Integritas"],
+      rows,
+      ["right", "left", "right", "right", "right", "right", "left"]
+    );
+  }
+  console.log("");
+  console.log(
+    `  ${C.dim}Snapshot lain : ${scan.updateSnapshots.length} pra-update (main-*) · ${scan.restoreSnapshots.length} pra-restore · ${scan.envSnapshots.length} salinan .env${C.reset}`
+  );
+  return scan;
+}
+
+function verifyBackupStamps(dir, items) {
+  let failures = 0;
+  for (const item of items) {
+    if (!item.complete) {
+      console.log(`  ${C.err}[✗]${C.reset} ${item.stamp} — pasangan DB/uploads tidak lengkap.`);
+      failures += 1;
+      continue;
+    }
+    if (!item.hasSha) {
+      console.log(`  ${C.warn}[!]${C.reset} ${item.stamp} — tanpa berkas .sha256 (integritas tidak dapat diverifikasi).`);
+      continue;
+    }
+    const shaLines = readFileSync(path.join(dir, item.shaFile), "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const valid = shaLines.every((line) => {
+      const [expected, file] = line.trim().split(/\s+/);
+      const target = path.join(dir, file);
+      return existsSync(target) && sha256File(target) === expected;
+    });
+    if (valid) {
+      console.log(`  ${C.ok}[✓]${C.reset} ${item.stamp} — SHA-256 valid.`);
+    } else {
+      console.log(`  ${C.err}[✗]${C.reset} ${item.stamp} — SHA-256 TIDAK COCOK!`);
+      failures += 1;
+    }
+  }
+  if (failures > 0) throw new Error(`${failures} backup gagal verifikasi.`);
+}
+
+async function configureRetentionPrompt(dir, rl) {
+  const cur = readBackupRetentionConfig(dir);
+  console.log(`${C.bold}Pengaturan Hapus Backup Otomatis:${C.reset}`);
+  const daysRaw = await ask(rl, `  Hapus backup lebih lama dari berapa hari? (1-3650, default ${cur.retentionDays}): `, String(cur.retentionDays));
+  const keepRaw = await ask(rl, `  Minimal berapa backup terbaru selalu disimpan? (1-100, default ${cur.keepMin}): `, String(cur.keepMin));
+  const snapRaw = await ask(
+    rl,
+    `  Ikut bersihkan snapshot pra-update (main-*) & env lama? [y/N] (saat ini: ${cur.pruneSnapshots ? "Ya" : "Tidak"}): `,
+    cur.pruneSnapshots ? "y" : "n"
+  );
+  const days = Number(daysRaw);
+  const keepMin = Number(keepRaw);
+  if (!Number.isInteger(days) || days < 1 || days > 999999) throw new Error("Jumlah hari tidak valid.");
+  if (!Number.isInteger(keepMin) || keepMin < 1 || keepMin > 999) throw new Error("Jumlah minimum backup tidak valid.");
+  const saved = writeBackupRetentionConfig(dir, {
+    retentionDays: days,
+    keepMin,
+    pruneSnapshots: /^y(a|es)?$/i.test(snapRaw),
+  });
+  console.log(
+    `${C.ok}[✓]${C.reset} Kebijakan retensi disimpan: hapus > ${saved.retentionDays} hari, simpan min ${saved.keepMin} set${
+      saved.pruneSnapshots ? ", ikut bersihkan snapshot update" : ""
+    }.`
+  );
+  return saved;
+}
+
+async function runManualPruneFlow(dir, opts, rl) {
+  const cur = readBackupRetentionConfig(dir);
+  const retentionDays = opts.days ?? cur.retentionDays;
+  const keepMin = opts.keepMin ?? cur.keepMin;
+  const pruneSnapshots = opts.includeSnapshots ?? cur.pruneSnapshots;
+
+  const preview = pruneBackups(dir, {
+    retentionDays,
+    keepMin,
+    pruneSnapshots,
+    dryRun: true,
+  });
+
+  if (preview.candidates.length === 0) {
+    console.log(
+      `${C.info}[INFO]${C.reset} Tidak ada backup lama yang memenuhi syarat hapus (> ${retentionDays} hari, menjaga min ${keepMin} set terbaru).`
+    );
+    return;
+  }
+
+  console.log(
+    `${C.warn}Kandidat yang akan dihapus (> ${retentionDays} hari, menjaga min ${keepMin} set terbaru):${C.reset}`
+  );
+  for (const c of preview.candidates) {
+    console.log(`  - [${c.kind}] ${c.name} (${formatBytes(c.size)})`);
+  }
+  console.log(`  Total ruang yang akan dibebaskan: ${C.bold}${formatBytes(preview.freedBytes)}${C.reset}`);
+
+  if (opts.dryRun) {
+    console.log(`${C.info}[DRY-RUN]${C.reset} Simulasi saja — tidak ada berkas yang dihapus.`);
+    return;
+  }
+
+  let confirmed = opts.nonInteractive;
+  if (!confirmed) {
+    const ans = await ask(rl, "Lanjutkan hapus permanen kandidat di atas? [y/N]: ", "n");
+    confirmed = /^y(a|es)?$/i.test(ans);
+  }
+  if (!confirmed) {
+    console.log("Pembersihan backup lama dibatalkan.");
+    return;
+  }
+
+  const res = pruneBackups(dir, { retentionDays, keepMin, pruneSnapshots, dryRun: false });
+  console.log(
+    `${C.ok}[✓]${C.reset} Selesai: ${res.deletedSets.length} set backup, ${res.deletedSnapshots.length} snapshot update, ${res.deletedEnvSnaps.length} salinan env dihapus (bebas ${formatBytes(res.freedBytes)}).`
+  );
+}
+
+async function cmdBackups(opts, envInfo, rl) {
+  const dir = backupDir();
+  const action = (opts.subArgs[0] || "").toLowerCase();
+
+  if (action === "list" || opts.nonInteractive) {
+    if (action === "delete") {
+      const stamps = opts.subArgs.slice(1);
+      if (stamps.length === 0) throw new Error("Berikan waktu backup (stamp) untuk dihapus.");
+      const res = deleteBackupStamps(dir, stamps);
+      console.log(`${C.ok}[✓]${C.reset} ${res.deletedStamps.length} set backup dihapus (bebas ${formatBytes(res.freedBytes)}).`);
+      return;
+    }
+    if (action === "prune") {
+      await runManualPruneFlow(dir, opts, rl);
+      return;
+    }
+    if (action === "verify") {
+      const scan = scanBackupDirectory(dir);
+      const stamp = opts.subArgs[1];
+      const targets = stamp ? scan.daily.filter((d) => d.stamp === stamp) : scan.daily;
+      if (targets.length === 0) throw new Error("Tidak ada backup yang cocok untuk diverifikasi.");
+      verifyBackupStamps(dir, targets);
+      return;
+    }
+    if (action === "retention") {
+      const cfg = readBackupRetentionConfig(dir);
+      console.log(
+        `Retensi otomatis (${path.join(dir, BACKUP_CONF_NAME)}): > ${cfg.retentionDays} hari, simpan min ${cfg.keepMin} set, snapshot update: ${cfg.pruneSnapshots ? "Ya" : "Tidak"}`
+      );
+      return;
+    }
+    renderBackupOverview(dir);
+    return;
+  }
+
+  if (action === "delete") {
+    const stamps = opts.subArgs.slice(1);
+    if (stamps.length > 0) {
+      if (!opts.nonInteractive) {
+        const ans = await ask(rl, `Hapus permanen backup (${stamps.join(", ")})? [y/N]: `, "n");
+        if (!/^y(a|es)?$/i.test(ans)) {
+          console.log("Penghapusan dibatalkan.");
+          return;
+        }
+      }
+      const res = deleteBackupStamps(dir, stamps);
+      console.log(`${C.ok}[✓]${C.reset} ${res.deletedStamps.length} set backup dihapus (bebas ${formatBytes(res.freedBytes)}).`);
+      return;
+    }
+  } else if (action === "prune") {
+    await runManualPruneFlow(dir, opts, rl);
+    return;
+  } else if (action === "verify") {
+    const scan = scanBackupDirectory(dir);
+    const stamp = opts.subArgs[1];
+    const targets = stamp ? scan.daily.filter((d) => d.stamp === stamp) : scan.daily;
+    if (targets.length === 0) throw new Error("Tidak ada backup yang cocok untuk diverifikasi.");
+    verifyBackupStamps(dir, targets);
+    return;
+  } else if (action === "retention") {
+    await configureRetentionPrompt(dir, rl);
+    return;
+  }
+
+  while (true) {
+    const scan = renderBackupOverview(dir);
+    console.log("");
+    console.log("  [1] Verifikasi Integritas (SHA-256)    [4] Atur Hapus Backup Otomatis");
+    console.log("  [2] Hapus Backup Tertentu              [5] Buat Backup Baru Sekarang");
+    console.log("  [3] Bersihkan Backup Lama Sekarang     [0] Kembali ke Menu Utama");
+    const sub = await ask(rl, "\nPilihan [0-5]: ", "0");
+    if (sub === "0" || sub.toLowerCase() === "q") break;
+    console.log("");
+    if (sub === "1") {
+      if (scan.daily.length === 0) {
+        console.log(`${C.dim}Belum ada backup untuk diverifikasi.${C.reset}`);
+      } else {
+        const sel = await ask(rl, "Nomor backup yang dicek (atau 'all' untuk semua, Enter batal): ", "");
+        if (sel) {
+          const targets =
+            sel.toLowerCase() === "all"
+              ? scan.daily
+              : parseSelectionIndices(sel, scan.daily.length).map((i) => scan.daily[i - 1]);
+          verifyBackupStamps(dir, targets);
+        }
+      }
+    } else if (sub === "2") {
+      if (scan.daily.length === 0) {
+        console.log(`${C.dim}Belum ada backup untuk dihapus.${C.reset}`);
+      } else {
+        const sel = await ask(
+          rl,
+          `Masukkan nomor backup yang ingin dihapus (mis. 3 atau 2,4 atau 5-${scan.daily.length}, Enter batal): `,
+          ""
+        );
+        if (sel) {
+          const idxs = parseSelectionIndices(sel, scan.daily.length);
+          const targets = idxs.map((i) => scan.daily[i - 1]);
+          const totalFreed = targets.reduce((acc, x) => acc + x.totalSize, 0);
+          console.log(`${C.warn}Backup yang akan dihapus permanen:${C.reset}`);
+          for (const t of targets) {
+            console.log(`  - ${t.stamp} (${formatBytes(t.totalSize)}: ${t.files.join(", ")})`);
+          }
+          console.log(`  Total ruang yang akan dibebaskan: ${C.bold}${formatBytes(totalFreed)}${C.reset}`);
+          const confirm = await ask(rl, "Yakin hapus permanen? [y/N]: ", "n");
+          if (/^y(a|es)?$/i.test(confirm)) {
+            const res = deleteBackupStamps(
+              dir,
+              targets.map((t) => t.stamp)
+            );
+            console.log(
+              `${C.ok}[✓]${C.reset} ${res.deletedStamps.length} set backup dihapus (bebas ${formatBytes(res.freedBytes)}).`
+            );
+          } else {
+            console.log("Penghapusan dibatalkan.");
+          }
+        }
+      }
+    } else if (sub === "3") {
+      await runManualPruneFlow(dir, opts, rl);
+    } else if (sub === "4") {
+      await configureRetentionPrompt(dir, rl);
+    } else if (sub === "5") {
+      await cmdBackup(opts, envInfo, rl);
+    } else {
+      console.log(`${C.warn}Pilihan tidak dikenal.${C.reset}`);
+    }
+    if (process.stdout.isTTY) {
+      await ask(rl, `\n${C.dim}Tekan Enter untuk lanjut...${C.reset}`, "");
+    }
   }
 }
 
@@ -963,12 +1832,223 @@ COMMIT;`;
   if (envInfo.mode === "docker" || envInfo.hasLumaposService) {
     const ok = await waitForHealth(25);
     if (!ok) {
-      throw new Error("Aplikasi belum merespons /api/health dalam 25 detik. Cek log dengan menu [9].");
+      throw new Error("Aplikasi belum merespons /api/health dalam 25 detik. Cek log dengan menu [11].");
     }
-    console.log(`  ${C.ok}[OK]${C.reset} Pemeriksaan kesehatan (/api/health) lulus`);
+    console.log(`  ${C.ok}[✓]${C.reset} Pemeriksaan kesehatan (/api/health) lulus`);
     console.log(`${C.ok}Update LumaPOS selesai!${C.reset}`);
   } else {
-    console.log(`${C.ok}Build selesai.${C_RESET} Jalankan ulang server dengan menu [3] Start / Restart.`);
+    console.log(`${C.ok}Build selesai.${C.reset} Jalankan ulang server dengan menu [3] Start / Restart.`);
+  }
+}
+
+function getDockerLiveEnvMap(containerName = "lumapos-web") {
+  const r = runSync("docker", ["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", containerName]);
+  if (r.status !== 0 || !r.stdout) return null;
+  return parseEnvText(r.stdout);
+}
+
+function getDockerLiveImage(containerName = "lumapos-web") {
+  const r = runSync("docker", ["inspect", "-f", "{{.Config.Image}}", containerName]);
+  if (r.status !== 0) return "";
+  return (r.stdout || "").trim();
+}
+
+async function cmdApplyEnv(opts, envInfo, rl, { rebuild = false } = {}) {
+  const envPath = path.join(ROOT, ".env.local");
+  if (!existsSync(envPath)) {
+    throw new Error(".env.local tidak ditemukan. Jalankan Install terlebih dahulu.");
+  }
+
+  const rawEnvText = readFileSync(envPath, "utf8");
+  const validation = validateEnvForApply(rawEnvText);
+  if (validation.warnings.length > 0) {
+    for (const w of validation.warnings) console.log(`  ${C.warn}[!]${C.reset} ${w}`);
+  }
+  if (!validation.ok) {
+    for (const e of validation.errors) console.error(`  ${C.err}[✗]${C.reset} ${e}`);
+    throw new Error("Validasi .env.local gagal. Perbaiki pesan di atas sebelum menerapkan.");
+  }
+
+  let doRebuild = Boolean(rebuild);
+  let changedPublic = [];
+  if (envInfo.mode === "docker") {
+    const liveEnv = getDockerLiveEnvMap();
+    if (liveEnv) {
+      changedPublic = detectNextPublicDiff(liveEnv, validation.env);
+      if (!doRebuild && changedPublic.length > 0) {
+        console.log(
+          `${C.warn}[PERINGATAN]${C.reset} Variabel ${changedPublic.join(", ")} berubah dan butuh build ulang web agar tampil di browser.`
+        );
+        if (!opts.nonInteractive && rl) {
+          const ans = await ask(rl, "Lanjut dengan Build Ulang Web agar perubahan NEXT_PUBLIC_* aktif? [Y/n]: ", "y");
+          if (/^y(a|es)?$/i.test(ans)) doRebuild = true;
+        }
+      }
+    }
+  }
+
+  if (opts.dryRun) {
+    console.log(`${C.info}[DRY-RUN] Simulasi Terapkan .env.local (tanpa pull GitHub):${C.reset}`);
+    console.log(`  Mode       : ${envInfo.mode}`);
+    console.log(`  Aksi       : ${doRebuild ? "Build ulang & recreate web" : "Terapkan cepat (recreate/restart tanpa build)"}`);
+    console.log(`  Validasi   : Lulus (${validation.warnings.length} peringatan)`);
+    if (changedPublic.length > 0) console.log(`  NEXT_PUBLIC: ${changedPublic.join(", ")}`);
+    return;
+  }
+
+  const envSnapDir = path.join(backupDir(), "env-snapshots");
+  mkdirSync(envSnapDir, { recursive: true, mode: 0o700 });
+  copyFileSync(envPath, path.join(envSnapDir, `env-${formatStamp()}.local`));
+  if (process.platform !== "win32") {
+    try {
+      chmodSync(envPath, 0o600);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (envInfo.mode === "docker") {
+    const sha = runSync("git", ["rev-parse", "HEAD"]).stdout.trim() || "local";
+    const imageTag = getDockerLiveImage() || `lumapos-main:${sha}`;
+    const composeArgs = ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "up", "-d"];
+    if (doRebuild) {
+      composeArgs.push("--build", "--no-deps", "--force-recreate", "lumapos-web");
+      await runStep("Membangun ulang & menerapkan .env.local pada lumapos-web", "docker", composeArgs, {
+        env: { ...process.env, LUMAPOS_WEB_IMAGE: imageTag },
+        verbose: opts.verbose,
+      });
+    } else {
+      composeArgs.push("--no-deps", "--no-build", "--force-recreate", "lumapos-web");
+      await runStep("Menerapkan .env.local baru (recreate lumapos-web)", "docker", composeArgs, {
+        env: { ...process.env, LUMAPOS_WEB_IMAGE: imageTag },
+        verbose: opts.verbose,
+      });
+    }
+    const ok = await waitForHealth(25);
+    if (!ok) throw new Error("Aplikasi belum merespons /api/health dalam 25 detik. Cek menu [11] Log.");
+    drawBox(
+      "PERUBAHAN .ENV.LOCAL DITERAPKAN",
+      [
+        `Mode : Docker (${doRebuild ? "Build ulang + Recreate" : "Cepat tanpa build"})`,
+        "Web  : Aktif & lulus /api/health (:3200)",
+        "Git  : Tidak diubah (tanpa pull GitHub)",
+      ],
+      C.ok
+    );
+    return;
+  }
+
+  if (doRebuild) {
+    const wasServiceActive =
+      envInfo.hasLumaposService &&
+      runSync("systemctl", ["is-active", "--quiet", "lumapos.service"]).status === 0;
+    if (wasServiceActive) runAsRoot(["systemctl", "stop", "lumapos.service"]);
+    await runStep("Membangun ulang aplikasi (npm run build)", npmBin(), ["run", "build"], {
+      verbose: opts.verbose,
+    });
+    if (wasServiceActive) {
+      runAsRoot(["systemctl", "start", "lumapos.service"]);
+      const ok = await waitForHealth(25);
+      if (!ok) throw new Error("Layanan systemd belum merespons /api/health.");
+    }
+  } else if (envInfo.hasLumaposService) {
+    runAsRoot(["systemctl", "restart", "lumapos.service"]);
+    const ok = await waitForHealth(20);
+    if (!ok) throw new Error("Layanan systemd belum merespons /api/health.");
+  }
+
+  drawBox(
+    "PERUBAHAN .ENV.LOCAL DITERAPKAN",
+    [
+      `Mode : Native (${doRebuild ? "Build ulang" : envInfo.hasLumaposService ? "Restart systemd" : "Validasi tersimpan"})`,
+      envInfo.hasLumaposService
+        ? "Web  : Aktif & lulus /api/health (:3200)"
+        : "Info : Jalankan ulang server lewat menu [3] bila berjalan di terminal.",
+      "Git  : Tidak diubah (tanpa pull GitHub)",
+    ],
+    C.ok
+  );
+}
+
+async function cmdEditAndApplyEnv(opts, envInfo, rl) {
+  const envPath = path.join(ROOT, ".env.local");
+  if (!existsSync(envPath)) {
+    throw new Error(".env.local tidak ditemukan. Jalankan Install terlebih dahulu.");
+  }
+  const beforeText = readFileSync(envPath, "utf8");
+  const beforeHash = createHash("sha256").update(beforeText).digest("hex");
+
+  const envSnapDir = path.join(backupDir(), "env-snapshots");
+  mkdirSync(envSnapDir, { recursive: true, mode: 0o700 });
+  copyFileSync(envPath, path.join(envSnapDir, `env-${formatStamp()}.local`));
+
+  if (process.platform === "win32") {
+    console.log(`${C.info}[INFO]${C.reset} Membuka .env.local di Notepad. Simpan lalu tutup Notepad untuk melanjutkan...`);
+    runSync("notepad.exe", [envPath], { inherit: true });
+  } else {
+    const editor = process.env.VISUAL || process.env.EDITOR || (commandExists("nano") ? "nano" : "vi");
+    runSync(editor, [envPath], { inherit: true });
+    try {
+      chmodSync(envPath, 0o600);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const afterText = readFileSync(envPath, "utf8");
+  const afterHash = createHash("sha256").update(afterText).digest("hex");
+  if (beforeHash === afterHash) {
+    console.log(`${C.info}[INFO]${C.reset} Tidak ada perubahan pada .env.local.`);
+    return;
+  }
+
+  const changedPublic = detectNextPublicDiff(beforeText, afterText);
+  if (changedPublic.length > 0) {
+    console.log(
+      `${C.warn}[INFO]${C.reset} Terdeteksi perubahan ${changedPublic.join(", ")} -> disarankan Build Ulang Web.`
+    );
+  } else {
+    console.log(`${C.ok}[✓]${C.reset} Perubahan .env.local terdeteksi (cukup terapkan cepat tanpa build).`);
+  }
+
+  const ans = await ask(
+    rl,
+    changedPublic.length > 0
+      ? "Terapkan + Build Ulang Web sekarang? [Y/n]: "
+      : "Terapkan perubahan .env.local sekarang? [Y/n]: ",
+    "y"
+  );
+  if (!/^y(a|es)?$/i.test(ans)) {
+    console.log("Perubahan disimpan di .env.local tanpa restart web.");
+    return;
+  }
+  await cmdApplyEnv(opts, envInfo, rl, { rebuild: changedPublic.length > 0 });
+}
+
+async function cmdUpdateMenu(opts, envInfo, rl) {
+  drawBox("LUMAPOS · MENU UPDATE APLIKASI & ENV", [
+    `Mode : ${envInfo.mode}  |  Konfigurasi : ${envInfo.hasEnv ? ".env.local siap" : "Belum ada"}`,
+  ]);
+  console.log("");
+  console.log("  [1] Update Lengkap dari GitHub (Pull + Auto-Backup + Migrasi SQL + Build)");
+  console.log("  [2] Terapkan Perubahan .env.local Saja — Cepat (Tanpa Pull GitHub)");
+  console.log("  [3] Terapkan Perubahan .env.local + Build Ulang Web (Untuk NEXT_PUBLIC_*)");
+  console.log("  [4] Edit .env.local lalu Terapkan Perubahan (Tanpa Pull GitHub)");
+  console.log("  [0] Kembali ke Menu Utama");
+
+  const choice = await ask(rl, "\nPilihan [0-4]: ", "0");
+  if (choice === "0" || choice.toLowerCase() === "q") return;
+  console.log("");
+  if (choice === "1") {
+    await cmdUpdate(opts, envInfo);
+  } else if (choice === "2") {
+    await cmdApplyEnv(opts, envInfo, rl, { rebuild: false });
+  } else if (choice === "3") {
+    await cmdApplyEnv(opts, envInfo, rl, { rebuild: true });
+  } else if (choice === "4") {
+    await cmdEditAndApplyEnv(opts, envInfo, rl);
+  } else {
+    console.log(`${C.warn}Pilihan tidak dikenal. Masukkan angka 0 sampai 4.${C.reset}`);
   }
 }
 
@@ -978,13 +2058,13 @@ async function cmdStartOrRestart(envInfo, opts = {}) {
     await runStep("Menyalakan container Docker LumaPOS", "docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "up", "-d"], { verbose: opts.verbose });
     await runStep("Memulai ulang lumapos-web", "docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "restart", "lumapos-web"], { verbose: opts.verbose });
     const ok = await waitForHealth(20);
-    console.log(ok ? `${C.ok}[OK] Layanan Docker aktif & sehat (:3200).${C_RESET}` : `${C.warn}[PERINGATAN] Container berjalan, cek /api/health via menu [9] Logs.${C_RESET}`);
+    console.log(ok ? `${C.ok}[✓] Layanan Docker aktif & sehat (:3200).${C.reset}` : `${C.warn}[PERINGATAN] Container berjalan, cek /api/health via menu [11] Log.${C.reset}`);
     return;
   }
   if (envInfo.hasLumaposService) {
     runAsRoot(["systemctl", "restart", "lumapos.service"]);
     const ok = await waitForHealth(20);
-    console.log(ok ? "[OK] Layanan systemd lumapos.service aktif & sehat (:3200)." : "[PERINGATAN] Cek log via menu [9].");
+    console.log(ok ? `${C.ok}[✓] Layanan systemd lumapos.service aktif & sehat (:3200).${C.reset}` : `${C.warn}[PERINGATAN] Cek log via menu [11].${C.reset}`);
     return;
   }
   console.log("[INFO] Menjalankan LumaPOS di port 3200 (tekan Ctrl+C untuk berhenti)...");
@@ -998,7 +2078,7 @@ async function cmdStop(envInfo, opts = {}) {
   }
   if (envInfo.hasLumaposService) {
     runAsRoot(["systemctl", "stop", "lumapos.service"]);
-    console.log("[OK] Layanan lumapos.service dihentikan.");
+    console.log(`${C.ok}[✓] Layanan lumapos.service dihentikan.${C.reset}`);
     return;
   }
   console.log("[INFO] Untuk mode terminal foreground, tekan Ctrl+C di jendela terminal yang menjalankan LumaPOS.");
@@ -1008,28 +2088,30 @@ async function cmdDoctor(envInfo) {
   const health = await checkWebHealth();
   const gitRev = runSync("git", ["rev-parse", "--short", "HEAD"]).stdout.trim() || "-";
   const gitBranch = runSync("git", ["branch", "--show-current"]).stdout.trim() || "-";
-  const sets = listBackupSets(backupDir());
+  const dir = backupDir();
+  const scan = scanBackupDirectory(dir);
   const siteUrl = envInfo.env.NEXT_PUBLIC_SITE_URL || "(belum disetel)";
   const demoMode = envInfo.env.NEXT_PUBLIC_ENABLE_DEMO_PREVIEW || "false";
+  const scheduled = isScheduleConfigured();
 
-  console.log("================================================================");
-  console.log("  DIAGNOSTIK & STATUS SERVER LUMAPOS");
-  console.log("================================================================");
-  console.log(`  OS / Platform     : ${envInfo.osLabel} (${process.arch})`);
-  console.log(`  Mode Terdeteksi   : ${envInfo.mode} (${envInfo.reason})`);
-  console.log(`  Folder Proyek     : ${ROOT}`);
-  console.log(`  Git Branch/Commit : ${gitBranch} @ ${gitRev}`);
-  console.log(`  Konfigurasi       : ${envInfo.hasEnv ? ".env.local tersedia" : "BELUM ADA (.env.local)"}`);
-  console.log(`  Origin Situs      : ${siteUrl} (Demo mode: ${demoMode})`);
-  console.log(`  Node.js           : v${process.versions.node}`);
-  console.log(`  Docker Compose    : ${envInfo.canDocker ? "Aktif & siap" : envInfo.dockerInstalled ? "Terpasang (daemon mati/izin)" : "Tidak terpasang"}`);
-  console.log(`  PostgreSQL CLI    : ${envInfo.hasPsql ? "psql tersedia" : "Tidak ada di PATH"}`);
-  console.log(`  Systemd Service   : ${envInfo.hasLumaposService ? "lumapos.service terpasang" : "Tidak dipakai"}`);
-  console.log(`  Status Web (:3200): ${health.ok ? "SEHAT (DB connected)" : "Mati / Belum merespons"}`);
-  console.log(`  Backup Lokal      : ${sets.length} set di ${backupDir()}${sets[0] ? ` (terbaru: ${sets[0].stamp})` : ""}`);
-  console.log(`  Rclone            : ${envInfo.hasRclone ? `Siap (${envInfo.rcloneRemotes.join(", ") || "belum ada remote"})` : "Tidak terpasang"}`);
-  console.log(`  Cloudflared       : ${envInfo.hasCloudflared ? "Siap" : "Tidak terpasang"}`);
-  console.log("================================================================");
+  drawBox("DIAGNOSTIK & STATUS SERVER LUMAPOS", [
+    `OS / Platform     : ${envInfo.osLabel} (${process.arch})`,
+    `Mode Terdeteksi   : ${envInfo.mode} (${envInfo.reason})`,
+    `Folder Proyek     : ${ROOT}`,
+    `Git Branch/Commit : ${gitBranch} @ ${gitRev}`,
+    `Konfigurasi       : ${envInfo.hasEnv ? `${C.ok}.env.local tersedia${C.reset}` : `${C.err}BELUM ADA (.env.local)${C.reset}`}`,
+    `Origin Situs      : ${siteUrl} (Demo mode: ${demoMode})`,
+    `Node.js           : v${process.versions.node}`,
+    `Docker Compose    : ${envInfo.canDocker ? "Aktif & siap" : envInfo.dockerInstalled ? "Terpasang (daemon mati/izin)" : "Tidak terpasang"}`,
+    `PostgreSQL CLI    : ${envInfo.hasPsql ? "psql tersedia" : "Tidak ada di PATH"}`,
+    `Systemd Service   : ${envInfo.hasLumaposService ? "lumapos.service terpasang" : "Tidak dipakai"}`,
+    `Status Web (:3200): ${health.ok ? `${C.ok}SEHAT (DB connected)${C.reset}` : `${C.warn}Mati / Belum merespons${C.reset}`}`,
+    `Backup Lokal      : ${scan.daily.length} set (${formatBytes(scan.totalBytes)})${scan.daily[0] ? `, terbaru ${scan.daily[0].stamp}` : ""}`,
+    `Retensi Otomatis  : Hapus > ${scan.config.retentionDays} hari (min ${scan.config.keepMin} set)`,
+    `Jadwal Auto-Backup: ${scheduled ? `${C.ok}Aktif${C.reset}` : `${C.dim}Belum dipasang${C.reset}`}`,
+    `Rclone            : ${envInfo.hasRclone ? `Siap (${envInfo.rcloneRemotes.join(", ") || "belum ada remote"})` : "Tidak terpasang"}`,
+    `Cloudflared       : ${envInfo.hasCloudflared ? "Siap" : "Tidak terpasang"}`,
+  ]);
 }
 
 async function cmdAudit(opts, envInfo, rl) {
@@ -1067,9 +2149,9 @@ async function cmdAudit(opts, envInfo, rl) {
   if (sets.length === 0) issues.push("Belum ada backup lokal di " + backupDir());
 
   if (issues.length === 0) {
-    console.log("[OK] Pemeriksaan dasar lulus.");
+    console.log(`${C.ok}[✓] Pemeriksaan dasar lulus.${C.reset}`);
   } else {
-    for (const msg of issues) console.log("  [PERIKSA]", msg);
+    for (const msg of issues) console.log(`  ${C.warn}[PERIKSA]${C.reset}`, msg);
     process.exitCode = 1;
   }
 }
@@ -1094,7 +2176,7 @@ function cmdLogs(envInfo) {
 
 async function cmdTunnel(envInfo) {
   if (!envInfo.hasCloudflared) {
-    console.log("[ERROR] cloudflared belum terpasang di sistem ini.");
+    console.log(`${C.err}[ERROR] cloudflared belum terpasang di sistem ini.${C.reset}`);
     if (process.platform === "win32") {
       console.log("        Pasang di Windows: winget install Cloudflare.cloudflared");
     } else if (process.platform === "darwin") {
@@ -1108,7 +2190,7 @@ async function cmdTunnel(envInfo) {
 
   const health = await checkWebHealth();
   if (!health.ok) {
-    console.log("[PERINGATAN] Web LumaPOS di http://127.0.0.1:3200 belum aktif. Jalankan menu [3] terlebih dahulu agar tunnel bisa melayani halaman.");
+    console.log(`${C.warn}[PERINGATAN] Web LumaPOS di http://127.0.0.1:3200 belum aktif. Jalankan menu [3] terlebih dahulu agar tunnel bisa melayani halaman.${C.reset}`);
   }
 
   const token = process.env.CLOUDFLARE_TUNNEL_TOKEN || envInfo.env.CLOUDFLARE_TUNNEL_TOKEN || "";
@@ -1136,24 +2218,37 @@ async function cmdTunnel(envInfo) {
 }
 
 async function cmdSchedule(opts, envInfo, rl) {
+  const dir = backupDir();
+  const cfg = readBackupRetentionConfig(dir);
+
   if (process.platform === "win32") {
     const taskName = "LumaPOS-AutoBackup";
     const existing = runSync("schtasks.exe", ["/Query", "/TN", taskName]);
-    console.log(existing.status === 0 ? `Jadwal Windows '${taskName}' saat ini: AKTIF` : `Jadwal Windows '${taskName}' saat ini: Belum ada`);
+    drawBox("JADWAL & AUTO-HAPUS BACKUP LAMA", [
+      `Task Scheduler    : ${existing.status === 0 ? `${C.ok}AKTIF (${taskName})${C.reset}` : `${C.dim}Belum dipasang${C.reset}`}`,
+      `Retensi Otomatis  : Hapus > ${cfg.retentionDays} hari, simpan min ${cfg.keepMin} set${cfg.pruneSnapshots ? ", + snapshot" : ""}`,
+    ]);
     if (opts.nonInteractive) return;
-    console.log("  [1] Pasang / Perbarui jadwal backup harian (Task Scheduler)");
-    console.log("  [2] Hapus jadwal backup");
+    console.log("  [1] Pasang / Ubah jadwal backup harian + retensi otomatis");
+    console.log("  [2] Atur kebijakan hapus backup otomatis saja");
+    console.log("  [3] Bersihkan backup lama sekarang");
+    console.log("  [4] Hapus jadwal Task Scheduler");
     console.log("  [0] Kembali");
-    const choice = await ask(rl, "Pilihan [0-2]: ", "0");
+    const choice = await ask(rl, "Pilihan [0-4]: ", "0");
     if (choice === "1") {
       const timeStr = await ask(rl, "Jam backup harian format HH:MM (default 02:00): ", "02:00");
+      await configureRetentionPrompt(dir, rl);
       const psScript = path.join(ROOT, "lumapos.ps1");
       const action = `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${psScript}" backup -NonInteractive`;
       runChecked("schtasks.exe", ["/Create", "/F", "/SC", "DAILY", "/ST", timeStr, "/TN", taskName, "/TR", action]);
-      console.log(`[OK] Task Scheduler '${taskName}' dipasang setiap hari pukul ${timeStr}.`);
+      console.log(`${C.ok}[✓] Task Scheduler '${taskName}' dipasang setiap hari pukul ${timeStr}.${C.reset}`);
     } else if (choice === "2") {
+      await configureRetentionPrompt(dir, rl);
+    } else if (choice === "3") {
+      await runManualPruneFlow(dir, opts, rl);
+    } else if (choice === "4") {
       runSync("schtasks.exe", ["/Delete", "/F", "/TN", taskName], { inherit: true });
-      console.log(`[OK] Task Scheduler '${taskName}' dihapus.`);
+      console.log(`${C.ok}[✓] Task Scheduler '${taskName}' dihapus.${C.reset}`);
     }
     return;
   }
@@ -1163,17 +2258,26 @@ async function cmdSchedule(opts, envInfo, rl) {
   const activeLines = cronText
     .split(/\r?\n/)
     .filter((l) => l.includes("lumapos-auto-backup") || l.includes("/scripts/backup-lumapos.sh"));
-  console.log("Jadwal backup LumaPOS di crontab saat ini:");
-  console.log(activeLines.length ? activeLines.map((l) => "  " + l).join("\n") : "  (Belum terpasang)");
+
+  drawBox("JADWAL & AUTO-HAPUS BACKUP LAMA", [
+    `Jadwal Cron       : ${activeLines.length ? `${C.ok}AKTIF${C.reset}` : `${C.dim}Belum terpasang${C.reset}`}`,
+    `Retensi Otomatis  : Hapus > ${cfg.retentionDays} hari, simpan min ${cfg.keepMin} set${cfg.pruneSnapshots ? ", + snapshot" : ""}`,
+  ]);
+  if (activeLines.length) {
+    for (const l of activeLines) console.log(`  ${C.dim}${l}${C.reset}`);
+  }
   if (opts.nonInteractive) return;
 
-  console.log("  [1] Pasang / Ubah jadwal backup harian");
-  console.log("  [2] Nonaktifkan jadwal backup LumaPOS");
+  console.log("  [1] Pasang / Ubah jadwal backup harian + retensi otomatis");
+  console.log("  [2] Atur kebijakan hapus backup otomatis saja");
+  console.log("  [3] Bersihkan backup lama sekarang");
+  console.log("  [4] Nonaktifkan jadwal backup LumaPOS");
   console.log("  [0] Kembali");
-  const choice = await ask(rl, "Pilihan [0-2]: ", "0");
+  const choice = await ask(rl, "Pilihan [0-4]: ", "0");
   if (choice === "1") {
     const hourStr = await ask(rl, "Jam backup (0-23, default 2 untuk 02:00): ", "2");
     const minStr = await ask(rl, "Menit (0-59, default 0): ", "0");
+    await configureRetentionPrompt(dir, rl);
     let remote = "";
     if (envInfo.rcloneRemotes.length > 0) {
       console.log("Remote rclone terdeteksi:", envInfo.rcloneRemotes.join(", "));
@@ -1195,24 +2299,350 @@ async function cmdSchedule(opts, envInfo, rl) {
     const updated = (cleaned ? cleaned + "\n" : "") + newLine + "\n";
     const res = runSync("crontab", ["-"], { input: updated });
     if (res.status !== 0) throw new Error(`Gagal memperbarui crontab: ${res.stderr}`);
-    console.log("[OK] Jadwal cron backup otomatis dipasang:");
+    console.log(`${C.ok}[✓] Jadwal cron backup otomatis dipasang:${C.reset}`);
     console.log("    " + newLine);
   } else if (choice === "2") {
+    await configureRetentionPrompt(dir, rl);
+  } else if (choice === "3") {
+    await runManualPruneFlow(dir, opts, rl);
+  } else if (choice === "4") {
     const cleaned = removeCronLines(cronText);
     const updated = cleaned ? cleaned + "\n" : "";
     const res = runSync("crontab", ["-"], { input: updated });
     if (res.status !== 0) throw new Error(`Gagal memperbarui crontab: ${res.stderr}`);
-    console.log("[OK] Jadwal backup otomatis LumaPOS dihapus dari crontab.");
+    console.log(`${C.ok}[✓] Jadwal backup otomatis LumaPOS dihapus dari crontab.${C.reset}`);
   }
+}
+
+function queryLiveDataSummary(envInfo, pgPass = "") {
+  const sqlSummary = `SELECT json_build_object(
+    'pengguna', (SELECT count(*) FROM public.app_users),
+    'usaha', (SELECT count(*) FROM public.businesses),
+    'cabang', (SELECT count(*) FROM public.outlets),
+    'produk', (SELECT count(*) FROM public.products),
+    'nota', (SELECT count(*) FROM public.orders),
+    'jurnal', (SELECT count(*) FROM public.journal_entries)
+  );`;
+  try {
+    const raw = runDbSql(envInfo, sqlSummary, pgPass);
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function cmdReset(opts, envInfo, rl) {
+  const dir = backupDir();
+  const sub = (opts.subArgs[0] || "").toLowerCase();
+
+  drawBox(
+    "PERINGATAN · RESET DATA LUMAPOS",
+    [
+      "Operasi ini mengosongkan seluruh toko, pengguna, produk, stok,",
+      "transaksi, jurnal akuntansi, dan unggahan foto toko.",
+      `Arsip cadangan (${dir}) TIDAK PERNAH dihapus.`,
+    ],
+    C.warn
+  );
+
+  if (opts.dryRun) {
+    console.log("");
+    console.log(`${C.info}[DRY-RUN] Simulasi Reset Data LumaPOS:${C.reset}`);
+    console.log("  Mode [1] Reset Data Aplikasi : Backup opsional -> stop web -> DROP/CREATE schema public ->");
+    console.log("                                 replay db/init/01..34 + role RLS -> kosongkan uploads ->");
+    console.log("                                 rotasi AUTH_SECRET (.env.local & Super Admin tetap) -> start web.");
+    console.log("  Mode [2] Reset Pabrik Total  : Backup opsional -> hapus DB/volume, uploads, .env.local, .next.");
+    console.log("  Folder backup                : TIDAK PERNAH dihapus.");
+    return;
+  }
+
+  let pgPass = process.env.PGPASSWORD || "";
+  if (envInfo.mode === "native" && envInfo.hasEnv && !pgPass && !opts.nonInteractive) {
+    pgPass = await askHiddenPassword("Sandi PostgreSQL (postgres) untuk memeriksa/mereset database");
+  }
+
+  if (envInfo.hasEnv) {
+    const summary = queryLiveDataSummary(envInfo, pgPass);
+    if (summary) {
+      console.log(
+        `  Data aktif saat ini: ${summary.pengguna} pengguna · ${summary.usaha} usaha · ${summary.cabang} cabang · ${summary.produk} produk · ${summary.nota} nota · ${summary.jurnal} jurnal`
+      );
+    }
+  }
+
+  let choice = "";
+  if (sub === "data" || sub === "1") choice = "1";
+  else if (sub === "factory" || sub === "pabrik" || sub === "2") choice = "2";
+  else if (sub === "safe" || sub === "3") choice = "3";
+  else if (opts.nonInteractive) {
+    throw new Error("Untuk --non-interactive, sebutkan mode: `reset data` atau `reset factory`.");
+  } else {
+    console.log("");
+    console.log("  [1] Reset Data Aplikasi (Rekomendasi — Kosongkan semua data, .env.local & Super Admin tetap)");
+    console.log("  [2] Reset Pabrik Total  (Hapus database/volume, uploads & .env.local -> kembali sebelum install)");
+    if (envInfo.mode === "docker" && process.platform !== "win32" && existsSync(path.join(ROOT, "reset.sh"))) {
+      console.log("  [3] Reset Aman Bertahap (Gunakan reset.sh bervolume paralel)");
+    }
+    console.log("  [0] Batal");
+    choice = await ask(rl, "\nPilihan: ", "0");
+  }
+
+  if (choice === "0" || choice.toLowerCase() === "q") {
+    console.log("Reset dibatalkan.");
+    return;
+  }
+
+  if (choice === "3") {
+    runChecked("bash", [path.join(ROOT, "reset.sh"), "check"]);
+    const ans = await ask(rl, "Lanjutkan `bash reset.sh apply` sekarang? [y/N]: ", "n");
+    if (/^y(a|es)?$/i.test(ans)) {
+      runChecked("bash", [path.join(ROOT, "reset.sh"), "apply"]);
+    }
+    return;
+  }
+
+  if (choice === "1") {
+    if (!envInfo.hasEnv) {
+      throw new Error(".env.local tidak ditemukan. Gunakan mode [2] Reset Pabrik atau [1] Install.");
+    }
+    if (existsSync(path.join(ROOT, ".git", "lumapos-restore.pending"))) {
+      throw new Error("Restore sebelumnya belum selesai. Periksa bash restore.sh rollback terlebih dahulu.");
+    }
+    if (!opts.nonInteractive) {
+      const phrase = await ask(rl, "Ketik persis 'RESET DATA' untuk mengosongkan semua data aplikasi: ", "");
+      if (phrase !== "RESET DATA") {
+        console.log("Konfirmasi tidak cocok. Reset dibatalkan.");
+        return;
+      }
+    }
+
+    if (!opts.skipBackup) {
+      let wantBackup = true;
+      if (!opts.nonInteractive) {
+        const bAns = await ask(rl, "Buat backup pengaman sebelum reset? [Y/n]: ", "y");
+        wantBackup = /^y(a|es)?$/i.test(bAns);
+      }
+      if (wantBackup) {
+        await cmdBackup({ ...opts, nonInteractive: true }, envInfo, null);
+      }
+    }
+
+    console.log(`${C.accent}[1/5]${C.reset} Menghentikan layanan web...`);
+    if (envInfo.mode === "docker") {
+      await runStep("Menghentikan lumapos-web", "docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "stop", "lumapos-web"], { verbose: opts.verbose });
+      runSync("docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "up", "-d", "--wait", "lumapos-db"]);
+    } else if (envInfo.hasLumaposService) {
+      runAsRoot(["systemctl", "stop", "lumapos.service"]);
+    }
+
+    console.log(`${C.accent}[2/5]${C.reset} Mengosongkan skema database & membangun ulang tabel kosong...`);
+    const dbName = envInfo.mode === "docker" ? (envInfo.env.POSTGRES_DB || "lumapos_db") : "lumapos_db";
+    runDbSql(
+      envInfo,
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='${dbName.replace(/'/g, "''")}' AND pid <> pg_backend_pid();`,
+      pgPass
+    );
+    runDbSql(
+      envInfo,
+      `DROP SCHEMA public CASCADE;
+CREATE SCHEMA public;
+GRANT ALL ON SCHEMA public TO CURRENT_USER;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+ALTER DATABASE "${dbName.replace(/"/g, '""')}" SET timezone TO 'Asia/Jakarta';`,
+      pgPass
+    );
+
+    const initFiles = readdirSync(path.join(ROOT, "db", "init"))
+      .filter((f) => f.endsWith(".sql"))
+      .sort((a, b) => Number(a.split("-")[0]) - Number(b.split("-")[0]));
+    for (let i = 0; i < initFiles.length; i += 1) {
+      const f = initFiles[i];
+      if (process.stdout.isTTY) {
+        process.stdout.write(`\r  ${C.accent}[..]${C.reset} Memasang skema (${i + 1}/${initFiles.length}): ${f}\x1b[K`);
+      }
+      runDbSql(envInfo, readFileSync(path.join(ROOT, "db", "init", f), "utf8"), pgPass);
+    }
+    if (process.stdout.isTTY) {
+      process.stdout.write(`\r  ${C.ok}[✓]${C.reset} ${initFiles.length} berkas skema SQL berhasil dipasang ulang\x1b[K\n`);
+    }
+
+    console.log(`${C.accent}[3/5]${C.reset} Memulihkan hak akses 3 role RLS & memeriksa kekosongan data...`);
+    for (const adminFile of ["auth-role.sql", "runtime-roles.sql"]) {
+      runDbSql(envInfo, readFileSync(path.join(ROOT, "db", "admin", adminFile), "utf8"), pgPass);
+    }
+    const post14 = initFiles.filter((f) => Number(f.split("-")[0]) >= 15);
+    if (post14.length > 0) {
+      const rows = post14.map((f) => `(${Number(f.split("-")[0])}, '${f.replace(/'/g, "''")}')`).join(", ");
+      runDbSql(
+        envInfo,
+        `BEGIN;
+CREATE TABLE IF NOT EXISTS public.lumapos_deployments (version integer PRIMARY KEY, filename text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());
+REVOKE ALL ON public.lumapos_deployments FROM PUBLIC;
+INSERT INTO public.lumapos_deployments(version, filename) VALUES ${rows} ON CONFLICT (version) DO NOTHING;
+COMMIT;`,
+        pgPass
+      );
+    }
+
+    const readyCheck = runDbSql(envInfo, readFileSync(path.join(ROOT, "db", "admin", "readiness.sql"), "utf8"), pgPass);
+    if (readyCheck !== "t") throw new Error("Verifikasi isolasi 3 role database (readiness.sql) gagal.");
+    const ledgerCheck = runDbSql(envInfo, readFileSync(path.join(ROOT, "db", "admin", "ledger-review.sql"), "utf8"), pgPass);
+    if (ledgerCheck !== "0|0|0|0|0") throw new Error(`Verifikasi rekonsiliasi awal gagal: ${ledgerCheck}`);
+    const afterSummary = queryLiveDataSummary(envInfo, pgPass);
+    if (!afterSummary || Object.values(afterSummary).some((v) => Number(v) !== 0)) {
+      throw new Error("Tabel operasional belum sepenuhnya kosong setelah reset.");
+    }
+    pgPass = "";
+
+    console.log(`${C.accent}[4/5]${C.reset} Mengosongkan folder unggahan & merotasi kunci sesi...`);
+    if (envInfo.mode === "docker") {
+      const volName = runSync("docker", [
+        "inspect",
+        "-f",
+        '{{range .Mounts}}{{if eq .Destination "/app/uploads"}}{{.Name}}{{end}}{{end}}',
+        "lumapos-web",
+      ]).stdout.trim();
+      const dbImage = runSync("docker", ["inspect", "-f", "{{.Image}}", "lumapos-db"]).stdout.trim() || "postgres:16-alpine";
+      if (volName) {
+        runChecked("docker", [
+          "run",
+          "--rm",
+          "--network",
+          "none",
+          "--pull",
+          "never",
+          "--entrypoint",
+          "sh",
+          "-v",
+          `${volName}:/files`,
+          dbImage,
+          "-ec",
+          "find /files -mindepth 1 -delete; chown 1001:1001 /files; chmod 700 /files",
+        ], { inherit: false });
+      }
+    } else {
+      const uploadDir = path.resolve(ROOT, envInfo.env.UPLOAD_DIR || "./uploads");
+      if (existsSync(uploadDir)) {
+        for (const item of readdirSync(uploadDir)) {
+          rmSync(path.join(uploadDir, item), { recursive: true, force: true });
+        }
+      }
+    }
+
+    const envPath = path.join(ROOT, ".env.local");
+    const nextEnv = rotateEnvSecret(readFileSync(envPath, "utf8"), "AUTH_SECRET", randomBytes(32).toString("hex"));
+    writeAtomic(envPath, Buffer.from(nextEnv, "utf8"), 0o600);
+
+    console.log(`${C.accent}[5/5]${C.reset} Menyalakan ulang layanan web...`);
+    if (envInfo.mode === "docker") {
+      await runStep(
+        "Menyalakan ulang lumapos-web",
+        "docker",
+        ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "up", "-d", "--no-deps", "--force-recreate", "lumapos-web"],
+        { verbose: opts.verbose }
+      );
+      const ok = await waitForHealth(25);
+      if (!ok) throw new Error("Web belum merespons sehat setelah reset. Cek menu [11] Log.");
+    } else if (envInfo.hasLumaposService) {
+      runAsRoot(["systemctl", "start", "lumapos.service"]);
+      await waitForHealth(25);
+    }
+
+    drawBox(
+      "RESET DATA APLIKASI SELESAI",
+      [
+        "Seluruh data toko, produk, stok, transaksi & unggahan dikosongkan.",
+        "Konfigurasi .env.local & akun Super Admin tetap dipertahankan.",
+        "Semua sesi login lama otomatis dihentikan.",
+      ],
+      C.ok
+    );
+    return;
+  }
+
+  if (choice === "2") {
+    if (!opts.nonInteractive) {
+      const phrase = await ask(rl, "Ketik persis 'RESET PABRIK' untuk menghapus total instalasi: ", "");
+      if (phrase !== "RESET PABRIK") {
+        console.log("Konfirmasi tidak cocok. Reset pabrik dibatalkan.");
+        return;
+      }
+    }
+
+    if (!opts.skipBackup && envInfo.hasEnv) {
+      let wantBackup = true;
+      if (!opts.nonInteractive) {
+        const bAns = await ask(rl, "Buat backup pengaman sebelum reset pabrik? [Y/n]: ", "y");
+        wantBackup = /^y(a|es)?$/i.test(bAns);
+      }
+      if (wantBackup) {
+        await cmdBackup({ ...opts, nonInteractive: true }, envInfo, null);
+      }
+    }
+
+    if (envInfo.mode === "docker" && envInfo.dockerInstalled) {
+      const args = ["compose"];
+      if (envInfo.hasEnv) args.push("--env-file", ".env.local");
+      args.push("-f", "docker-compose.yml", "down", "-v", "--rmi", "local");
+      await runStep("Menghapus container & volume Docker LumaPOS", "docker", args, { verbose: opts.verbose });
+    } else {
+      if (process.platform === "linux" && envInfo.hasLumaposService) {
+        try {
+          runAsRoot(["systemctl", "disable", "--now", "lumapos.service"]);
+          runAsRoot(["rm", "-f", "/etc/systemd/system/lumapos.service"]);
+          runAsRoot(["systemctl", "daemon-reload"]);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (envInfo.hasPsql) {
+        const dropSql = `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='lumapos_db' AND pid <> pg_backend_pid();
+DROP DATABASE IF EXISTS lumapos_db;
+DROP ROLE IF EXISTS lumapos_app, lumapos_auth, lumapos_platform;`;
+        runSync(psqlBin(), ["-w", "-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-c", dropSql], {
+          env: { ...process.env, PGPASSWORD: pgPass },
+          inherit: true,
+        });
+      }
+    }
+    pgPass = "";
+
+    rmSync(path.join(ROOT, ".env.local"), { force: true });
+    rmSync(path.join(ROOT, ".next"), { recursive: true, force: true });
+    rmSync(path.join(ROOT, "uploads"), { recursive: true, force: true });
+
+    drawBox(
+      "RESET PABRIK SELESAI",
+      [
+        "Database, volume, unggahan & .env.local telah dibersihkan.",
+        `Folder backup (${dir}) tetap aman.`,
+      ],
+      C.ok
+    );
+
+    if (!opts.nonInteractive) {
+      const installNow = await ask(rl, "Jalankan Install Baru sekarang? [Y/n]: ", "y");
+      if (/^y(a|es)?$/i.test(installNow)) {
+        const freshEnv = detectEnvironment(probeSystem(), opts.mode);
+        await cmdInstall(opts, freshEnv, rl);
+      }
+    }
+    return;
+  }
+
+  console.log(`${C.warn}Pilihan tidak dikenal.${C.reset}`);
 }
 
 async function cmdUninstall(opts, envInfo, rl) {
   const dir = backupDir();
-  console.log("================================================================");
-  console.log("  UNINSTALL LUMAPOS (AMAN & BERTAHAP)");
-  console.log(`  Mode: ${envInfo.mode} | OS: ${envInfo.osLabel}`);
-  console.log(`  Catatan: Folder backup (${dir}) TIDAK PERNAH dihapus otomatis.`);
-  console.log("================================================================");
+  drawBox(
+    "UNINSTALL LUMAPOS (AMAN & BERTAHAP)",
+    [
+      `Mode: ${envInfo.mode} | OS: ${envInfo.osLabel}`,
+      `Catatan: Folder backup (${dir}) TIDAK PERNAH dihapus otomatis.`,
+    ],
+    C.warn
+  );
 
   if (opts.dryRun) {
     console.log("[DRY-RUN] Langkah yang akan dijalankan tanpa --dry-run:");
@@ -1304,51 +2734,63 @@ async function showMenu(opts) {
       const envInfo = detectEnvironment(probeSystem(), opts.mode);
       const health = await checkWebHealth();
       const rev = runSync("git", ["rev-parse", "--short", "HEAD"]).stdout.trim() || "-";
+      const dir = backupDir();
+      const scan = scanBackupDirectory(dir);
+      const scheduled = isScheduleConfigured();
       const statusText = health.ok
-        ? `${C.ok}Aktif (:3200)${C.reset}`
+        ? `${C.ok}● Aktif (:3200)${C.reset}`
         : envInfo.installed
-        ? `${C.warn}Siaga / Terpasang${C.reset}`
-        : `${C.dim}Belum Terpasang${C.reset}`;
-      console.log(`${C.accent}================================================================${C.reset}`);
-      console.log(`  ${C.bold}LUMAPOS · MANAJER 1-PINTU${C.reset} ${C.dim}(${rev})${C.reset}`);
-      console.log(`  OS: ${envInfo.osLabel} | Mode: ${envInfo.mode} | Web: ${statusText}`);
-      console.log(`${C.accent}----------------------------------------------------------------${C.reset}`);
-      console.log(`  ${"[1] Install / Pasang".padEnd(31)} [7]  Diagnostik (doctor)`);
-      console.log(`  ${"[2] Update (Auto-Backup)".padEnd(31)} [8]  Audit Produksi (ready)`);
-      console.log(`  ${"[3] Start / Restart".padEnd(31)} [9]  Lihat Log`);
-      console.log(`  ${"[4] Stop Aplikasi".padEnd(31)} [10] Cloudflare Tunnel`);
-      console.log(`  ${"[5] Backup Data".padEnd(31)} [11] Jadwal Auto-Backup`);
-      console.log(`  ${"[6] Restore Backup".padEnd(31)} [12] Uninstall Aman`);
-      console.log("  [0] Keluar");
-      console.log(`${C.accent}----------------------------------------------------------------${C.reset}`);
+        ? `${C.warn}○ Siaga / Terpasang${C.reset}`
+        : `${C.dim}○ Belum Terpasang${C.reset}`;
+      const cronText = scheduled ? `${C.ok}● Terjadwal${C.reset}` : `${C.dim}○ Belum diatur${C.reset}`;
 
-      const choice = await ask(rl, "Pilih menu [0-12]: ", "0");
+      drawBox(`LUMAPOS · MANAJER 1-PINTU (${rev})`, [
+        `Sistem : ${envInfo.osLabel} (${envInfo.mode})   |  Web   : ${statusText}`,
+        `Backup : ${scan.daily.length} set (auto-hapus >${scan.config.retentionDays}h) |  Cron  : ${cronText}`,
+      ]);
+      console.log("");
+      console.log(`  ${C.bold}${padVisible("OPERASI UTAMA", 35)}${C.reset}${C.bold}BACKUP & PEMELIHARAAN${C.reset}`);
+      console.log(`  ${padVisible("[1] Install / Pasang Baru", 35)}[6]  Kelola Backup (Lihat/Hapus)`);
+      console.log(`  ${padVisible("[2] Update Aplikasi / Env", 35)}[7]  Restore Backup`);
+      console.log(`  ${padVisible("[3] Start / Restart Web", 35)}[8]  Jadwal & Auto-Hapus Backup`);
+      console.log(`  ${padVisible("[4] Stop Aplikasi", 35)}[9]  Diagnostik Server (doctor)`);
+      console.log(`  ${padVisible("[5] Backup Sekarang", 35)}[10] Audit Produksi (ready)`);
+      console.log("");
+      console.log(`  ${C.bold}${padVisible("LANJUTAN & DARURAT", 35)}${C.reset}`);
+      console.log(`  ${padVisible("[11] Lihat Log", 35)}[13] Reset Data (Seperti Awal)`);
+      console.log(`  ${padVisible("[12] Cloudflare Tunnel", 35)}[14] Uninstall Aman`);
+      console.log(`  ${C.dim}[0]  Keluar${C.reset}`);
+      console.log(`${C.accent}${"─".repeat(66)}${C.reset}`);
+
+      const choice = await ask(rl, "Pilih menu [0-14]: ", "0");
       if (choice === "0" || choice.toLowerCase() === "q") break;
 
       const map = {
         "1": "install",
-        "2": "update",
+        "2": "update-menu",
         "3": "restart",
         "4": "stop",
         "5": "backup",
-        "6": "restore",
-        "7": "doctor",
-        "8": "audit",
-        "9": "logs",
-        "10": "tunnel",
-        "11": "schedule",
-        "12": "uninstall",
+        "6": "backups",
+        "7": "restore",
+        "8": "schedule",
+        "9": "doctor",
+        "10": "audit",
+        "11": "logs",
+        "12": "tunnel",
+        "13": "reset",
+        "14": "uninstall",
       };
       const cmd = map[choice];
       if (!cmd) {
-        console.log(`${C.warn}Pilihan tidak dikenal. Masukkan angka 0 sampai 12.${C_reset}`);
+        console.log(`${C.warn}Pilihan tidak dikenal. Masukkan angka 0 sampai 14.${C.reset}`);
         continue;
       }
       console.log("");
       try {
-        await runCommand({ ...opts, command: cmd }, envInfo, rl);
+        await runCommand({ ...opts, command: cmd, subArgs: [] }, envInfo, rl);
       } catch (err) {
-        console.error(`${C.err}[ERROR] ${err.message}${C_reset}`);
+        console.error(`${C.err}[ERROR] ${err.message}${C.reset}`);
       }
       if (process.stdout.isTTY) {
         await ask(rl, `\n${C.dim}Tekan Enter untuk kembali ke menu...${C.reset}`, "");
@@ -1364,9 +2806,27 @@ async function runCommand(opts, envInfo, rl) {
     case "install":
       await cmdInstall(opts, envInfo, rl);
       break;
-    case "update":
-      await cmdUpdate(opts, envInfo);
+    case "update-menu":
+      await cmdUpdateMenu(opts, envInfo, rl);
       break;
+    case "apply-env":
+      await cmdApplyEnv(opts, envInfo, rl, { rebuild: opts.rebuild });
+      break;
+    case "update": {
+      const sub = (opts.subArgs[0] || "").toLowerCase();
+      if (sub === "menu") {
+        await cmdUpdateMenu(opts, envInfo, rl);
+      } else if (sub === "env") {
+        await cmdApplyEnv(opts, envInfo, rl, { rebuild: opts.rebuild });
+      } else if (sub === "env-build" || sub === "rebuild") {
+        await cmdApplyEnv(opts, envInfo, rl, { rebuild: true });
+      } else if (sub === "" || sub === "full") {
+        await cmdUpdate(opts, envInfo);
+      } else {
+        throw new Error(`Sub-perintah update tidak dikenal: '${sub}'. Gunakan full, env, env-build, atau menu.`);
+      }
+      break;
+    }
     case "start":
     case "restart":
       await cmdStartOrRestart(envInfo, opts);
@@ -1376,6 +2836,9 @@ async function runCommand(opts, envInfo, rl) {
       break;
     case "backup":
       await cmdBackup(opts, envInfo, rl);
+      break;
+    case "backups":
+      await cmdBackups(opts, envInfo, rl);
       break;
     case "restore":
       await cmdRestore(opts, envInfo);
@@ -1402,11 +2865,16 @@ async function runCommand(opts, envInfo, rl) {
     case "schedule":
       await cmdSchedule(opts, envInfo, rl);
       break;
+    case "reset":
+      await cmdReset(opts, envInfo, rl);
+      break;
     case "uninstall":
       await cmdUninstall(opts, envInfo, rl);
       break;
     case "help":
-      console.log("Penggunaan: lumapos.sh|lumapos.ps1 [install|update|start|stop|backup|restore|doctor|audit|logs|tunnel|schedule|uninstall] [--mode auto|docker|native] [--dry-run] [--non-interactive]");
+      console.log(
+        "Penggunaan: lumapos.sh|lumapos.ps1 [install|update [full|env|env-build|menu]|apply-env|start|stop|backup|backups|restore|doctor|audit|logs|tunnel|schedule|reset|uninstall] [--mode auto|docker|native] [--rebuild] [--dry-run] [--non-interactive] [--verbose]"
+      );
       break;
     default:
       throw new Error(`Perintah tidak dikenal: ${opts.command}`);

@@ -4,16 +4,20 @@ param(
   [ValidateSet('auto', 'docker', 'native')]
   [string]$Mode = 'auto',
   [switch]$NonInteractive,
+  [switch]$Yes,
   [switch]$DryRun,
   [switch]$Systemd,
   [switch]$NoSystemd,
   [switch]$SkipGit,
+  [switch]$SkipBackup,
+  [switch]$Rebuild,
   [switch]$VerboseOutput,
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$Rest
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Push-Location $PSScriptRoot
 try {
   $node = Get-Command node.exe -ErrorAction SilentlyContinue
@@ -22,10 +26,13 @@ try {
     if ($Command) { $argsList += $Command }
     if ($Mode -ne 'auto') { $argsList += @("--mode", $Mode) }
     if ($NonInteractive) { $argsList += "--non-interactive" }
+    if ($Yes) { $argsList += "--yes" }
     if ($DryRun) { $argsList += "--dry-run" }
     if ($Systemd) { $argsList += "--systemd" }
     if ($NoSystemd) { $argsList += "--no-systemd" }
     if ($SkipGit) { $argsList += "--skip-git" }
+    if ($SkipBackup) { $argsList += "--skip-backup" }
+    if ($Rebuild) { $argsList += "--rebuild" }
     if ($VerboseOutput) { $argsList += "--verbose" }
     if ($Rest) { $argsList += $Rest }
 
