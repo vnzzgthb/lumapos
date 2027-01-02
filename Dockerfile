@@ -3,9 +3,10 @@
 # ============================================================================
 FROM node:20-alpine AS deps
 WORKDIR /app
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 RUN apk add --no-cache libc6-compat
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund --cache=/tmp/npm-ci && rm -rf /tmp/npm-ci
+RUN npm ci --no-audit --no-fund --loglevel=error --cache=/tmp/npm-ci && rm -rf /tmp/npm-ci
 
 FROM deps AS builder
 COPY .eslintrc.json next-env.d.ts next.config.ts postcss.config.mjs tailwind.config.ts tsconfig.json ./

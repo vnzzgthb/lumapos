@@ -8,6 +8,7 @@ param(
   [switch]$Systemd,
   [switch]$NoSystemd,
   [switch]$SkipGit,
+  [switch]$VerboseOutput,
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$Rest
 )
@@ -25,6 +26,7 @@ try {
     if ($Systemd) { $argsList += "--systemd" }
     if ($NoSystemd) { $argsList += "--no-systemd" }
     if ($SkipGit) { $argsList += "--skip-git" }
+    if ($VerboseOutput) { $argsList += "--verbose" }
     if ($Rest) { $argsList += $Rest }
 
     & $node.Source @argsList

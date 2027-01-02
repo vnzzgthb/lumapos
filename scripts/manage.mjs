@@ -38,6 +38,7 @@ export function parseCliArgs(argv) {
     dryRun: false,
     systemd: null,
     skipGit: false,
+    verbose: false,
   };
   const rest = [];
   for (let i = 0; i < argv.length; i += 1) {
@@ -64,6 +65,8 @@ export function parseCliArgs(argv) {
       opts.systemd = false;
     } else if (arg === "--skip-git") {
       opts.skipGit = true;
+    } else if (arg === "--verbose" || arg === "-v") {
+      opts.verbose = true;
     } else {
       rest.push(arg);
     }
@@ -277,6 +280,94 @@ function runChecked(cmd, args, opts = {}) {
 
 function npmBin() {
   return process.platform === "win32" ? "npm.cmd" : "npm";
+}
+
+const useColor = Boolean(process.stdout.isTTY && !process.env.NO_COLOR);
+const C = {
+  accent: useColor ? "\x1b[38;5;141m" : "",
+  ok: useColor ? "\x1b[32m" : "",
+  warn: useColor ? "\x1b[33m" : "",
+  err: useColor ? "\x1b[31m" : "",
+  dim: useColor ? "\x1b[2m" : "",
+  bold: useColor ? "\x1b[1m" : "",
+  reset: useColor ? "\x1b[0m" : "",
+};
+
+function clearScreen() {
+  if (process.stdout.isTTY) process.stdout.write("\x1b[2J\x1b[H");
+}
+
+async function runStep(label, cmd, args, opts = {}) {
+  if (opts.verbose) {
+    console.log(`${C.accent}-->${C.reset} ${label}`);
+    runChecked(cmd, args, opts);
+    return;
+  }
+
+  const startedAt = Date.now();
+  const frames = ["|", "/", "-", "\\"];
+  let idx = 0;
+  let output = "";
+
+  await new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd: opts.cwd || ROOT,
+      env: opts.env || process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout.on("data", (d) => {
+      output += d.toString("utf8");
+    });
+    child.stderr.on("data", (d) => {
+      output += d.toString("utf8");
+    });
+
+    let timer = null;
+    if (process.stdout.isTTY) {
+      timer = setInterval(() => {
+        const sec = Math.floor((Date.now() - startedAt) / 1000);
+        process.stdout.write(
+          `\r  ${C.accent}[${frames[idx++ % 4]}]${C.reset} ${label} ${C.dim}(${sec}s)${C.reset}\x1b[K`
+        );
+      }, 250);
+    } else {
+      console.log(`  [..] ${label}...`);
+    }
+
+    const finish = (code, errMsg) => {
+      if (timer) clearInterval(timer);
+      const sec = Math.floor((Date.now() - startedAt) / 1000);
+      if (code === 0) {
+        if (process.stdout.isTTY) {
+          process.stdout.write(`\r  ${C.ok}[OK]${C.reset} ${label} ${C.dim}(${sec}s)${C.reset}\x1b[K\n`);
+        } else {
+          console.log(`  [OK] ${label} (${sec}s)`);
+        }
+        resolve();
+        return;
+      }
+      if (process.stdout.isTTY) {
+        process.stdout.write(`\r  ${C.err}[GAGAL]${C.reset} ${label} ${C.dim}(${sec}s)${C.reset}\x1b[K\n`);
+      } else {
+        console.log(`  [GAGAL] ${label} (${sec}s)`);
+      }
+      const errLog = path.join(os.tmpdir(), "lumapos-last-error.log");
+      try {
+        writeFileSync(errLog, output || errMsg || "", { mode: 0o600 });
+      } catch {
+        /* ignore */
+      }
+      const tail = (output || errMsg || "").trim().split(/\r?\n/).slice(-25);
+      if (tail.length > 0 && tail[0] !== "") {
+        console.error(`${C.err}  25 baris terakhir log error (${errLog}):${C.reset}`);
+        for (const line of tail) console.error(`    ${line}`);
+      }
+      reject(new Error(`${label} gagal.`));
+    };
+
+    child.on("error", (err) => finish(1, err.message));
+    child.on("exit", (code) => finish(code ?? 1));
+  });
 }
 
 function psqlBin() {
@@ -518,8 +609,9 @@ async function cmdInstall(opts, envInfo, rl) {
     throw new Error(`Dibutuhkan Node.js 24+ untuk instalasi native (terdeteksi v${envInfo.nodeMajor}).`);
   }
 
-  console.log("[1/4] Memasang dependensi npm (npm ci)...");
-  runChecked(npmBin(), ["ci"]);
+  await runStep("Memasang dependensi npm (npm ci)", npmBin(), ["ci", "--no-audit", "--no-fund", "--loglevel=error"], {
+    verbose: opts.verbose,
+  });
 
   let setupPassword = process.env.LUMAPOS_SETUP_PASSWORD || "";
   if (!setupPassword) {
@@ -538,8 +630,9 @@ async function cmdInstall(opts, envInfo, rl) {
   setupPassword = "";
   if (installRes.status !== 0) throw new Error("Inisialisasi database gagal.");
 
-  console.log("[3/4] Membangun aplikasi produksi (npm run build)...");
-  runChecked(npmBin(), ["run", "build"]);
+  await runStep("Membangun aplikasi produksi (npm run build)", npmBin(), ["run", "build"], {
+    verbose: opts.verbose,
+  });
 
   if (process.platform === "linux" && envInfo.hasSystemd && opts.systemd !== false) {
     let wantSystemd = opts.systemd === true;
@@ -589,7 +682,12 @@ async function cmdBackup(opts, envInfo, rl) {
   if (envInfo.mode === "docker" && process.platform !== "win32") {
     const childEnv = { ...process.env, BACKUP_DIR: dir };
     if (remote) childEnv.RCLONE_REMOTE = remote;
-    runChecked("bash", [path.join(ROOT, "scripts", "backup-lumapos.sh")], { env: childEnv });
+    await runStep(
+      remote ? `Backup data + unggah ke ${remote}` : "Backup data lokal (DB + uploads + SHA-256)",
+      "bash",
+      [path.join(ROOT, "scripts", "backup-lumapos.sh")],
+      { env: childEnv, verbose: opts.verbose }
+    );
     return;
   }
 
@@ -758,14 +856,20 @@ async function cmdUpdate(opts, envInfo) {
     if (dirty.status !== 0) {
       throw new Error("Ada perubahan lokal yang belum di-commit. Update dibatalkan agar tidak menimpa file Anda.");
     }
-    console.log("[1/5] Mengambil pembaruan kode dari GitHub (main)...");
-    runChecked("git", ["fetch", "-q", "--no-tags", "origin", "refs/heads/main"]);
-    runChecked("git", ["-c", "core.fileMode=false", "merge", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"]);
+    console.log(`${C.bold}Update LumaPOS (${envInfo.mode})${C.reset}`);
+    await runStep("Mengambil pembaruan kode dari GitHub (main)", "git", ["fetch", "-q", "--no-tags", "origin", "refs/heads/main"], {
+      verbose: opts.verbose,
+    });
+    await runStep(
+      "Menerapkan perubahan kode (fast-forward)",
+      "git",
+      ["-c", "core.fileMode=false", "merge", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"],
+      { verbose: opts.verbose }
+    );
   } else {
-    console.log("[1/5] Melewati git pull (--skip-git).");
+    console.log(`${C.bold}Update LumaPOS (${envInfo.mode})${C.reset}`);
   }
 
-  console.log("[2/5] Backup otomatis sebelum update...");
   await cmdBackup({ ...opts, nonInteractive: true }, envInfo, null);
   const envSnapDir = path.join(backupDir(), "env-snapshots");
   mkdirSync(envSnapDir, { recursive: true, mode: 0o700 });
@@ -832,45 +936,49 @@ COMMIT;`;
   }
   pgPass = "";
 
-  console.log(`[4/5] Membangun ulang & memuat ulang layanan (${envInfo.mode})...`);
   if (envInfo.mode === "docker") {
     const sha = runSync("git", ["rev-parse", "HEAD"]).stdout.trim() || "local";
-    runChecked(
+    await runStep(
+      "Membangun ulang & menyalakan lumapos-web",
       "docker",
       ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "up", "-d", "--build", "--no-deps", "lumapos-web"],
-      { env: { ...process.env, LUMAPOS_WEB_IMAGE: `lumapos-main:${sha}` } }
+      { env: { ...process.env, LUMAPOS_WEB_IMAGE: `lumapos-main:${sha}` }, verbose: opts.verbose }
     );
   } else {
     const wasServiceActive =
       envInfo.hasLumaposService &&
       runSync("systemctl", ["is-active", "--quiet", "lumapos.service"]).status === 0;
     if (wasServiceActive) runAsRoot(["systemctl", "stop", "lumapos.service"]);
-    runChecked(npmBin(), ["ci"]);
-    runChecked(npmBin(), ["run", "build"]);
+    await runStep("Memasang dependensi npm (npm ci)", npmBin(), ["ci", "--no-audit", "--no-fund", "--loglevel=error"], {
+      verbose: opts.verbose,
+    });
+    await runStep("Membangun aplikasi produksi (npm run build)", npmBin(), ["run", "build"], {
+      verbose: opts.verbose,
+    });
     if (wasServiceActive) {
       runAsRoot(["systemctl", "start", "lumapos.service"]);
     }
   }
 
-  console.log("[5/5] Memeriksa kesehatan web (/api/health)...");
   if (envInfo.mode === "docker" || envInfo.hasLumaposService) {
     const ok = await waitForHealth(25);
     if (!ok) {
       throw new Error("Aplikasi belum merespons /api/health dalam 25 detik. Cek log dengan menu [9].");
     }
-    console.log("[OK] Update selesai dan layanan terverifikasi sehat!");
+    console.log(`  ${C.ok}[OK]${C.reset} Pemeriksaan kesehatan (/api/health) lulus`);
+    console.log(`${C.ok}Update LumaPOS selesai!${C.reset}`);
   } else {
-    console.log("[OK] Build selesai. Jalankan ulang server dengan menu [3] Start / Restart.");
+    console.log(`${C.ok}Build selesai.${C_RESET} Jalankan ulang server dengan menu [3] Start / Restart.`);
   }
 }
 
-async function cmdStartOrRestart(envInfo) {
+async function cmdStartOrRestart(envInfo, opts = {}) {
   if (envInfo.mode === "docker") {
     if (!envInfo.hasEnv) throw new Error(".env.local tidak ditemukan. Jalankan Install terlebih dahulu.");
-    runChecked("docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "up", "-d"]);
-    runChecked("docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "restart", "lumapos-web"]);
+    await runStep("Menyalakan container Docker LumaPOS", "docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "up", "-d"], { verbose: opts.verbose });
+    await runStep("Memulai ulang lumapos-web", "docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "restart", "lumapos-web"], { verbose: opts.verbose });
     const ok = await waitForHealth(20);
-    console.log(ok ? "[OK] Layanan Docker aktif & sehat (:3200)." : "[PERINGATAN] Container berjalan, cek /api/health via menu [9] Logs.");
+    console.log(ok ? `${C.ok}[OK] Layanan Docker aktif & sehat (:3200).${C_RESET}` : `${C.warn}[PERINGATAN] Container berjalan, cek /api/health via menu [9] Logs.${C_RESET}`);
     return;
   }
   if (envInfo.hasLumaposService) {
@@ -883,10 +991,9 @@ async function cmdStartOrRestart(envInfo) {
   runChecked(npmBin(), ["start", "--", "--hostname", "127.0.0.1"]);
 }
 
-function cmdStop(envInfo) {
+async function cmdStop(envInfo, opts = {}) {
   if (envInfo.mode === "docker") {
-    runChecked("docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "stop"]);
-    console.log("[OK] Container LumaPOS dihentikan.");
+    await runStep("Menghentikan container LumaPOS", "docker", ["compose", "--env-file", ".env.local", "-f", "docker-compose.yml", "stop"], { verbose: opts.verbose });
     return;
   }
   if (envInfo.hasLumaposService) {
@@ -1193,28 +1300,27 @@ async function showMenu(opts) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     while (true) {
+      clearScreen();
       const envInfo = detectEnvironment(probeSystem(), opts.mode);
       const health = await checkWebHealth();
-      const statusText = health.ok ? "Aktif (:3200)" : envInfo.installed ? "Siaga / Terpasang" : "Belum Terpasang";
-      console.log("");
-      console.log("================================================================");
-      console.log("  LUMAPOS - MANAJER 1-PINTU (ADAPTIF)");
-      console.log(`  OS: ${envInfo.osLabel} | Mode: ${envInfo.mode} | Status: ${statusText}`);
-      console.log("================================================================");
-      console.log("  [1]  Install / Pasang Aplikasi");
-      console.log("  [2]  Update Aplikasi (Auto-Backup + Migrasi SQL + Cek Kesehatan)");
-      console.log("  [3]  Jalankan / Restart Aplikasi");
-      console.log("  [4]  Hentikan Aplikasi (Stop)");
-      console.log("  [5]  Backup Data & Database (SQL + Uploads + SHA-256)");
-      console.log("  [6]  Restore / Verifikasi Backup");
-      console.log("  [7]  Diagnostik & Status Server (doctor)");
-      console.log("  [8]  Audit Kesiapan Produksi & Jualan (ready / launch)");
-      console.log("  [9]  Lihat Log Aplikasi & Backup");
-      console.log("  [10] Jalankan Cloudflare Tunnel (:3200)");
-      console.log("  [11] Jadwal Auto-Backup Otomatis (Cron / Task Scheduler + Rclone)");
-      console.log("  [12] Uninstall Aplikasi");
-      console.log("  [0]  Keluar");
-      console.log("----------------------------------------------------------------");
+      const rev = runSync("git", ["rev-parse", "--short", "HEAD"]).stdout.trim() || "-";
+      const statusText = health.ok
+        ? `${C.ok}Aktif (:3200)${C.reset}`
+        : envInfo.installed
+        ? `${C.warn}Siaga / Terpasang${C.reset}`
+        : `${C.dim}Belum Terpasang${C.reset}`;
+      console.log(`${C.accent}================================================================${C.reset}`);
+      console.log(`  ${C.bold}LUMAPOS · MANAJER 1-PINTU${C.reset} ${C.dim}(${rev})${C.reset}`);
+      console.log(`  OS: ${envInfo.osLabel} | Mode: ${envInfo.mode} | Web: ${statusText}`);
+      console.log(`${C.accent}----------------------------------------------------------------${C.reset}`);
+      console.log(`  ${"[1] Install / Pasang".padEnd(31)} [7]  Diagnostik (doctor)`);
+      console.log(`  ${"[2] Update (Auto-Backup)".padEnd(31)} [8]  Audit Produksi (ready)`);
+      console.log(`  ${"[3] Start / Restart".padEnd(31)} [9]  Lihat Log`);
+      console.log(`  ${"[4] Stop Aplikasi".padEnd(31)} [10] Cloudflare Tunnel`);
+      console.log(`  ${"[5] Backup Data".padEnd(31)} [11] Jadwal Auto-Backup`);
+      console.log(`  ${"[6] Restore Backup".padEnd(31)} [12] Uninstall Aman`);
+      console.log("  [0] Keluar");
+      console.log(`${C.accent}----------------------------------------------------------------${C.reset}`);
 
       const choice = await ask(rl, "Pilih menu [0-12]: ", "0");
       if (choice === "0" || choice.toLowerCase() === "q") break;
@@ -1235,13 +1341,17 @@ async function showMenu(opts) {
       };
       const cmd = map[choice];
       if (!cmd) {
-        console.log("Pilihan tidak dikenal. Masukkan angka 0 sampai 12.");
+        console.log(`${C.warn}Pilihan tidak dikenal. Masukkan angka 0 sampai 12.${C_reset}`);
         continue;
       }
+      console.log("");
       try {
         await runCommand({ ...opts, command: cmd }, envInfo, rl);
       } catch (err) {
-        console.error(`[ERROR] ${err.message}`);
+        console.error(`${C.err}[ERROR] ${err.message}${C_reset}`);
+      }
+      if (process.stdout.isTTY) {
+        await ask(rl, `\n${C.dim}Tekan Enter untuk kembali ke menu...${C.reset}`, "");
       }
     }
   } finally {
@@ -1259,10 +1369,10 @@ async function runCommand(opts, envInfo, rl) {
       break;
     case "start":
     case "restart":
-      await cmdStartOrRestart(envInfo);
+      await cmdStartOrRestart(envInfo, opts);
       break;
     case "stop":
-      cmdStop(envInfo);
+      await cmdStop(envInfo, opts);
       break;
     case "backup":
       await cmdBackup(opts, envInfo, rl);

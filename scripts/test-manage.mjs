@@ -152,11 +152,16 @@ test("buildCronLine dan removeCronLines menjaga cron aplikasi lain tetap utuh", 
 });
 
 test("parseCliArgs dan uninstall --dry-run aman serta skrip .sh memakai LF murni", () => {
-  const opts = parseCliArgs(["uninstall", "--mode", "docker", "--dry-run", "--skip-git"]);
+  const opts = parseCliArgs(["uninstall", "--mode", "docker", "--dry-run", "--skip-git", "--verbose"]);
   assert.equal(opts.command, "uninstall");
   assert.equal(opts.mode, "docker");
   assert.equal(opts.dryRun, true);
   assert.equal(opts.skipGit, true);
+  assert.equal(opts.verbose, true);
+
+  const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8");
+  assert.equal(dockerfile.includes("NPM_CONFIG_UPDATE_NOTIFIER=false"), true);
+  assert.equal(dockerfile.includes("--loglevel=error"), true);
 
   const dry = spawnSync(process.execPath, [path.join(root, "scripts/manage.mjs"), "uninstall", "--dry-run"], {
     cwd: root,
@@ -178,7 +183,8 @@ test("parseCliArgs dan uninstall --dry-run aman serta skrip .sh memakai LF murni
     lumaposSh.indexOf("Fallback VPS Docker")
   );
   assert.equal(nodeExecSection.includes("flock"), false, "Jalur Node di lumapos.sh dilarang menahan flock sebelum exec manage.mjs");
-  assert.equal(lumaposSh.includes("release_lock\n    bash scripts/backup-lumapos.sh"), true, "Fallback docker_update wajib melepas lock sebelum memanggil backup-lumapos.sh");
+  assert.equal(lumaposSh.includes("release_lock\n    run_step "), true, "Fallback docker_update wajib melepas lock sebelum backup");
+  assert.equal(lumaposSh.includes("run_step()"), true, "lumapos.sh wajib memiliki helper run_step agar output ringkas");
   for (let i = 0; i <= 12; i += 1) {
     assert.equal(lumaposSh.includes(`[${i}]`), true, `Fallback lumapos.sh wajib memuat menu [${i}]`);
   }

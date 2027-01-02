@@ -6,6 +6,11 @@ umask 077
 APP_DIR="$(cd "$(dirname "$(realpath "$0" 2>/dev/null || printf '%s' "$0")")" && pwd)"
 cd "$APP_DIR"
 
+LUMAPOS_VERBOSE="${LUMAPOS_VERBOSE:-0}"
+for _arg in "$@"; do
+  [[ "$_arg" == "--verbose" ]] && LUMAPOS_VERBOSE=1
+done
+
 CMD="${1:-}"
 
 acquire_lock() {
@@ -40,6 +45,89 @@ fi
 # ==============================================================================
 # Fallback VPS Docker Tanpa Node.js di Host (Menu Lengkap [0-12])
 # ==============================================================================
+
+IS_TTY=0
+[[ -t 1 ]] && IS_TTY=1
+if [[ $IS_TTY -eq 1 && -z "${NO_COLOR:-}" ]]; then
+  C_ACCENT=$'\033[38;5;141m'
+  C_OK=$'\033[32m'
+  C_WARN=$'\033[33m'
+  C_ERR=$'\033[31m'
+  C_DIM=$'\033[2m'
+  C_BOLD=$'\033[1m'
+  C_RESET=$'\033[0m'
+else
+  C_ACCENT=""; C_OK=""; C_WARN=""; C_ERR=""; C_DIM=""; C_BOLD=""; C_RESET=""
+fi
+
+clear_screen() {
+  [[ $IS_TTY -eq 1 ]] && printf '\033[2J\033[H' || true
+}
+
+pause_menu() {
+  if [[ $IS_TTY -eq 1 ]]; then
+    echo ""
+    read -r -p "${C_DIM}Tekan Enter untuk kembali ke menu...${C_RESET}" _ || true
+  fi
+}
+
+run_step() {
+  local label="$1"
+  shift
+  if [[ "$LUMAPOS_VERBOSE" == "1" ]]; then
+    echo "${C_ACCENT}-->${C_RESET} ${label}"
+    "$@"
+    return $?
+  fi
+
+  local tmp_log rc start_ts elapsed spin_idx frames ch
+  tmp_log="$(mktemp /tmp/lumapos-step-XXXXXX.log)"
+  chmod 600 "$tmp_log"
+  start_ts="$(date +%s)"
+  "$@" >"$tmp_log" 2>&1 &
+  local pid=$!
+  frames='|/-\\'
+  spin_idx=0
+
+  if [[ $IS_TTY -eq 1 ]]; then
+    while kill -0 "$pid" 2>/dev/null; do
+      elapsed=$(( $(date +%s) - start_ts ))
+      ch="${frames:spin_idx%4:1}"
+      printf '\r  %s[%s]%s %s %s(%ds)%s\033[K' "$C_ACCENT" "$ch" "$C_RESET" "$label" "$C_DIM" "$elapsed" "$C_RESET"
+      spin_idx=$((spin_idx + 1))
+      sleep 0.25
+    done
+  else
+    printf '  [..] %s...\n' "$label"
+  fi
+
+  set +e
+  wait "$pid"
+  rc=$?
+  set -e
+  elapsed=$(( $(date +%s) - start_ts ))
+
+  if [[ $rc -eq 0 ]]; then
+    if [[ $IS_TTY -eq 1 ]]; then
+      printf '\r  %s[OK]%s %s %s(%ds)%s\033[K\n' "$C_OK" "$C_RESET" "$label" "$C_DIM" "$elapsed" "$C_RESET"
+    else
+      printf '  [OK] %s (%ds)\n' "$label" "$elapsed"
+    fi
+    rm -f "$tmp_log"
+    return 0
+  fi
+
+  if [[ $IS_TTY -eq 1 ]]; then
+    printf '\r  %s[GAGAL]%s %s %s(%ds)%s\033[K\n' "$C_ERR" "$C_RESET" "$label" "$C_DIM" "$elapsed" "$C_RESET"
+  else
+    printf '  [GAGAL] %s (%ds)\n' "$label" "$elapsed"
+  fi
+  cp "$tmp_log" /tmp/lumapos-last-error.log && chmod 600 /tmp/lumapos-last-error.log
+  rm -f "$tmp_log"
+  echo "${C_ERR}  25 baris terakhir log error (/tmp/lumapos-last-error.log):${C_RESET}" >&2
+  tail -n 25 /tmp/lumapos-last-error.log | sed 's/^/    /' >&2
+  return "$rc"
+}
 
 dc() {
   if [[ -f .env.local ]]; then
@@ -81,14 +169,14 @@ wait_health() {
 
 docker_install() {
   if [[ -f .env.local ]]; then
-    echo "[ERROR] .env.local sudah ada. Gunakan menu [2] Update atau cek status."
+    echo "${C_ERR}[ERROR] .env.local sudah ada. Gunakan menu [2] Update atau cek status.${C_RESET}"
     return 1
   fi
-  command -v docker >/dev/null 2>&1 || { echo "[ERROR] Docker belum terpasang."; return 1; }
-  docker compose version >/dev/null 2>&1 || { echo "[ERROR] Docker Compose v2 belum tersedia."; return 1; }
-  docker info >/dev/null 2>&1 || { echo "[ERROR] Docker daemon belum aktif."; return 1; }
+  command -v docker >/dev/null 2>&1 || { echo "${C_ERR}[ERROR] Docker belum terpasang.${C_RESET}"; return 1; }
+  docker compose version >/dev/null 2>&1 || { echo "${C_ERR}[ERROR] Docker Compose v2 belum tersedia.${C_RESET}"; return 1; }
+  docker info >/dev/null 2>&1 || { echo "${C_ERR}[ERROR] Docker daemon belum aktif.${C_RESET}"; return 1; }
 
-  echo "[1/4] Membuat konfigurasi .env.local dari .env.example..."
+  echo "${C_BOLD}Install LumaPOS (Docker)${C_RESET}"
   python3 - <<'PY'
 import secrets
 from pathlib import Path
@@ -100,24 +188,23 @@ tpl = tpl.replace('# AUTH_MFA_KEY=', 'AUTH_MFA_KEY=' + secrets.token_hex(32), 1)
 Path('.env.local').write_text(tpl, encoding='utf-8')
 PY
   chmod 600 .env.local
+  echo "  ${C_OK}[OK]${C_RESET} Konfigurasi .env.local dibuat (izin 600)"
 
-  echo "[2/4] Menyalakan database PostgreSQL 16 (lumapos-db)..."
-  dc up -d --wait lumapos-db
+  run_step "Menyalakan database PostgreSQL 16 (lumapos-db)" dc up -d --wait lumapos-db
 
-  echo "[3/4] Menyiapkan 3 akun role terbatas & skema keamanan..."
   local app_pw auth_pw plat_pw
   app_pw="$(read_env_val APP_DATABASE_URL | sed -E 's|.*://[^:]+:([^@]+)@.*|\1|')"
   auth_pw="$(read_env_val AUTH_DATABASE_URL | sed -E 's|.*://[^:]+:([^@]+)@.*|\1|')"
   plat_pw="$(read_env_val PLATFORM_DATABASE_URL | sed -E 's|.*://[^:]+:([^@]+)@.*|\1|')"
-  dc exec -T lumapos-db psql -U lumapos -d lumapos_db -X -v ON_ERROR_STOP=1 <<SQL
+  dc exec -T lumapos-db psql -U lumapos -d lumapos_db -X -v ON_ERROR_STOP=1 >/dev/null <<SQL
 BEGIN;
 CREATE ROLE lumapos_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${app_pw}';
 CREATE ROLE lumapos_auth LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${auth_pw}';
 CREATE ROLE lumapos_platform LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${plat_pw}';
 COMMIT;
 SQL
-  dc exec -T lumapos-db psql -U lumapos -d lumapos_db -X -v ON_ERROR_STOP=1 < db/admin/auth-role.sql
-  dc exec -T lumapos-db psql -U lumapos -d lumapos_db -X -v ON_ERROR_STOP=1 < db/admin/runtime-roles.sql
+  dc exec -T lumapos-db psql -U lumapos -d lumapos_db -X -v ON_ERROR_STOP=1 < db/admin/auth-role.sql >/dev/null
+  dc exec -T lumapos-db psql -U lumapos -d lumapos_db -X -v ON_ERROR_STOP=1 < db/admin/runtime-roles.sql >/dev/null
 
   local rows
   rows="$(python3 - <<'PY'
@@ -128,7 +215,7 @@ print(', '.join(f"({int(f.name.split('-')[0])}, '{f.name}')" for f in post14))
 PY
 )"
   if [[ -n "$rows" ]]; then
-    dc exec -T lumapos-db psql -U lumapos -d lumapos_db -X -v ON_ERROR_STOP=1 <<SQL
+    dc exec -T lumapos-db psql -U lumapos -d lumapos_db -X -v ON_ERROR_STOP=1 >/dev/null <<SQL
 BEGIN;
 CREATE TABLE IF NOT EXISTS public.lumapos_deployments (version integer PRIMARY KEY, filename text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());
 REVOKE ALL ON public.lumapos_deployments FROM PUBLIC;
@@ -136,33 +223,32 @@ INSERT INTO public.lumapos_deployments(version, filename) VALUES ${rows} ON CONF
 COMMIT;
 SQL
   fi
+  echo "  ${C_OK}[OK]${C_RESET} Tiga akun role DB & riwayat skema siap"
 
-  echo "[4/4] Membangun & menyalakan lumapos-web..."
   LUMAPOS_WEB_IMAGE="lumapos-main:$(git rev-parse HEAD 2>/dev/null || echo local)" \
-    dc up -d --build --wait lumapos-web
-  echo "[OK] Instalasi selesai! Buka http://localhost:3200/login (kredensial Super Admin ada di .env.local)."
+    run_step "Membangun & menyalakan web LumaPOS" dc up -d --build --wait lumapos-web
+  echo "${C_OK}[OK] Instalasi selesai! Buka http://localhost:3200/login${C_RESET}"
 }
 
 docker_update() {
   (
     set -euo pipefail
-    [[ -f .env.local ]] || { echo "[ERROR] .env.local tidak ditemukan. Jalankan Install dahulu." >&2; exit 1; }
-    [[ ! -e .git/lumapos-restore.pending ]] || { echo "[ERROR] Restore sebelumnya belum selesai." >&2; exit 1; }
+    [[ -f .env.local ]] || { echo "${C_ERR}[ERROR] .env.local tidak ditemukan. Jalankan Install dahulu.${C_RESET}" >&2; exit 1; }
+    [[ ! -e .git/lumapos-restore.pending ]] || { echo "${C_ERR}[ERROR] Restore sebelumnya belum selesai.${C_RESET}" >&2; exit 1; }
 
     case "$(git remote get-url origin 2>/dev/null || true)" in
       https://github.com/vnzzgthb/lumapos|https://github.com/vnzzgthb/lumapos.git|git@github.com:vnzzgthb/lumapos.git|ssh://git@github.com/vnzzgthb/lumapos.git) ;;
-      *) echo "[ERROR] Remote origin tidak sesuai repo resmi vnzzgthb/lumapos." >&2; exit 1 ;;
+      *) echo "${C_ERR}[ERROR] Remote origin tidak sesuai repo resmi vnzzgthb/lumapos.${C_RESET}" >&2; exit 1 ;;
     esac
-    [[ $(git branch --show-current) == main ]] || { echo "[ERROR] Pindah ke branch main terlebih dulu." >&2; exit 1; }
-    git -c core.fileMode=false diff --quiet HEAD -- || { echo "[ERROR] Ada perubahan lokal belum di-commit." >&2; exit 1; }
+    [[ $(git branch --show-current) == main ]] || { echo "${C_ERR}[ERROR] Pindah ke branch main terlebih dulu.${C_RESET}" >&2; exit 1; }
+    git -c core.fileMode=false diff --quiet HEAD -- || { echo "${C_ERR}[ERROR] Ada perubahan lokal belum di-commit.${C_RESET}" >&2; exit 1; }
 
-    echo "[1/5] Mengambil pembaruan kode dari GitHub (main)..."
-    git fetch -q --no-tags origin refs/heads/main
-    git -c core.fileMode=false merge --ff-only --no-overwrite-ignore FETCH_HEAD
+    echo "${C_BOLD}Update LumaPOS (Docker)${C_RESET}"
+    run_step "Mengambil pembaruan kode dari GitHub (main)" git fetch -q --no-tags origin refs/heads/main
+    run_step "Menerapkan perubahan kode (fast-forward)" git -c core.fileMode=false merge --ff-only --no-overwrite-ignore FETCH_HEAD
 
-    echo "[2/5] Backup otomatis sebelum update..."
     release_lock
-    bash scripts/backup-lumapos.sh
+    run_step "Backup otomatis (DB + uploads + SHA-256)" bash scripts/backup-lumapos.sh
 
     local bdir snap
     bdir="${BACKUP_DIR:-$HOME/lumapos-backups}"
@@ -178,11 +264,10 @@ orig = Path('.env.local').read_bytes()
 new_bytes, added = env_config.supplement(orig)
 if added:
     Path('.env.local').write_bytes(new_bytes)
-    print("      Opsi baru ditambahkan sebagai komentar di .env.local:", ", ".join(added))
+    print("  [OK] Opsi baru ditambahkan sebagai komentar di .env.local:", ", ".join(added))
 PY
     chmod 600 .env.local
 
-    echo "[3/5] Memeriksa migrasi SQL baru..."
     local db_user db_name has_dep has_marker applied pending
     db_user="$(read_env_val POSTGRES_USER)"; db_user="${db_user:-lumapos}"
     db_name="$(read_env_val POSTGRES_DB)"; db_name="${db_name:-lumapos_db}"
@@ -200,7 +285,7 @@ post14 = [f for f in files if int(f.name.split('-')[0]) >= 15]
 print(', '.join(f"({int(f.name.split('-')[0])}, '{f.name}')" for f in post14))
 PY
 )"
-      dc exec -T lumapos-db psql -U "$db_user" -d "$db_name" -X -v ON_ERROR_STOP=1 <<SQL
+      dc exec -T lumapos-db psql -U "$db_user" -d "$db_name" -X -v ON_ERROR_STOP=1 >/dev/null <<SQL
 BEGIN;
 CREATE TABLE IF NOT EXISTS public.lumapos_deployments (version integer PRIMARY KEY, filename text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());
 REVOKE ALL ON public.lumapos_deployments FROM PUBLIC;
@@ -224,30 +309,29 @@ PY
       while IFS= read -r mig; do
         [[ -n "$mig" ]] || continue
         local ver="${mig%%-*}"
-        echo "      Menerapkan migrasi $mig..."
         {
           echo "BEGIN;"
           cat "db/init/$mig"
           echo "INSERT INTO public.lumapos_deployments(version, filename) VALUES (${ver}, '${mig}') ON CONFLICT (version) DO NOTHING;"
           echo "COMMIT;"
-        } | dc exec -T lumapos-db psql -U "$db_user" -d "$db_name" -X -v ON_ERROR_STOP=1
+        } | dc exec -T lumapos-db psql -U "$db_user" -d "$db_name" -X -v ON_ERROR_STOP=1 >/dev/null
+        echo "  ${C_OK}[OK]${C_RESET} Migrasi diterapkan: $mig"
       done <<< "$pending"
       for adm in db/admin/auth-role.sql db/admin/runtime-roles.sql db/admin/restore-access.sql; do
-        [[ -f "$adm" ]] && dc exec -T lumapos-db psql -U "$db_user" -d "$db_name" -X -v ON_ERROR_STOP=1 < "$adm"
+        [[ -f "$adm" ]] && dc exec -T lumapos-db psql -U "$db_user" -d "$db_name" -X -v ON_ERROR_STOP=1 < "$adm" >/dev/null
       done
     else
-      echo "      Skema database sudah mutakhir."
+      echo "  ${C_OK}[OK]${C_RESET} Skema database sudah mutakhir"
     fi
 
-    echo "[4/5] Membangun ulang & menyalakan lumapos-web..."
     LUMAPOS_WEB_IMAGE="lumapos-main:$(git rev-parse HEAD)" \
-      dc up -d --build --no-deps lumapos-web
+      run_step "Membangun ulang & menyalakan lumapos-web" dc up -d --build --no-deps lumapos-web
 
-    echo "[5/5] Memeriksa kesehatan web (/api/health)..."
     if wait_health; then
-      echo "[OK] Update selesai dan web sehat!"
+      echo "  ${C_OK}[OK]${C_RESET} Pemeriksaan kesehatan (/api/health) lulus"
+      echo "${C_OK}Update LumaPOS selesai!${C_RESET}"
     else
-      echo "[ERROR] Web belum merespons sehat dalam 25 detik. Periksa log via menu [9]." >&2
+      echo "  ${C_ERR}[GAGAL]${C_RESET} Web belum merespons sehat dalam 25 detik. Cek menu [9] Logs." >&2
       exit 1
     fi
   )
@@ -264,9 +348,9 @@ docker_backup_interactive() {
     fi
   fi
   if [[ -n "$remote" ]]; then
-    RCLONE_REMOTE="$remote" bash scripts/backup-lumapos.sh
+    RCLONE_REMOTE="$remote" run_step "Backup data + unggah ke $remote" bash scripts/backup-lumapos.sh
   else
-    bash scripts/backup-lumapos.sh
+    run_step "Backup data lokal (DB + uploads + SHA-256)" bash scripts/backup-lumapos.sh
   fi
 }
 
@@ -288,14 +372,14 @@ docker_doctor() {
     remotes="Siap (${remotes:-belum ada remote})"
   fi
   if curl -fsS --max-time 2 http://127.0.0.1:3200/api/health 2>/dev/null | grep -q '"connected"'; then
-    health_txt="SEHAT (DB connected)"
+    health_txt="${C_OK}SEHAT (DB connected)${C_RESET}"
   else
-    health_txt="Mati / Belum merespons"
+    health_txt="${C_WARN}Mati / Belum merespons${C_RESET}"
   fi
-  echo "================================================================"
-  echo "  DIAGNOSTIK & STATUS SERVER LUMAPOS"
-  echo "================================================================"
-  echo "  OS / Platform     : linux (mode fallback Docker tanpa Node host)"
+  echo "${C_ACCENT}================================================================${C_RESET}"
+  echo "  ${C_BOLD}DIAGNOSTIK & STATUS SERVER LUMAPOS${C_RESET}"
+  echo "${C_ACCENT}================================================================${C_RESET}"
+  echo "  OS / Platform     : linux (Docker tanpa Node host)"
   echo "  Folder Proyek     : $APP_DIR"
   echo "  Git Branch/Commit : $branch @ $rev"
   echo "  Konfigurasi       : $([[ -f .env.local ]] && echo '.env.local tersedia' || echo 'BELUM ADA (.env.local)')"
@@ -304,7 +388,7 @@ docker_doctor() {
   echo "  Backup Lokal      : $bcount set di $bdir${latest:+ (terbaru: $latest)}"
   echo "  Rclone            : $remotes"
   echo "  Cloudflared       : $(command -v cloudflared >/dev/null 2>&1 && echo 'Siap' || echo 'Tidak terpasang')"
-  echo "================================================================"
+  echo "${C_ACCENT}----------------------------------------------------------------${C_RESET}"
   dc ps 2>/dev/null || true
 }
 
@@ -328,18 +412,18 @@ docker_audit() {
 }
 
 docker_logs() {
-  echo "--- Log terakhir lumapos-web ---"
-  docker logs --tail 60 lumapos-web 2>/dev/null || true
+  echo "${C_BOLD}--- Log terakhir lumapos-web (40 baris) ---${C_RESET}"
+  docker logs --tail 40 lumapos-web 2>/dev/null || true
   if [[ -f /var/log/lumapos-backup.log ]]; then
     echo ""
-    echo "--- Log terakhir backup (/var/log/lumapos-backup.log) ---"
-    tail -n 25 /var/log/lumapos-backup.log
+    echo "${C_BOLD}--- Log terakhir backup (/var/log/lumapos-backup.log) ---${C_RESET}"
+    tail -n 20 /var/log/lumapos-backup.log
   fi
 }
 
 docker_tunnel() {
   command -v cloudflared >/dev/null 2>&1 || {
-    echo "[ERROR] cloudflared belum terpasang di VPS ini."
+    echo "${C_ERR}[ERROR] cloudflared belum terpasang di VPS ini.${C_RESET}"
     return 1
   }
   local tok
@@ -380,11 +464,11 @@ docker_schedule() {
         printf '%s\n' "$current" | grep -Ev 'lumapos-auto-backup|/scripts/backup-lumapos\.sh' || true
         printf '%s\n' "$newline"
       } | crontab -
-      echo "[OK] Jadwal cron dipasang: $newline"
+      echo "${C_OK}[OK] Jadwal cron dipasang:${C_RESET} $newline"
       ;;
     2)
       { printf '%s\n' "$current" | grep -Ev 'lumapos-auto-backup|/scripts/backup-lumapos\.sh' || true; } | crontab -
-      echo "[OK] Jadwal backup LumaPOS dihapus dari crontab."
+      echo "${C_OK}[OK] Jadwal backup LumaPOS dihapus dari crontab.${C_RESET}"
       ;;
   esac
 }
@@ -397,28 +481,28 @@ docker_uninstall() {
   echo "================================================================"
   read -r -p "Hentikan & hapus container Docker LumaPOS (data tetap aman)? [y/N]: " ans
   [[ "$ans" =~ ^[yY] ]] || { echo "Uninstall dibatalkan."; return 0; }
-  dc down
+  run_step "Menghentikan & menghapus container" dc down
   read -r -p "Hapus JUGA volume database, uploads, dan .env.local? [y/N]: " purge
   if [[ "$purge" =~ ^[yY] ]]; then
     read -r -p "Ketik persis 'HAPUS DATA' untuk konfirmasi: " phrase
     if [[ "$phrase" == "HAPUS DATA" ]]; then
-      dc down -v --rmi local
+      run_step "Menghapus volume database & image lokal" dc down -v --rmi local
       rm -f .env.local
-      echo "[OK] Volume database, image lokal, dan .env.local dihapus."
+      echo "${C_OK}[OK] Volume database, image lokal, dan .env.local dihapus.${C_RESET}"
     else
       echo "Konfirmasi tidak cocok. Data persisten tetap aman."
     fi
   else
-    echo "[OK] Container dihentikan. Data database dan .env.local tetap dipertahankan."
+    echo "${C_OK}[OK] Container dihentikan. Data database dan .env.local tetap dipertahankan.${C_RESET}"
   fi
 }
 
 case "$CMD" in
   install) docker_install ;;
   update) docker_update ;;
-  start|restart) dc up -d && dc restart lumapos-web && wait_health && echo "[OK] Web aktif (:3200)." ;;
-  stop) dc stop && echo "[OK] Container dihentikan." ;;
-  backup) shift || true; RCLONE_REMOTE="${RCLONE_REMOTE:-}" bash scripts/backup-lumapos.sh "$@" ;;
+  start|restart) run_step "Menyalakan ulang container LumaPOS" dc up -d && run_step "Memulai ulang lumapos-web" dc restart lumapos-web && wait_health && echo "${C_OK}[OK] Web aktif (:3200).${C_RESET}" ;;
+  stop) run_step "Menghentikan container LumaPOS" dc stop ;;
+  backup) shift || true; RCLONE_REMOTE="${RCLONE_REMOTE:-}" run_step "Backup data (DB + uploads + SHA-256)" bash scripts/backup-lumapos.sh "$@" ;;
   restore) shift || true; exec bash restore.sh "$@" ;;
   doctor|status) docker_doctor ;;
   audit) shift || true; docker_audit "${1:-}" ;;
@@ -428,52 +512,48 @@ case "$CMD" in
   uninstall) docker_uninstall ;;
   "")
     while true; do
-      status_txt="Siaga"
+      clear_screen
+      status_txt="${C_WARN}Siaga${C_RESET}"
       if curl -fsS --max-time 1 http://127.0.0.1:3200/api/health 2>/dev/null | grep -q '"connected"'; then
-        status_txt="Aktif (:3200)"
+        status_txt="${C_OK}Aktif (:3200)${C_RESET}"
       elif [[ ! -f .env.local ]]; then
-        status_txt="Belum Terpasang"
+        status_txt="${C_DIM}Belum Terpasang${C_RESET}"
       fi
-      echo ""
-      echo "================================================================"
-      echo "  LUMAPOS - MANAJER 1-PINTU (ADAPTIF · DOCKER)"
-      echo "  OS: linux | Mode: docker | Status: $status_txt"
-      echo "================================================================"
-      echo "  [1]  Install / Pasang Aplikasi"
-      echo "  [2]  Update Aplikasi (Auto-Backup + Migrasi SQL + Cek Kesehatan)"
-      echo "  [3]  Jalankan / Restart Aplikasi"
-      echo "  [4]  Hentikan Aplikasi (Stop)"
-      echo "  [5]  Backup Data & Database (SQL + Uploads + SHA-256)"
-      echo "  [6]  Restore / Verifikasi Backup"
-      echo "  [7]  Diagnostik & Status Server (doctor)"
-      echo "  [8]  Audit Kesiapan Produksi & Jualan (ready / launch)"
-      echo "  [9]  Lihat Log Aplikasi & Backup"
-      echo "  [10] Jalankan Cloudflare Tunnel (:3200)"
-      echo "  [11] Jadwal Auto-Backup Otomatis (Cron + Rclone)"
-      echo "  [12] Uninstall Aplikasi"
-      echo "  [0]  Keluar"
-      echo "----------------------------------------------------------------"
+      rev="$(git rev-parse --short HEAD 2>/dev/null || echo '-')"
+      echo "${C_ACCENT}================================================================${C_RESET}"
+      echo "  ${C_BOLD}LUMAPOS · MANAJER 1-PINTU${C_RESET} ${C_DIM}(${rev})${C_RESET}"
+      echo "  OS: linux | Mode: docker | Web: $status_txt"
+      echo "${C_ACCENT}----------------------------------------------------------------${C_RESET}"
+      printf '  %-31s %s\n' "[1] Install / Pasang" "[7]  Diagnostik (doctor)"
+      printf '  %-31s %s\n' "[2] Update (Auto-Backup)" "[8]  Audit Produksi (ready)"
+      printf '  %-31s %s\n' "[3] Start / Restart" "[9]  Lihat Log"
+      printf '  %-31s %s\n' "[4] Stop Aplikasi" "[10] Cloudflare Tunnel"
+      printf '  %-31s %s\n' "[5] Backup Data" "[11] Jadwal Auto-Backup"
+      printf '  %-31s %s\n' "[6] Restore Backup" "[12] Uninstall Aman"
+      echo "  [0] Keluar"
+      echo "${C_ACCENT}----------------------------------------------------------------${C_RESET}"
       read -r -p "Pilih menu [0-12]: " choice || exit 0
+      echo ""
       case "$choice" in
-        1) docker_install || true ;;
-        2) docker_update || true ;;
-        3) (dc up -d && dc restart lumapos-web && wait_health && echo "[OK] Web aktif (:3200).") || true ;;
-        4) dc stop || true ;;
-        5) docker_backup_interactive || true ;;
-        6) bash restore.sh || true ;;
-        7) docker_doctor || true ;;
-        8) docker_audit || true ;;
-        9) docker_logs || true ;;
-        10) docker_tunnel || true ;;
-        11) docker_schedule || true ;;
-        12) docker_uninstall || true ;;
+        1) docker_install || true; pause_menu ;;
+        2) docker_update || true; pause_menu ;;
+        3) (run_step "Menyalakan ulang container LumaPOS" dc up -d && run_step "Memulai ulang lumapos-web" dc restart lumapos-web && wait_health && echo "${C_OK}[OK] Web aktif (:3200).${C_RESET}") || true; pause_menu ;;
+        4) run_step "Menghentikan container LumaPOS" dc stop || true; pause_menu ;;
+        5) docker_backup_interactive || true; pause_menu ;;
+        6) bash restore.sh || true; pause_menu ;;
+        7) docker_doctor || true; pause_menu ;;
+        8) docker_audit || true; pause_menu ;;
+        9) docker_logs || true; pause_menu ;;
+        10) docker_tunnel || true; pause_menu ;;
+        11) docker_schedule || true; pause_menu ;;
+        12) docker_uninstall || true; pause_menu ;;
         0|q|Q) exit 0 ;;
-        *) echo "Pilihan tidak valid. Masukkan angka 0 sampai 12." ;;
+        *) echo "${C_WARN}Pilihan tidak valid. Masukkan angka 0 sampai 12.${C_RESET}"; pause_menu ;;
       esac
     done
     ;;
   *)
-    echo "Penggunaan: ./lumapos.sh [install|update|start|stop|backup|restore|doctor|audit|logs|tunnel|schedule|uninstall]" >&2
+    echo "Penggunaan: ./lumapos.sh [install|update|start|stop|backup|restore|doctor|audit|logs|tunnel|schedule|uninstall] [--verbose]" >&2
     exit 1
     ;;
 esac
