@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat as stat_mod
 import sys
 import tarfile
 import time
@@ -211,16 +212,39 @@ def protected_snapshot_names(root, repo_root=None):
     return protected
 
 
+def _lstat(path):
+    try:
+        return path.lstat()
+    except OSError:
+        return None
+
+
+def _is_reg(path):
+    st = _lstat(path)
+    return bool(st and stat_mod.S_ISREG(st.st_mode))
+
+
+def _is_real_dir(path):
+    st = _lstat(path)
+    return bool(st and stat_mod.S_ISDIR(st.st_mode))
+
+
 def _dir_size(folder):
     total = 0
+    folder_str = str(folder)
     try:
-        for entry in os.scandir(folder):
-            if entry.is_symlink():
+        for name in os.listdir(folder_str):
+            full = os.path.join(folder_str, name)
+            try:
+                st = os.lstat(full)
+            except OSError:
                 continue
-            if entry.is_file(follow_symlinks=False):
-                total += entry.stat(follow_symlinks=False).st_size
-            elif entry.is_dir(follow_symlinks=False):
-                total += _dir_size(entry.path)
+            if stat_mod.S_ISLNK(st.st_mode):
+                continue
+            if stat_mod.S_ISREG(st.st_mode):
+                total += st.st_size
+            elif stat_mod.S_ISDIR(st.st_mode):
+                total += _dir_size(full)
     except OSError:
         pass
     return total
@@ -229,7 +253,7 @@ def _dir_size(folder):
 def scan_backups(root, now=None, repo_root=None):
     now = now or time.time()
     cfg = read_retention_config(root)
-    if not root.exists() or root.is_symlink() or not root.is_dir():
+    if not _is_real_dir(root):
         return {
             'exists': False,
             'daily': [],
@@ -249,10 +273,10 @@ def scan_backups(root, now=None, repo_root=None):
     total_bytes = 0
 
     for entry in root.iterdir():
-        if entry.is_symlink():
+        st = _lstat(entry)
+        if not st or stat_mod.S_ISLNK(st.st_mode):
             continue
-        if entry.is_file(follow_symlinks=False):
-            st = entry.stat(follow_symlinks=False)
+        if stat_mod.S_ISREG(st.st_mode):
             m_data = re.fullmatch(r'lumapos-(db|uploads)-(' + STAMP + r')\.(sql\.gz|dump|tar\.gz|zip)', entry.name)
             m_sha = re.fullmatch(r'lumapos-(' + STAMP + r')\.sha256', entry.name)
             if m_data:
@@ -269,9 +293,8 @@ def scan_backups(root, now=None, repo_root=None):
                 g['mtime'] = max(g['mtime'], st.st_mtime)
                 g['files'].append(entry.name)
                 total_bytes += st.st_size
-        elif entry.is_dir(follow_symlinks=False):
+        elif stat_mod.S_ISDIR(st.st_mode):
             if entry.name.startswith('main-'):
-                st = entry.stat(follow_symlinks=False)
                 sz = _dir_size(entry)
                 total_bytes += sz
                 update_snapshots.append({
@@ -282,7 +305,6 @@ def scan_backups(root, now=None, repo_root=None):
                     'protected': entry.name in protected,
                 })
             elif entry.name.startswith('before-restore-'):
-                st = entry.stat(follow_symlinks=False)
                 sz = _dir_size(entry)
                 total_bytes += sz
                 restore_snapshots.append({
@@ -294,14 +316,14 @@ def scan_backups(root, now=None, repo_root=None):
                 })
             elif entry.name == 'env-snapshots':
                 for sub in entry.iterdir():
-                    if sub.is_file(follow_symlinks=False) and not sub.is_symlink() and sub.name.startswith('env-'):
-                        st = sub.stat(follow_symlinks=False)
-                        total_bytes += st.st_size
+                    sst = _lstat(sub)
+                    if sst and stat_mod.S_ISREG(sst.st_mode) and sub.name.startswith('env-'):
+                        total_bytes += sst.st_size
                         env_snapshots.append({
                             'name': sub.name,
-                            'mtime': st.st_mtime,
-                            'age_days': round(max(0.0, now - st.st_mtime) / 86400, 1),
-                            'size': st.st_size,
+                            'mtime': sst.st_mtime,
+                            'age_days': round(max(0.0, now - sst.st_mtime) / 86400, 1),
+                            'size': sst.st_size,
                         })
 
     daily = []
@@ -350,14 +372,14 @@ def delete_stamps(root, stamps):
         need(re.fullmatch(STAMP, stamp), f'Format waktu backup tidak valid: {stamp}')
         candidates = []
         for entry in root.iterdir():
-            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+            if not _is_reg(entry):
                 continue
             if (re.fullmatch(r'lumapos-(?:db|uploads)-' + re.escape(stamp) + r'\.(?:sql\.gz|dump|tar\.gz|zip)', entry.name)
                     or entry.name == f'lumapos-{stamp}.sha256'):
                 candidates.append(entry)
         need(candidates, f'Backup untuk waktu {stamp} tidak ditemukan.')
         for f in candidates:
-            sz = f.stat(follow_symlinks=False).st_size
+            sz = f.lstat().st_size
             f.unlink()
             freed_bytes += sz
             deleted_files.append(f.name)
@@ -406,15 +428,15 @@ def prune(root, stamp, days, keep_min=1, prune_snapshots=False, dry_run=False, n
     if parse_bool(prune_snapshots, False):
         protected = protected_snapshot_names(root)
         snap_dirs = sorted(
-            [p for p in root.iterdir() if p.is_dir(follow_symlinks=False) and not p.is_symlink() and p.name.startswith('main-')],
-            key=lambda p: p.stat(follow_symlinks=False).st_mtime,
+            [p for p in root.iterdir() if _is_real_dir(p) and p.name.startswith('main-')],
+            key=lambda p: p.lstat().st_mtime,
             reverse=True,
         )
         keep_snaps = max(3, keep_min)
         for idx, d in enumerate(snap_dirs):
             if idx < keep_snaps or d.name in protected:
                 continue
-            if d.stat(follow_symlinks=False).st_mtime < cutoff:
+            if d.lstat().st_mtime < cutoff:
                 sz = _dir_size(d)
                 if not dry_run:
                     shutil.rmtree(d)
@@ -422,18 +444,19 @@ def prune(root, stamp, days, keep_min=1, prune_snapshots=False, dry_run=False, n
                 freed_bytes += sz
 
         env_dir = root / 'env-snapshots'
-        if env_dir.is_dir() and not env_dir.is_symlink():
+        if _is_real_dir(env_dir):
             env_files = sorted(
-                [p for p in env_dir.iterdir() if p.is_file(follow_symlinks=False) and not p.is_symlink() and p.name.startswith('env-')],
-                key=lambda p: p.stat(follow_symlinks=False).st_mtime,
+                [p for p in env_dir.iterdir() if _is_reg(p) and p.name.startswith('env-')],
+                key=lambda p: p.lstat().st_mtime,
                 reverse=True,
             )
             keep_envs = max(5, keep_min)
             for idx, f in enumerate(env_files):
                 if idx < keep_envs:
                     continue
-                if f.stat(follow_symlinks=False).st_mtime < cutoff:
-                    sz = f.stat(follow_symlinks=False).st_size
+                fst = _lstat(f)
+                if fst and fst.st_mtime < cutoff:
+                    sz = fst.st_size
                     if not dry_run:
                         f.unlink()
                     deleted_env_snaps.append(f.name)

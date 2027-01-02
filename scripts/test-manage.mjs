@@ -375,4 +375,11 @@ test("parseCliArgs, CLI dry-run, dan skrip .sh memakai LF murni serta menu [0-14
   for (let i = 0; i <= 14; i += 1) {
     assert.equal(lumaposSh.includes(`[${i}]`), true, `Fallback lumapos.sh wajib memuat menu [${i}]`);
   }
+
+  const dailyBackupPy = readFileSync(path.join(root, "scripts/daily_backup.py"), "utf8");
+  assert.equal(
+    dailyBackupPy.includes("follow_symlinks"),
+    false,
+    "daily_backup.py tidak boleh memakai follow_symlinks (hanya Python 3.13+) agar kompatibel di VPS Python 3.10-3.12"
+  );
 });
