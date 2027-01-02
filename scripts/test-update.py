@@ -21,7 +21,7 @@ class MainUpdate(unittest.TestCase):
         self.repo = self.root/'lumapos'
         self.repo.mkdir()
         self.env = self.repo/'.env.local'
-        self.env.write_text("POSTGRES_PASSWORD=test-db-only\nPLATFORM_ADMIN_PASSWORD=test-db-only\nTRAEFIK_DOMAIN=test.invalid\n")
+        self.env.write_text("POSTGRES_PASSWORD=test-db-only\nPLATFORM_ADMIN_PASSWORD=test-db-only\nCUSTOM_OPTION=test.invalid\n")
         self.old = self.env.read_bytes()
         self.active = self.root/'lumapos-releases'/'20261226-112326-496d96b5'/'app'
         self.active.mkdir(parents=True)
@@ -93,7 +93,7 @@ class MainUpdate(unittest.TestCase):
         u.deploy('update')
         self.assertEqual(self.calls,['stop','backup','activate','cleanup'])
         self.assertIn("PLATFORM_ADMIN_PASSWORD='new\\'key'",self.env.read_text())
-        self.assertIn('TRAEFIK_DOMAIN=test.invalid',self.env.read_text())
+        self.assertIn('CUSTOM_OPTION=test.invalid',self.env.read_text())
         self.assertEqual(self.env.read_text().count('test-db-only'),1)
         self.assertEqual(next((self.root/'copies').glob('main-*/.env.local')).read_bytes(),self.old)
         self.assertEqual(self.env.stat().st_mode & 0o777,0o600)

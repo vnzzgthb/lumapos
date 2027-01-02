@@ -30,7 +30,7 @@ ENV = dict(os.environ, COMPOSE_ANSI='never')
 for k in ('LUMAPOS_RESTORE_SUFFIX','LUMAPOS_RESTORE_EXTERNAL','COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_PROFILES','COMPOSE_ENV_FILES',
           'DOCKER_DEFAULT_PLATFORM','NEXT_PUBLIC_SITE_URL','NEXT_PUBLIC_ENABLE_DEMO_PREVIEW',
           'PLATFORM_DATABASE_URL','LUMAPOS_REQUIRE_RLS','DATABASE_URL','AUTH_DATABASE_URL','APP_DATABASE_URL','POSTGRES_USER','POSTGRES_PASSWORD',
-          'POSTGRES_DB','TRAEFIK_DOMAIN','TRAEFIK_NETWORK'):
+          'POSTGRES_DB'):
     ENV.pop(k, None)
 
 class Halt(Exception):
@@ -150,15 +150,13 @@ def discover():
     project = labels.get('com.docker.compose.project')
     root = Path(labels.get('com.docker.compose.project.working_dir',''))
     files = [Path(f).name for f in labels.get('com.docker.compose.project.config_files','').split(',')]
-    traefik = 'docker-compose.traefik.yml' in files
     need(project and project==dl.get('com.docker.compose.project')
          and labels.get('com.docker.compose.service')==WEB and dl.get('com.docker.compose.service')==DB,
          'Nama layanan atau project Compose tidak cocok.')
     if files[-1]=='release.image.json':
         files=files[:-1]
-    need(files==['docker-compose.yml']+(['docker-compose.traefik.yml'] if traefik else []),
-         'Konfigurasi Compose kustom. Jangan terapkan rilis otomatis.')
-    need(traefik==(labels.get('traefik.enable','').lower()=='true'),'Label Traefik berbeda dari berkas Compose.')
+    need(files==['docker-compose.yml'],
+         'Konfigurasi Compose kustom. Gunakan docker-compose.yml standar.')
     need(root.is_absolute() and (root/'.env.local').is_file(),'Folder project atau .env.local tidak ditemukan.')
     need(web['State']['Running'] and db['State']['Running'],'Container web dan database harus berjalan.')
     suffix=identity(web).get('LUMAPOS_RESTORE_SUFFIX','')
@@ -166,7 +164,7 @@ def discover():
          identity(web).get('LUMAPOS_RESTORE_EXTERNAL')=='true'), 'Penanda volume pemulihan tidak valid.')
     need(volume(web,'/app/uploads')==project+'_lumapos_uploads'+suffix and
          volume(db,'/var/lib/postgresql/data')==project+'_lumapos_pgdata'+suffix,'Volume berbeda dari konfigurasi repo.')
-    print('Compose terdeteksi ·', 'Traefik' if traefik else 'tanpa Traefik', '· volume cocok.')
+    print('Compose standar terdeteksi · volume cocok.')
     return project,root,files,web,db
 
 # Never report values or arbitrary user-controlled keys. Do not relax the
@@ -337,12 +335,6 @@ def prepare(info, folder, tag):
     args=svc['build']['args']
     need(args['NEXT_PUBLIC_SITE_URL'].rstrip('/')==SITE and str(args['NEXT_PUBLIC_ENABLE_DEMO_PREVIEW']).lower()=='false',
          'Sesuaikan NEXT_PUBLIC_SITE_URL dan nonaktifkan mode demo di .env.local.')
-    if 'docker-compose.traefik.yml' in files:
-        labels=svc['labels']
-        need(all('Host(`lumapos.digitune.my.id`)'==labels.get('traefik.http.routers.'+k+'.rule')
-                 for k in ('lumapos','lumapos-tls')), 'Periksa TRAEFIK_DOMAIN di .env.local.')
-        network=labels.get('traefik.docker.network')
-        need(network in web['NetworkSettings']['Networks'],'Jaringan Traefik berbeda dari yang sedang digunakan.')
     for service,path,old in [(WEB,'/app/uploads',web),(DB,'/var/lib/postgresql/data',db)]:
         names=[v['source'] for v in cfg['services'][service]['volumes'] if v['target']==path and v['type']=='volume']
         need(len(names)==1 and cfg['volumes'][names[0]]['name']==volume(old,path),

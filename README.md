@@ -87,7 +87,7 @@ Halaman publik menampilkan contoh layar kasir, stok dan penjualan, enam fitur ut
 
 Lihat [panduan paket, logo toko L, QRIS dan instalasi](docs/TAHAP-24.md). Midtrans hanya memproses pendaftaran dan perpanjangan LumaPOS. QRIS di kasir memakai kode milik toko. Konfirmasi manual setelah memeriksa pembayaran.
 
-**Instalasi otomatis opsional.** Untuk salinan Git baru, gunakan Node.js 24 dan pilih salah satu perintah berikut **sebelum** menyalin template. Instalasi tanpa Docker memerlukan PostgreSQL 16 khusus LumaPOS, psql dan npm. Docker memerlukan Compose dengan dukungan `--wait`. Untuk Traefik gunakan jalur B di bawah.
+**Instalasi otomatis opsional.** Untuk salinan Git baru, gunakan Node.js 24 dan pilih salah satu perintah berikut **sebelum** menyalin template. Instalasi tanpa Docker memerlukan PostgreSQL 16 khusus LumaPOS, psql dan npm. Docker memerlukan Compose dengan dukungan `--wait`.
 
 | Sistem | Perintah dari folder repo |
 | --- | --- |
@@ -102,19 +102,18 @@ Skrip membuat konfigurasi privat dan database baru. Jalur Docker menjalankan web
 
 | Metode | Kapan dipilih | Dukungan di repo |
 | --- | --- | --- |
-| [A. Docker Compose](#a-docker-compose) | VPS Linux baru, tanpa Traefik | Ada [Dockerfile](Dockerfile) dan [Compose](docker-compose.yml). Bisa memakai Caddy atau Nginx di host. |
-| [B. Docker dan Traefik](#b-docker-dan-traefik) | VPS Linux sudah memiliki Traefik | Ada [konfigurasi tambahan](docker-compose.traefik.yml). Traefik dan sertifikat disiapkan terpisah. |
-| [C. Linux tanpa Docker](#c-linux-tanpa-docker) | Node.js dan PostgreSQL dikelola langsung di server | Build, startup, koneksi database dan login Super Admin diuji di Linux. Contoh systemd perlu disesuaikan. |
-| [D. Windows dengan WSL 2](#d-windows-dengan-wsl-2) | Komputer Windows dengan Docker Desktop | Menggunakan container Linux melalui WSL 2. Belum diuji di Windows. |
-| [E. Windows tanpa Docker](#e-windows-tanpa-docker) | Instalasi manual melalui PowerShell | Jalur Node.js dan PostgreSQL tersedia. Belum diuji di Windows. Repo tidak menyediakan installer atau Windows Service. |
+| [A. Docker Compose](#a-docker-compose) | VPS Linux / server produksi | Ada [Dockerfile](Dockerfile) dan [Compose](docker-compose.yml). Kompatibel dengan Nginx, aaPanel atau Caddy di host. |
+| [B. Linux tanpa Docker](#b-linux-tanpa-docker) | Node.js dan PostgreSQL dikelola langsung di server Linux | Build, startup, koneksi database dan login Super Admin diuji di Linux. Contoh systemd perlu disesuaikan. |
+| [C. Windows dengan Docker Desktop (WSL 2)](#c-windows-dengan-docker-desktop-wsl-2) | Komputer Windows dengan Docker Desktop | Menggunakan container Linux melalui WSL 2. Belum diuji di Windows. |
+| [D. Windows tanpa Docker](#d-windows-tanpa-docker) | Instalasi manual melalui PowerShell | Jalur Node.js dan PostgreSQL tersedia. Belum diuji di Windows. Repo tidak menyediakan installer atau Windows Service. |
 
-Untuk **VPS Linux baru tanpa proxy**, pilih A lalu pasang HTTPS. Untuk **VPS LumaPOS yang sudah memakai Traefik**, pilih B jika memasang di server baru. [Docker Desktop tidak mendukung Windows Server](https://docs.docker.com/desktop/setup/install/windows-install/). Untuk VPS Windows Server, evaluasi E di lingkungan uji atau gunakan VPS Linux.
+Untuk **VPS Linux produksi**, disarankan memilih **A (Docker Compose)** lalu memasang HTTPS melalui Nginx, aaPanel, atau Caddy. [Docker Desktop tidak mendukung Windows Server](https://docs.docker.com/desktop/setup/install/windows-install/). Untuk VPS Windows Server, evaluasi D di lingkungan uji atau gunakan VPS Linux.
 
 **Batas dukungan.** Tidak tersedia build untuk hosting statis, PHP saja, MySQL, SQLite atau container Windows. Aplikasi memakai API Next.js, koneksi PostgreSQL, kebijakan keamanan per baris (RLS) dan [penyimpanan file](src/app/api/uploads/route.ts). Skrip `update.sh` dan backup Docker memiliki persyaratan tersendiri. Lihat [pemeliharaan](#update-vps) sebelum memilih metode.
 
 ## 1. Siapkan sistem
 
-Ikuti **satu** pilihan A–E, lalu lanjut ke [langkah 2](#2-ambil-kode).
+Ikuti **satu** pilihan A–D, lalu lanjut ke [langkah 2](#2-ambil-kode).
 
 ### A. Docker Compose
 
@@ -128,15 +127,9 @@ docker compose version
 docker info >/dev/null
 ```
 
-Jalankan perintah berikutnya sebagai akun yang memiliki akses Docker. Pastikan port lokal `3200` dan `5432` tersedia, serta belum ada container bernama `lumapos-web` atau `lumapos-db`. Node.js dan PostgreSQL di host tidak diperlukan. Dockerfile saat ini memakai `node:20-alpine`. [Node.js 20 sudah berakhir dukungannya](https://nodejs.org/en/about/previous-releases). Rencanakan pengujian image Node.js yang masih didukung sebelum penerapan produksi baru.
+Jalankan perintah berikutnya sebagai akun yang memiliki akses Docker. Pastikan port lokal `3200` dan `5432` tersedia, serta belum ada container bernama `lumapos-web` atau `lumapos-db` (dan matikan PostgreSQL bawaan host/aaPanel pada port `5432` jika ada). Node.js dan PostgreSQL di host tidak diperlukan. Dockerfile saat ini memakai `node:20-alpine`. [Node.js 20 sudah berakhir dukungannya](https://nodejs.org/en/about/previous-releases). Rencanakan pengujian image Node.js yang masih didukung sebelum penerapan produksi baru.
 
-### B. Docker dan Traefik
-
-Penuhi [persyaratan A](#a-docker-compose). Siapkan Traefik dengan provider Docker, entrypoint `web` dan `websecure`, sertifikat TLS untuk domain, serta jaringan Docker eksternal yang sudah diikuti Traefik. Periksa nama jaringan dengan `docker network ls`.
-
-File tambahan hanya menghubungkan web ke jaringan tersebut. File itu tidak memasang Traefik, tidak mengalihkan HTTP ke HTTPS secara otomatis dan tidak menetapkan resolver sertifikat. Nama entrypoint tertulis langsung di YAML. Mengisi `TRAEFIK_ENTRYPOINT` atau `TRAEFIK_CERTRESOLVER` di `.env.local` saja tidak mengubah router.
-
-### C. Linux tanpa Docker
+### B. Linux tanpa Docker
 
 Gunakan akun Linux biasa untuk aplikasi. Siapkan Git, curl, [Node.js 24 LTS dengan npm](https://nodejs.org/en/download), serta [PostgreSQL 16](https://www.postgresql.org/download/linux/ubuntu/) dengan `psql`, `pgcrypto` dan `pg_trgm`. Contoh Ubuntu berikut mengasumsikan repositori paket menyediakan versi 16.
 
@@ -152,7 +145,7 @@ pg_isready -h 127.0.0.1 -p 5432
 
 Gunakan PostgreSQL khusus LumaPOS. Jika memakai Debian atau distro lain, ikuti panduan instalasi PostgreSQL 16 untuk distro tersebut. Pastikan administrator instalasi dapat masuk sebagai `postgres` di `127.0.0.1`. Pada instalasi Ubuntu dengan autentikasi lokal, administrator dapat membuka `sudo -u postgres psql`, menjalankan `\password postgres` untuk menetapkan sandi awal pada cluster baru, lalu `\q`. Jangan simpan sandi tersebut di aplikasi.
 
-### D. Windows dengan WSL 2
+### C. Windows dengan Docker Desktop (WSL 2)
 
 Di Windows yang mendukung [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/), pasang [WSL 2](https://learn.microsoft.com/en-us/windows/wsl/install) bila belum tersedia. Jalankan di PowerShell Administrator.
 
@@ -163,7 +156,7 @@ wsl --list --verbose
 
 Mulai ulang jika diminta. Aktifkan backend WSL 2, **Linux containers** dan [integrasi Ubuntu](https://docs.docker.com/desktop/features/wsl/) di Docker Desktop. Buka Ubuntu, siapkan Git dan curl, lalu cek `docker info` dan `docker compose version`. Gunakan Bash dalam Ubuntu mulai langkah 2, simpan repo di direktori home Linux, dan ikuti jalur A. Jangan memasang Docker Engine kedua di distribusi yang sudah terintegrasi.
 
-### E. Windows tanpa Docker
+### D. Windows tanpa Docker
 
 Pasang [Git for Windows](https://git-scm.com/download/win), [Node.js 24 LTS](https://nodejs.org/en/download) dan [PostgreSQL 16 untuk Windows](https://www.postgresql.org/download/windows/) dengan command line tools. Catat sandi administrator `postgres` secara privat. Pastikan layanan PostgreSQL aktif. Buka PowerShell biasa.
 
@@ -182,7 +175,7 @@ Sesuaikan lokasi PostgreSQL jika berbeda. Tambahan `Path` tersebut berlaku di se
 
 Gunakan direktori privat. Untuk VPS lama yang sudah memiliki folder `lumapos`, **jangan** mengulang clone. Contoh operator untuk VPS Docker menggunakan `/root/lumapos`. Contoh Linux tanpa Docker menggunakan akun sistem `lumapos` dengan home `/home/lumapos`.
 
-**A, B, C, D** — Bash pada Linux atau Ubuntu WSL. Pada instalasi baru, jalankan dari akun yang memiliki direktori tujuan.
+**A, B dan C** — Bash pada Linux atau Ubuntu WSL. Pada instalasi baru, jalankan dari akun yang memiliki direktori tujuan.
 
 ```bash
 cd ~
@@ -192,7 +185,7 @@ cp -n .env.example .env.local
 chmod 600 .env.local
 ```
 
-**E** — PowerShell.
+**D** — PowerShell.
 
 ```powershell
 Set-Location $HOME
@@ -207,9 +200,9 @@ Bila clone gagal, berhenti sebelum menjalankan perintah selanjutnya. Di Windows,
 
 ## 3. Isi konfigurasi privat
 
-**Sudah memakai LumaPOS di VPS?** Pertahankan `.env.local` lama. Sejak Tahap 23.2.1, [skrip update](docs/UPDATE.md#konfigurasi-sejak-tahap-2321) mencadangkan konfigurasi dan menambah opsi yang hilang sebagai komentar. Untuk langganan QRIS dan OTP lihat bagian 07 dan 08 pada [template](.env.example). Bagian 09 menjelaskan QRIS toko tanpa gateway.
+**Sudah memakai LumaPOS di VPS?** Pertahankan `.env.local` lama. Sejak Tahap 23.2.1, [skrip update](docs/UPDATE.md#konfigurasi-sejak-tahap-2321) mencadangkan konfigurasi dan menambah opsi yang hilang sebagai komentar. Untuk langganan QRIS dan OTP lihat bagian 06 dan 07 pada [template](.env.example). Bagian 08 menjelaskan QRIS toko tanpa gateway.
 
-Edit `.env.local`, ganti nilai pada baris yang sudah ada dan hindari duplikat. Contoh berikut untuk **A, B dan D**. Gunakan pengelola sandi untuk membuat enam nilai acak yang berbeda (lima untuk C/E, karena sandi administrator database tetap terpisah). Untuk URI database, gunakan sandi heksadesimal agar aman ditulis langsung di URL. `openssl rand -hex 32` dapat menghasilkan satu nilai per pemanggilan. Gunakan sandi `GANTI_APP` yang sama di dua URL aplikasi.
+Edit `.env.local`, ganti nilai pada baris yang sudah ada dan hindari duplikat. Contoh berikut untuk **A dan C**. Gunakan pengelola sandi untuk membuat enam nilai acak yang berbeda (lima untuk B dan D, karena sandi administrator database tetap terpisah). Untuk URI database, gunakan sandi heksadesimal agar aman ditulis langsung di URL. `openssl rand -hex 32` dapat menghasilkan satu nilai per pemanggilan. Gunakan sandi `GANTI_APP` yang sama di dua URL aplikasi.
 
 ```dotenv
 POSTGRES_USER=lumapos
@@ -229,16 +222,15 @@ NEXT_PUBLIC_SITE_URL=http://localhost:3200
 
 | Metode | Penyesuaian wajib sebelum build |
 | --- | --- |
-| A, B dan D | Host database tetap `lumapos-db`. Compose mengambil `DATABASE_URL` web dari `APP_DATABASE_URL`. Biarkan volume unggahan di `/app/uploads`. |
-| B | Tambahkan `TRAEFIK_DOMAIN=pos.example.com` dan `TRAEFIK_NETWORK=traefik_default`. Ganti dengan domain tanpa skema dan nama jaringan yang sebenarnya. |
-| C dan E | Hapus tiga baris `POSTGRES_USER`, `POSTGRES_DB` dan `POSTGRES_PASSWORD` dari konfigurasi web. Ganti `@lumapos-db:5432` dengan `@127.0.0.1:5432` pada keempat URL. Tambahkan `UPLOAD_DIR=./uploads` atau lokasi absolut yang persisten dan dapat ditulis akun aplikasi. |
+| A dan C (Docker) | Host database tetap `lumapos-db`. Compose mengambil `DATABASE_URL` web dari `APP_DATABASE_URL`. Biarkan volume unggahan di `/app/uploads`. |
+| B dan D (tanpa Docker) | Hapus tiga baris `POSTGRES_USER`, `POSTGRES_DB` dan `POSTGRES_PASSWORD` dari konfigurasi web. Ganti `@lumapos-db:5432` dengan `@127.0.0.1:5432` pada keempat URL. Tambahkan `UPLOAD_DIR=./uploads` atau lokasi absolut yang persisten dan dapat ditulis akun aplikasi. |
 | Semua server publik | Isi `NEXT_PUBLIC_SITE_URL` dengan URL HTTPS sebenarnya, misalnya `https://pos.example.com`. Untuk akses hanya di komputer sendiri, pertahankan `http://localhost:3200`. |
 
 Ganti semua placeholder. Gunakan `AUTH_SECRET` minimal 32 karakter. Di Windows, simpan sebagai teks UTF-8 dengan nama `.env.local` tanpa akhiran `.txt`. Aplikasi membaca [tiga koneksi terbatas](src/lib/db/pool.ts). Jangan menambahkan parameter kueri ke URL saat RLS ketat aktif. Atur email bantuan publik di `NEXT_PUBLIC_SUPPORT_EMAIL` dan nomor bantuan member di `ADMIN_WHATSAPP` jika dipakai. Perubahan `NEXT_PUBLIC_*` memerlukan build ulang. Jangan unggah `.env.local`, keluaran `docker inspect` atau `docker compose config` ke GitHub.
 
 ## 4. Siapkan database kosong
 
-### A, B dan D dengan Compose
+### A dan C dengan Docker Compose
 
 ```bash
 docker compose --env-file .env.local up -d lumapos-db
@@ -253,7 +245,7 @@ Buka konsol PostgreSQL di container lalu lanjut ke [langkah 5](#5-buat-tiga-akun
 docker exec -it lumapos-db psql -X -v ON_ERROR_STOP=1 -U lumapos -d lumapos_db
 ```
 
-### C dan E tanpa Docker
+### B dan D tanpa Docker
 
 Dari direktori repo, buka `psql` sebagai administrator lokal. Perintah berikut berlaku di Bash dan PowerShell. Gunakan `psql.exe` di Windows jika diperlukan.
 
@@ -341,14 +333,14 @@ Ketik perintah berikut **satu per satu** di `psql`. Masukkan sandi yang sama den
 | `\password lumapos_auth` | Pengganti `GANTI_AUTH` untuk login dan sesi |
 | `\password lumapos_platform` | Pengganti `GANTI_PLATFORM` untuk administrasi tenant |
 
-**A, B dan D** — keluar dari `psql` dengan `\q`. Jalankan di Bash dari repo.
+**A dan C** — keluar dari `psql` dengan `\q`. Jalankan di Bash dari repo.
 
 ```bash
 docker exec -i lumapos-db psql -X -v ON_ERROR_STOP=1 -U lumapos -d lumapos_db < db/admin/auth-role.sql &&
 docker exec -i lumapos-db psql -X -v ON_ERROR_STOP=1 -U lumapos -d lumapos_db < db/admin/runtime-roles.sql
 ```
 
-**C dan E** — tetap di `psql` dan jalankan kedua berkas dalam urutan ini. Keluar setelah berhasil.
+**B dan D** — tetap di `psql` dan jalankan kedua berkas dalam urutan ini. Keluar setelah berhasil.
 
 ```text
 \i db/admin/auth-role.sql
@@ -360,7 +352,7 @@ Jika ada error pada [hak login](db/admin/auth-role.sql) atau [kebijakan akses](d
 
 ## 6. Jalankan web
 
-### A dan D dengan Compose standar
+### A dan C dengan Docker Compose
 
 ```bash
 LUMAPOS_WEB_IMAGE="lumapos-main:$(git rev-parse HEAD)" \
@@ -370,21 +362,7 @@ docker compose --env-file .env.local ps
 
 Di host yang sama, buka [http://localhost:3200](http://localhost:3200). Compose meneruskan `127.0.0.1:3200` ke port `3000` di container. Untuk VPS publik, lanjutkan ke [HTTPS](#7-atur-https).
 
-### B dengan Traefik
-
-Setelah memastikan domain, jaringan dan TLS sesuai, gunakan kedua berkas Compose dari direktori repo yang sama dengan langkah 4.
-
-```bash
-docker network ls
-LUMAPOS_WEB_IMAGE="lumapos-main:$(git rev-parse HEAD)" \
-  docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.traefik.yml \
-  up -d --build --no-deps lumapos-web
-docker compose --env-file .env.local -f docker-compose.yml -f docker-compose.traefik.yml ps
-```
-
-Traefik mengakses port `3000` milik `lumapos-web` melalui jaringan bersama. Akses lokal di host tetap melalui port `3200`. Jika domain menampilkan 404 atau 502, periksa DNS, aturan Host, status web dan jaringan Traefik.
-
-### C dengan Node.js di Linux
+### B dengan Node.js di Linux
 
 Jalankan sebagai pengguna aplikasi dari direktori repo. Gunakan build biasa. Biarkan `NEXT_OUTPUT_STANDALONE` tidak disetel untuk `npm start`.
 
@@ -430,7 +408,7 @@ sudo systemctl status lumapos.service
 
 </details>
 
-### E dengan Node.js di Windows
+### D dengan Node.js di Windows
 
 PowerShell tidak selalu menghentikan langkah berikutnya saat program eksternal gagal. Gunakan pemeriksaan kode keluar berikut dari direktori repo.
 
@@ -449,9 +427,24 @@ Buka [http://localhost:3200](http://localhost:3200) di komputer itu. Biarkan ter
 
 Untuk pemakaian pada komputer lokal saja, lanjut ke langkah 8. Untuk VPS, arahkan DNS ke server dan gunakan URL publik yang sama dengan `NEXT_PUBLIC_SITE_URL`. Batasi akses publik web ke proxy. Jangan membuka port database `5432` ke internet.
 
-- **Traefik** memakai router dari metode B. Aktifkan pengalihan HTTP ke HTTPS serta [sertifikat yang sesuai](https://doc.traefik.io/traefik/reference/routing-configuration/http/tls/tls-certificates/) di Traefik. Jangan menjalankan dua proxy yang berebut port 80 dan 443.
+- **Nginx / aaPanel** perlu meneruskan `Host $host` dan `X-Forwarded-Proto $scheme`, menonaktifkan cache/buffering untuk SSE (`/api/events`), serta mengatur batas unggahan minimal `10m`.
 - **Caddy di host yang sama** dapat meneruskan HTTPS ke Compose standar atau Node.js langsung. Setelah [memasang Caddy](https://caddyserver.com/docs/install), ganti domain dalam contoh Caddyfile di bawah, validasi konfigurasi lalu muat ulang layanan.
-- **Nginx atau proxy lain** perlu meneruskan Host dan mengatur `X-Forwarded-Proto` sesuai protokol asli. Nonaktifkan buffering untuk `/api/events` agar pembaruan langsung sampai ke browser. Pastikan batas unggahan proxy cukup untuk file 5 MiB beserta data formulir.
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3200;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 10m;
+}
+```
 
 ```caddyfile
 pos.example.com {
@@ -485,7 +478,7 @@ Harapkan HTTP 200, `status` bernilai `ok` dan `database` bernilai `connected`. [
 | --- | --- |
 | Database `not_configured` atau HTTP 503 | Cek host, sandi, ketiga role, SQL 14 dan 15, izin dan `LUMAPOS_REQUIRE_RLS=true`. |
 | Port sudah dipakai | Cek apakah PostgreSQL atau web lain berjalan. Hindari menjalankan metode Docker dan native bersamaan pada port yang sama. |
-| Unggahan gagal atau hilang | Periksa izin `UPLOAD_DIR` pada C/E atau volume `lumapos_uploads` pada A/B/D. |
+| Unggahan gagal atau hilang | Periksa izin `UPLOAD_DIR` pada B/D atau volume `lumapos_uploads` pada A/C. |
 | Login kembali ke halaman masuk | Cek `AUTH_SECRET`, HTTPS, domain dan header proxy. |
 | Perubahan URL belum terlihat | Build ulang web setelah mengubah `NEXT_PUBLIC_*`. |
 
@@ -495,7 +488,7 @@ Harapkan HTTP 200, `status` bernilai `ok` dan `database` bernilai `connected`. [
 
 ### VPS Docker LumaPOS yang sudah aktif
 
-Khusus VPS Linux dengan domain yang sesuai konstanta `SITE` di `scripts/lumapos_10b.py`, dengan skema 14, konfigurasi Compose A atau B, tiga akun terbatas dan repo bersih di `/root/lumapos`. Alat ini memerlukan Bash, Python 3, Git, Docker Compose, curl, tar dan flock. Jalankan melalui SSH.
+Khusus VPS Linux dengan domain yang sesuai konstanta `SITE` di `scripts/lumapos_10b.py`, dengan skema 14, konfigurasi Compose standar (metode A), tiga akun terbatas dan repo bersih di `/root/lumapos`. Alat ini memerlukan Bash, Python 3, Git, Docker Compose, curl, tar dan flock. Jalankan melalui SSH.
 
 ```bash
 bash /root/lumapos/update.sh
@@ -521,13 +514,13 @@ Jika web masih berjalan dari `/root/lumapos-releases/.../app`, ikuti [aktivasi 1
 
 ### Domain lain dan instalasi tanpa Docker
 
-`update.sh` memeriksa domain, container, volume, image dan lokasi checkout tertentu. Jangan menjalankannya pada instalasi C/E, komputer pengembangan atau domain lain.
+`update.sh` memeriksa domain, container, volume, image dan lokasi checkout tertentu. Jangan menjalankannya pada instalasi B/D (tanpa Docker), komputer pengembangan atau domain lain.
 
 1. Selesaikan sinkronisasi dan tutup shift. Catat commit lama dengan `git rev-parse HEAD`. Cadangkan database, unggahan dan konfigurasi privat. Siapkan pemulihan dan hentikan transaksi.
 2. Periksa `git status --short` dan `git branch --show-current`. Pada `main` yang bersih, jalankan `git fetch origin main` lalu `git diff --name-status HEAD FETCH_HEAD`. Tinjau perubahan SQL dan konfigurasi sebelum melanjutkan. Jika perlu migrasi, uji pada salinan database dan ikuti urutan rilis. Jangan menjalankan semua SQL dari awal.
 3. Hentikan web saat memasuki pemeliharaan. Jalankan `git merge --ff-only FETCH_HEAD`. Bila Git menolak, pertahankan perubahan lokal dan periksa penyebabnya.
 4. Untuk pembaruan manual, gunakan pemilik skema dan pastikan database tujuan benar. Dari SQL 14 jalankan `psql -X -v ON_ERROR_STOP=1 -1 -d lumapos_db -f db/init/15-tenant-retirement.sql -f db/init/16-ledger-reconciliation.sql -f db/init/17-shift-lookup.sql -f db/init/18-license-management.sql -f db/init/19-account-postings.sql -f db/init/20-kds-status.sql -f db/init/21-shift-waiver.sql -f db/init/22-stock-postings.sql -f db/init/23-commerce.sql -f db/init/24-native-qris.sql -f db/init/25-qris-mdr.sql -f db/init/26-register-controls.sql -f db/init/27-saas-billing.sql -f db/init/28-flexible-billing.sql -f db/init/29-self-service.sql -f db/init/30-account-security.sql -f db/init/31-security-events.sql -f db/init/32-checkout-reliability.sql -f db/init/33-member-care.sql -f db/init/34-subscriber-email.sql`. Hilangkan setiap pasangan `-f` dan nama berkas yang sudah diterapkan. Dari SQL 33, cukup sertakan `-f db/init/34-subscriber-email.sql`. Dalam konsol Docker `psql`, gunakan `\set ON_ERROR_STOP on` lalu `BEGIN;`. Muat setiap berkas yang diperlukan sesuai urutan dengan `\i`, misalnya `\i /docker-entrypoint-initdb.d/24-native-qris.sql`. Jalankan `COMMIT;` hanya jika semuanya sukses. Pastikan berkas tersedia di container.
-5. Untuk A/B/D, jalankan kembali perintah web dari langkah 6 sesuai metode. Untuk C/E, ulangi instalasi dependensi dan build, lalu hidupkan kembali proses atau layanannya. Jika memakai contoh systemd, gunakan `sudo systemctl stop lumapos` sebelum build dan `sudo systemctl start lumapos` sesudah build berhasil.
+5. Untuk A dan C (Docker), jalankan kembali perintah web dari langkah 6 sesuai metode. Untuk B dan D (tanpa Docker), ulangi instalasi dependensi dan build, lalu hidupkan kembali proses atau layanannya. Jika memakai contoh systemd, gunakan `sudo systemctl stop lumapos` sebelum build dan `sudo systemctl start lumapos` sesudah build berhasil.
 6. Ulangi verifikasi langkah 8, cek saldo, stok, laporan dan akses cabang. Jika ada migrasi, pastikan image atau kode lama kompatibel dengan skema baru sebelum memulihkan versi sebelumnya.
 
 ### Reset seluruh instalasi percobaan
@@ -585,7 +578,7 @@ Agar jadwal yang sama ikut mengunggah backup harian, sisipkan `RCLONE_REMOTE="gd
 
 #### Restore otomatis dari backup harian di VPS LumaPOS
 
-Gunakan [restore.sh](restore.sh) di VPS Docker Compose yang sama dengan [alat update](#update-vps), dengan atau tanpa Traefik. Skrip memakai PostgreSQL 16, Python 3, `flock`, Git dan konfigurasi aktif di `/root/lumapos/.env.local`. Web dan database harus masih berjalan. Jika VPS hilang, database tidak bisa dimulai atau Anda hanya ingin memulihkan satu usaha, gunakan prosedur pemulihan terpisah.
+Gunakan [restore.sh](restore.sh) di VPS Docker Compose yang sama dengan [alat update](#update-vps). Skrip memakai PostgreSQL 16, Python 3, `flock`, Git dan konfigurasi aktif di `/root/lumapos/.env.local`. Web dan database harus masih berjalan. Jika VPS hilang, database tidak bisa dimulai atau Anda hanya ingin memulihkan satu usaha, gunakan prosedur pemulihan terpisah.
 
 **Uji dahulu.** Hanya gunakan cadangan tepercaya milik VPS ini. File SQL dapat menjalankan perintah. Pemeriksaan format tidak membuktikan asal berkas. Perintah berikut menampilkan pasangan lengkap dan menguji satu pasangan pilihan Anda tanpa menghentikan layanan. Tanggal memakai waktu server.
 
@@ -610,7 +603,7 @@ bash /root/lumapos/restore.sh
 
 1. Pilih nomor backup. Skrip mengulangi pengujian dan meminta frasa konfirmasi berisi waktu backup. Tekan Enter tanpa mengetik apa pun untuk batal. Periksa ulang pilihan jika daftar usaha berbeda.
 2. Setelah konfirmasi, web berhenti sementara. Skrip menyimpan kondisi awal di `~/lumapos-backups/before-restore-*`, menguji pemulihan dump terbaru, lalu mengganti volume database dan unggahan. Volume lama tetap ada. Jangan jalankan pembersihan volume Docker.
-3. Skrip memperbarui `.env.local` dengan penanda volume dan rahasia sesi baru. Simpan salinan terbaru secara privat. Untuk perintah Compose manual, selalu sertakan `--env-file .env.local` dan konfigurasi Traefik yang sesuai agar volume yang dipilih benar.
+3. Skrip memperbarui `.env.local` dengan penanda volume dan rahasia sesi baru. Simpan salinan terbaru secara privat. Untuk perintah Compose manual, selalu sertakan `--env-file .env.local` agar volume yang dipilih benar.
 4. Setelah layanan terverifikasi, masuk ulang. Cocokkan nota, jurnal, saldo, stok tiap cabang, foto dan hak akses. Rekonsiliasi transaksi setelah waktu backup sebelum membuka kasir dan mengaktifkan kembali jadwal serta pemulihan otomatis.
 
 **Jika pergantian terputus**, hentikan transaksi. Bila skrip menandai restore tertunda dan belum ada transaksi baru, jalankan `bash /root/lumapos/restore.sh rollback` dan periksa frasa konfirmasi. Ini mengaktifkan kembali pasangan volume awal. Jika container hilang atau pemeriksaan gagal, pertahankan semua volume dan cadangan untuk pemulihan manual. Jangan menghapus penanda atau memaksa update. Setelah restore sukses, perintah rollback restore tidak berlaku lagi. Perintah `update.sh rollback` hanya mengurus versi aplikasi.

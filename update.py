@@ -67,7 +67,7 @@ def validate_web(web_env, db_env):
 
 
 def private_config(original, live):
-    # Preserve comments, DB credentials, Traefik settings and unrelated options.
+    # Preserve comments, DB credentials and unrelated options.
     changes = {k: live[k] for k in PRIVATE}
     changes.update({k: '' for k in ops.AUX_KEYS - {'POSTGRES_DB', 'POSTGRES_USER'} if live.get(k) == ''})
     kept = []
@@ -123,11 +123,6 @@ def check_config(info, image):
     need(svc['image'] == image and args['NEXT_PUBLIC_SITE_URL'].rstrip('/') == SITE and
          str(args['NEXT_PUBLIC_ENABLE_DEMO_PREVIEW']).lower() == 'false' and
          not ops.conflicts(args,db_env['POSTGRES_PASSWORD']), 'Periksa image dan konfigurasi build.')
-    if 'docker-compose.traefik.yml' in files:
-        labels = svc['labels']
-        need(labels.get('traefik.docker.network') in web['NetworkSettings']['Networks'] and
-             all(labels.get('traefik.http.routers.' + name + '.rule') == f'Host(`{urlsplit(SITE).hostname}`)'
-                 for name in ('lumapos','lumapos-tls')), 'Routing Traefik berbeda.')
     for service, dest, old in ((WEB,'/app/uploads',web),(DB,'/var/lib/postgresql/data',db)):
         names = [v['source'] for v in cfg['services'][service]['volumes']
                  if v['target']==dest and v['type']=='volume']

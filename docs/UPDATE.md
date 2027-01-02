@@ -56,7 +56,7 @@ Setelah SQL 21, buka **SDM & Cabang → Absensi Shift, Komisi & Estimasi Gaji**.
 
 ## Konfigurasi sejak Tahap 23.2.1
 
-Untuk instalasi lama pertahankan `.env.local` di checkout aktif. [Template lengkap](../.env.example) memisahkan database, akun, situs, Traefik, volume hasil restore, AI, tagihan, email dan kasir. Gunakan `cp -n` hanya untuk instalasi baru.
+Untuk instalasi lama pertahankan `.env.local` di checkout aktif. [Template lengkap](../.env.example) memisahkan database, akun, situs, volume hasil restore, AI, tagihan, email dan kasir. Gunakan `cp -n` hanya untuk instalasi baru.
 
 1. Jalankan `bash update.sh`. Periksa commit dan konfirmasi dengan `UPDATE`. Skrip membuat salinan privat di direktori cadangan yang ditampilkan. Variabel lama dan pengaturan tambahan milik Anda tetap dipertahankan. Peralihan pertama dari 10B tetap mengimpor kredensial aktif seperti dijelaskan di atas.
 2. Opsi yang belum ada ditambahkan di akhir sebagai komentar kosong, misalnya `# BILLING_MIDTRANS_SIGNATURE_SECRET_KEY=`. Skrip mengenali juga baris yang sudah dikomentari. Tidak ada kunci, mode pembayaran, atau nilai restore yang disalin dari contoh. Jika hanya komentar yang kurang, skrip menambahkannya tanpa menghentikan layanan.

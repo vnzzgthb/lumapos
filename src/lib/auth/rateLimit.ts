@@ -30,7 +30,7 @@ function normalizeValidIp(raw: string | null | undefined): string | null {
 }
 
 export function extractClientIp(request: Request): string | null {
-  // Prioritaskan header proxy tepercaya (Cloudflare / Traefik X-Real-Ip),
+  // Prioritaskan header proxy tepercaya (Cloudflare / Nginx X-Real-Ip),
   // lalu ambil entri paling kanan yang valid di X-Forwarded-For (anti spoofing kiri & anti crash INET)
   const cfIp = normalizeValidIp(request.headers.get("cf-connecting-ip"));
   if (cfIp) return cfIp;
